@@ -56,7 +56,7 @@ Out-of-tree **Nouveau DKMS kernel module** providing core, shader, voltage, PCIe
 | **`07` (P8 2D/Med)** | 202 MHz | 405 MHz | 324 MHz | 15.5 GB/s | 0.820 V | Gen1 (2.5 GT/s) | 116.6 GFLOPS | Active |
 | **`0a` (P3 Balanced)** | 405 MHz | 810 MHz | 650 MHz | 31.2 GB/s | 0.920 V | Gen1 / Gen2 | 233.3 GFLOPS | Derived (`0x10012702`) |
 | **`0f` (P0 Boost)** | 590 MHz | 1180 MHz | 900 MHz | 43.2 GB/s | 1.030 V | Gen2 (5.0 GT/s) | 339.8 GFLOPS | Active |
-| **`10` (Overclock)** | **700 MHz** | **1400 MHz** | **900 MHz** | **43.2 GB/s** | **1.030 V** | **Gen2 (5.0 GT/s)** | **403.2 GFLOPS** | Verified (`NvFermiOC=1`) |
+| **`10` (Overclock)** | **700 MHz** | **1400 MHz** | **900 MHz** | **43.2 GB/s** | **1.030 V** | **Gen2 (5.0 GT/s)** | **403.2 GFLOPS** | Verified (`NvFermiSynthClocks=true`) |
 
 ---
 
@@ -125,8 +125,8 @@ nouveau.modeset=1 acpi_backlight=native video.allow_duplicates=1
 # Default configuration (Memory reclocking and VBlank sync enabled)
 options nouveau modeset=1 vblank_continuous=1 NvFermiVblankSync=1 config=NvFermiMemReclock=true
 
-# Optional: Enable synthetic P-State 10 Overclock (700 MHz core / 1400 MHz shader / 900 MHz DDR3 @ 1.030 V)
-# options nouveau modeset=1 vblank_continuous=1 NvFermiVblankSync=1 config=NvFermiMemReclock=true,NvFermiOC=true
+# Optional: Enable board-verified synthetic P-States (0a intermediate + 10 OC)
+# options nouveau modeset=1 vblank_continuous=1 NvFermiVblankSync=1 config=NvFermiMemReclock=true,NvFermiSynthClocks=true
 ```
 
 | Parameter / Option | Default | Description |
@@ -134,7 +134,7 @@ options nouveau modeset=1 vblank_continuous=1 NvFermiVblankSync=1 config=NvFermi
 | `vblank_continuous` | `0` (`1` in default conf) | Keeps hardware VBlank interrupts active for display pacing. |
 | `NvFermiVblankSync` | `1` | Aligns memory transitions with CRTC vertical blanking onset (`0x616340`). |
 | `config=NvFermiMemReclock=true` | `false` (`true` in conf) | Enables bidirectional DDR3 memory reclocking (324 MHz ↔ 900 MHz) via resident Falcon executor. |
-| `config=NvFermiOC=true` | `false` | Enables synthetic overclock P-state `10` (700/1400/900 MHz @ 1.030 V). |
+| `config=NvFermiSynthClocks=true` | `false` | Enables board-verified synthetic P-states (`0a` `405/810/650 MHz @ 0.920 V` and `10` `700/1400/900 MHz @ 1.030 V` on matched boards). |
 | `config=NvClkMode` / `NvClkModeAC` / `NvClkModeDC` | *(upstream)* | Boot-time P-state override for AC/DC power sources. |
 
 ---

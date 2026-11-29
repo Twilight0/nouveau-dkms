@@ -1,3 +1,14 @@
+# FIFO/Disp: Kill channels & mark runlist wedged on RC failure, emit WEDGED=rebind uevent, bound atomic fence waits
+--- a/nvkm/engine/fifo/runl.h
++++ b/nvkm/engine/fifo/runl.h
+@@ -94,6 +94,7 @@
+ 	struct work_struct work;
+ 	atomic_t rc_triggered;
+ 	atomic_t rc_pending;
++	bool wedged;
+ 
+ 	struct list_head head;
+ };
 --- a/nvkm/engine/fifo/runl.c
 +++ b/nvkm/engine/fifo/runl.c
 @@ -63,7 +63,7 @@
@@ -19,26 +30,169 @@
  	}
  
  	/* Submit runlist update, and clear any remaining exception state. */
-@@ -125,7 +126,21 @@
+@@ -125,7 +126,32 @@
  	/* Unblock runlist processing. */
  	while (rc--)
  		nvkm_runl_allow(runl);
 -	runl->func->wait(runl);
 +	if (runl->func->wait(runl) || reset_failed) {
++		bool newly_wedged = !runl->wedged;
++
 +		/*
 +		 * If runlist recovery or engine reset failed, remaining
 +		 * channels on this runlist will never make forward progress.
-+		 * Error them out so pending dma_fence waiters (display atomic
-+		 * commits, TTM BO deletions) do not deadlock in D state.
++		 * Mark the runlist wedged so no new channels/fences attach,
++		 * error out all remaining channels so pending dma_fence
++		 * waiters do not deadlock, and emit a WEDGED=rebind uevent
++		 * so userspace can trigger automatic driver reload/rebind.
 +		 */
-+		RUNL_ERROR(runl, "rc recovery failed - killing remaining channels");
++		runl->wedged = true;
++		RUNL_ERROR(runl, "rc recovery failed - runlist wedged, killing remaining channels");
 +		nvkm_runl_foreach_cgrp_safe(cgrp, gtmp, runl) {
 +			nvkm_cgrp_foreach_chan_safe(chan, ctmp, cgrp) {
 +				nvkm_chan_error(chan, false);
 +				nvkm_chan_remove_locked(chan);
 +			}
 +		}
++		if (newly_wedged && fifo->engine.subdev.device->dev) {
++			char *envp[] = { "WEDGED=rebind", NULL };
++
++			kobject_uevent_env(&fifo->engine.subdev.device->dev->kobj,
++					   KOBJ_CHANGE, envp);
++		}
 +	}
  }
  
  static void
+@@ -248,11 +274,16 @@
+ int
+ nvkm_runl_preempt_wait(struct nvkm_runl *runl)
+ {
++	if (unlikely(runl->wedged))
++		return -ENODEV;
++
+ 	return nvkm_msec(runl->fifo->engine.subdev.device, runl->fifo->timeout.chan_msec,
+ 		if (!runl->func->preempt_pending(runl))
+ 			break;
+ 
+ 		nvkm_runl_rc(runl);
++		if (unlikely(runl->wedged))
++			return -ENODEV;
+ 		usleep_range(1, 2);
+ 	) < 0 ? -ETIMEDOUT : 0;
+ }
+@@ -270,6 +301,11 @@
+ void
+ nvkm_runl_update_locked(struct nvkm_runl *runl, bool wait)
+ {
++	if (unlikely(runl->wedged)) {
++		atomic_set(&runl->changed, 0);
++		return;
++	}
++
+ 	if (atomic_xchg(&runl->changed, 0) && runl->func->update) {
+ 		runl->func->update(runl);
+ 		if (wait)
+@@ -312,6 +348,7 @@
+ 		runl->func->fini(runl);
+ 
+ 	flush_work(&runl->work);
++	runl->wedged = false;
+ }
+ 
+ void
+--- a/nvkm/engine/fifo/uchan.c
++++ b/nvkm/engine/fifo/uchan.c
+@@ -350,6 +350,8 @@
+ 	runl = nvkm_runl_get(fifo, args->v0.runlist, 0);
+ 	if (!runl)
+ 		return -EINVAL;
++	if (unlikely(runl->wedged))
++		return -ENODEV;
+ 
+ 	if (args->v0.vmm) {
+ 		vmm = nvkm_uvmm_search(oclass->client, args->v0.vmm);
+--- a/nvkm/engine/fifo/chan.c
++++ b/nvkm/engine/fifo/chan.c
+@@ -184,7 +184,7 @@
+ 	struct nvkm_runl *runl = chan->cgrp->runl;
+ 
+ 	mutex_lock(&runl->mutex);
+-	if (preempt && chan->func->preempt)
++	if (preempt && chan->func->preempt && !runl->wedged)
+ 		nvkm_chan_preempt_locked(chan, true);
+ 	nvkm_chan_remove_locked(chan);
+ 	nvkm_runl_update_locked(runl, true);
+@@ -198,6 +198,10 @@
+ 	struct nvkm_runl *runl = cgrp->runl;
+ 
+ 	mutex_lock(&runl->mutex);
++	if (unlikely(runl->wedged)) {
++		mutex_unlock(&runl->mutex);
++		return;
++	}
+ 	if (WARN_ON(!list_empty(&chan->head))) {
+ 		mutex_unlock(&runl->mutex);
+ 		return;
+--- a/dispnv50/disp.c
++++ b/dispnv50/disp.c
+@@ -2168,6 +2168,41 @@
+ 	}
+ }
+ 
++static int
++nv50_disp_wait_for_fences(struct drm_device *dev,
++			  struct drm_atomic_state *state, bool pre_swap)
++{
++	struct nouveau_drm *drm = nouveau_drm(dev);
++	struct drm_plane *plane;
++	struct drm_plane_state *new_plane_state;
++	long ret;
++	int i;
++
++	for_each_new_plane_in_state(state, plane, new_plane_state, i) {
++		if (!new_plane_state->fence)
++			continue;
++
++		ret = dma_fence_wait_timeout(new_plane_state->fence, pre_swap,
++					     10 * HZ);
++		if (ret < 0)
++			return ret;
++		if (ret == 0) {
++			NV_ERROR(drm, "atomic commit fence wait timed out on plane %s; releasing fence\n",
++				 plane->name);
++			dma_fence_put(new_plane_state->fence);
++			new_plane_state->fence = NULL;
++			if (pre_swap)
++				return -ETIMEDOUT;
++			continue;
++		}
++
++		dma_fence_put(new_plane_state->fence);
++		new_plane_state->fence = NULL;
++	}
++
++	return 0;
++}
++
+ static void
+ nv50_disp_atomic_commit_tail(struct drm_atomic_state *state)
+ {
+@@ -2187,7 +2222,7 @@
+ 
+ 	NV_ATOMIC(drm, "commit %d %d\n", atom->lock_core, atom->flush_disable);
+ 	nv50_crc_atomic_stop_reporting(state);
+-	drm_atomic_helper_wait_for_fences(dev, state, false);
++	nv50_disp_wait_for_fences(dev, state, false);
+ 	drm_atomic_helper_wait_for_dependencies(state);
+ 	drm_dp_mst_atomic_wait_for_dependencies(state);
+ 	drm_atomic_helper_update_legacy_modeset_state(dev, state);
+@@ -2451,7 +2486,7 @@
+ 		goto done;
+ 
+ 	if (!nonblock) {
+-		ret = drm_atomic_helper_wait_for_fences(dev, state, true);
++		ret = nv50_disp_wait_for_fences(dev, state, true);
+ 		if (ret)
+ 			goto err_cleanup;
+ 	}

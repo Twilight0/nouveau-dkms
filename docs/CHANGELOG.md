@@ -4,6 +4,22 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 
 ---
 
+## [3.0.0] - 2026-11-29
+
+### Major Features
+- **Generic VBIOS-Driven DDR3 `fexec` Reclocking (`0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch`)**:
+  - Replaced hardcoded per-board memory scripts with a generic resident `PDAEMON` `fexec` command interpreter (`fexec_interp.inc`) fed dynamically at runtime from each board's own VBIOS tables (`nvbios_rammapEm()`, `nvbios_timingEe()`, `nvkm_sddr3_calc()`, `gt215_pll_calc()`), covering Fermi `GF100..GF116` and `GF108` (`chipset < 0xd0`).
+  - Pre-warms the resident Falcon interpreter at boot (`324 MHz bypass -> MPLL`) and syncs `gf100_ram_wait_vblank()` at `vdisplay - 10` (`~440-550 us` fast-path transitions).
+- **Hardware `PPWR` Engine Busyness & VRAM `sysfs` Telemetry (`0019-drm-nouveau-pmu-hw-busy-sysfs.patch`)**:
+  - Configures `PPWR` (`0x10a504..0x10a54c`) hardware cycle counters (`Ref`, `GR`, `FB`, `VDEC`, `CE`) on `card_type >= NV_C0 && device->pmu` and exposes unprivileged `0444` sysfs nodes under `/sys/class/drm/card*/device/`: `gpu_busy_percent`, `gpu_busy_detail`, `mem_info_vram_total`, and `mem_info_vram_used`.
+  - Runtime-PM safe on Optimus laptops and auto-rearms after S3 suspend/resume; pairs directly with `nouveau-utils` `2.4.0+`.
+
+### Removed / Cleaned Up
+- Removed experimental `0006-drm-nouveau-disp-vbios-handoff-blank-quirk.patch` (`NvFermiVbiosHandoffBlank`), keeping display handoff clean without driver-side blanking workarounds.
+- Added `docs/MODULE_OPTIONS.md` and `docs/research/WEDGED_RUNLIST_HANG.md`; updated `0016` channel recovery and `0010` core/shader pstates.
+
+---
+
 ## [2.4.2] - 2026-11-25
 
 ### Bug Fixes

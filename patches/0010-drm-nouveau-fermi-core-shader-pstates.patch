@@ -73,35 +73,47 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  
  	data = nvbios_cstepEm(bios, pstate->pstate, &ver, &hdr, &cstepE);
  	if (data) {
-@@ -463,6 +491,35 @@
+@@ -463,6 +491,47 @@
  	nvkm_pstate_info(clk, pstate);
  	list_add_tail(&pstate->head, &clk->states);
  	clk->state_nr++;
 +
-+	/* Local OC pstate (beyond BIOS max 0f) — gated by NvFermiOC.
-+	 * Class A: scale relative to the board's own 0f (+~18%, same ratio
-+	 * as GF106M 590->700) instead of absolute 1400 MHz, so low-clock
-+	 * boards (e.g. GF119M 410M 573 MHz -> ~676 MHz) stay safe. */
-+	if (pstate->pstate == 0x0f && nvkm_boolopt(clk->subdev.device->cfgopt, "NvFermiOC", false)) {
-+		struct nvkm_pstate *oc = kzalloc(sizeof(*oc), GFP_KERNEL);
-+		if (oc) {
-+			u32 base_core, base_shader;
-+			INIT_LIST_HEAD(&oc->list);
-+			oc->pstate = 0x10;
-+			oc->fanspeed = pstate->fanspeed;
-+			oc->pcie_speed = pstate->pcie_speed;
-+			oc->pcie_width = pstate->pcie_width;
-+			oc->base = pstate->base;
-+			base_core = pstate->base.domain[nv_clk_src_gpc];
-+			base_shader = pstate->base.domain[nv_clk_src_shader];
-+			if (!base_core)
-+				base_core = pstate->base.domain[nv_clk_src_core];
-+			if (!base_shader)
-+				base_shader = base_core * 2;
-+			oc->base.domain[nv_clk_src_gpc] = base_core + base_core / 5;
-+			oc->base.domain[nv_clk_src_shader] = base_shader + base_shader / 5;
-+			nvkm_pstate_info(clk, oc);
-+			list_add_tail(&oc->head, &clk->states);
++	/* Quirk-defined synthetic P-states (e.g. 0a intermediate P3 and 10 OC)
++	 * — gated by NvFermiSynthClocks and restricted to matched boards in
++	 * quirks.h/pci.c so unmatched GPUs expose strictly VBIOS P-states. */
++	if (pstate->pstate == 0x0f &&
++	    nvkm_has_quirk(clk->subdev.device, NOUVEAU_QUIRK_SYNTH_PSTATES) &&
++	    nvkm_boolopt(clk->subdev.device->cfgopt, "NvFermiSynthClocks", false)) {
++		const struct nvkm_device_quirk *quirk = clk->subdev.device->quirk;
++		u8 i;
++
++		for (i = 0; i < quirk->synth_nr && i < NOUVEAU_MAX_SYNTH_PSTATES; i++) {
++			const struct nvkm_synth_pstate *sp = &quirk->synth[i];
++			struct nvkm_pstate *synth = kzalloc(sizeof(*synth), GFP_KERNEL);
++			u32 shader;
++
++			if (!synth)
++				continue;
++
++			INIT_LIST_HEAD(&synth->list);
++			synth->pstate = sp->pstate;
++			synth->fanspeed = pstate->fanspeed;
++			synth->pcie_speed = sp->pcie_speed ? sp->pcie_speed : pstate->pcie_speed;
++			synth->pcie_width = pstate->pcie_width;
++			synth->base = pstate->base;
++			if (sp->voltage)
++				synth->base.voltage = sp->voltage;
++			shader = sp->shader_khz ? sp->shader_khz : sp->core_khz * 2;
++			/* On GF100, nv_clk_src_gpc has mdiv=2000 (stores 2x shader kHz) */
++			synth->base.domain[nv_clk_src_gpc] = shader;
++			synth->base.domain[nv_clk_src_shader] = shader;
++			if (sp->mem_khz)
++				synth->base.domain[nv_clk_src_mem] = sp->mem_khz;
++			nvkm_pstate_info(clk, synth);
++			if (synth->pstate < pstate->pstate)
++				list_add_tail(&synth->head, &pstate->head);
++			else
++				list_add_tail(&synth->head, &clk->states);
 +			clk->state_nr++;
 +		}
 +	}

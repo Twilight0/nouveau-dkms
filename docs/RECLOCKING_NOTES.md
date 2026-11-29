@@ -39,7 +39,7 @@ This document is the unified hardware, kernel, and reverse-engineering reference
 | `07` (P8) | 202 / 405 MHz | 324 MHz | 15.5 GB/s | 820 mV | Gen1 (`2.5 GT/s`) | Standard 2D Desktop Idle |
 | `0a` (P3, *Planned*) | 405 / 810 MHz | 650 MHz | 31.2 GB/s | 920 mV (`VID 0x03`) | Gen1 / Gen2 | Balanced 3D / Multimedia (Derived in §10.5–10.7) |
 | `0f` (P0) | 590 / 1180 MHz | 900 MHz | 43.2 GB/s | 1030 mV (`VID 0x01`) | Gen2 (`5.0 GT/s`) | Full 3D Performance (`339.8 GFLOPS`) |
-| `10` (OC, `NvFermiOC=1`) | **700 / 1400 MHz** | **900 MHz** | **43.2 GB/s** | **1030 mV** | **Gen2 (`5.0 GT/s`)** | **Verified Overclock (`403.2 GFLOPS`, +18.6% ALU)** |
+| `10` (OC, `NvFermiSynthClocks=true`) | **700 / 1400 MHz** | **900 MHz** | **43.2 GB/s** | **1030 mV** | **Gen2 (`5.0 GT/s`)** | **Verified Overclock (`403.2 GFLOPS`, +18.6% ALU)** |
 
 ---
 

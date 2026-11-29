@@ -110,11 +110,14 @@ graph TD
 - [x] **Pre-Warm Falcon Executor at Boot/Resume & Decouple PCIe Retraining**:
   - Pre-warms the resident Falcon executor at initial 324 MHz boot (`gf100_ram_calc_ddr3()`) so runtime P-state changes execute on the sub-millisecond resident fast-path without cold PDAEMON resets. PCIe link retraining ordering is preserved before `calc`.
 
-### 2. Synthetic Intermediate Performance State (P3 / State `0a`)
+### 2. Synthetic Clocks (Intermediate P3 `0a` & Overclocked `10`)
 *(Full derivation in [`RECLOCKING_NOTES.md` §10.5–§10.7](RECLOCKING_NOTES.md#105-nv-kernelo_binary-fermi-mclk--mempll-0x132000--0x132004-reclocking-state-machines))*
+- [x] **Unified Single-Option Gate for All Synthetic P-States (`0a` & `10`, `NvFermiSynthClocks=true`)**:
+  - Replaced `NvFermiOC` with **`NvFermiSynthClocks`** (`clk/base.c`), gating board-verified synthetic P-states defined in `include/nvkm/core/quirks.h` / `nvkm/engine/device/pci.c` (`0a` `405/810/650 MHz @ 0.920 V` and `10` `700/1400/900 MHz @ 1.030 V` on Dell XPS L702X `1028:04b7`).
+  - By default (when disabled), the driver strictly exposes only native VBIOS-defined P-states (`03`, `07`, `0f`).
 - [ ] **Inject Synthetic P3 State `0a` (`405 MHz` Core / `810 MHz` Shader / `650 MHz` DDR3 @ `0.920 V`)**:
-  - **DDR3 `650 MHz` (`31.2 GB/s`) in `ramgf100.c` & `memx_exec_custom.fuc`**: Because `650 MHz` exceeds both the `405 MHz` and `500 MHz` thresholds in `_nv014883rm`, reuse the `900 MHz` VBIOS strap sequence with **`0x132004 = 0x10012702`** ($M=2, N=39, P=1$).
-  - **Voltage Mapping (`VID 0x03`)**: Map P-state `0a` (`config=NvFermiP3=true`) to hardware VID `0x03` (`0.920 V`, ~18–22 W) in `nvkm_pstate_new()`.
+  - **DDR3 `650 MHz` (`31.2 GB/s`) in `ramgf100.c` & generic `fexec`**: Because `650 MHz` exceeds both the `405 MHz` and `500 MHz` thresholds in `_nv014883rm`, reuse the `900 MHz` VBIOS strap sequence with **`0x132004 = 0x10012702`** ($M=2, N=39, P=1$).
+  - **Voltage Mapping (`VID 0x03`)**: Map P-state `0a` to hardware VID `0x03` (`0.920 V`, ~18–22 W) in `nvkm_pstate_new()`, enabled under the unified synthetic-clocks option.
 
 ### 3. 120 Hz 3D Vision eDP Display Pipeline & Stereoscopic 3D Support
 *(Full decompilation in [`RECLOCKING_NOTES.md` §10.2](RECLOCKING_NOTES.md#102-nv-modeset-kernelo_binary-120-hz-3d-vision-edp-validation--automatic-dp-bpc-step-down))*
@@ -129,8 +132,8 @@ graph TD
 *(Documented in [`RECLOCKING_NOTES.md` §10.3 & §10.8](RECLOCKING_NOTES.md#108-how-390157-handles-dynamic-reclocking-powermizer-vs-nouveau-dynclockd))*
 - [ ] **Extract & Program Fermi BLCG / SLCG Clock-Gating Tables**:
   - Extract the static per-chip Block-Level and Second-Level Clock Gating tables from `.rodata` in `nv-kernel.o_binary` for `GF100`–`GF119` and program them during `gr`, `fb`, `copy`, and `therm` init to cut idle power by `2–4 W`.
-- [ ] **Hardware GPU Engine Utilization Counters (`0x10a600..0x10a610`, `_nv029625rm` / `_nv029628rm`)**:
-  - Decompile `_nv029625rm` (`0x515a70`) and `_nv029628rm` (`0x515ad0`) to extract the exact signal masks for `GR %`, `FB %`, and `VDEC %` busy counters in `PDAEMON` and expose them via debugfs/sysfs.
+- [x] **Hardware GPU Engine Utilization Counters (`0x10a504..0x10a54c`, `PPWR_IDLE_MASK/COUNT/CTRL`)**:
+  - Disassembled `_nv028626rm` (`0x49c450`), `_nv028221rm` (`0x49c830`), and `_nv028219rm` (`0x49c920`) in `390.157` (`0x10a600..0x10a610` are `MEMIF.PORT[0..4]`; the real idle counters are at `0x10a504 + i*0x10`). Configured Slot 0 (`ALWAYS` ref clock), Slot 1 (`0x1` GR), Slot 2 (`0x80` FB), Slot 3 (`0x70` VDEC), and Slot 4 (`0x180000` CE) in `0019-drm-nouveau-pmu-hw-busy-sysfs.patch` and exposed `gpu_busy_percent` / `gpu_busy_detail` via sysfs.
 
 ### 5. Closing the Performance Parity Gap with NVIDIA 390.157 (The Final 15–25%)
 *(Full technical analysis: With core/shader (`590/1180 MHz`), DDR3 memory (`900 MHz`), and PCIe Gen2 (`5.0 GT/s x16`) reclocking operating at 100% silicon parity in `v2.2.0`, the remaining performance gap against NVIDIA's proprietary driver stems from raster tile compression, superscalar shader dispatch, and dynamic clock gating. Userspace `nv50_ir` / Gallium compiler and shader items have moved to [`Twilight0/mesa-aliveos`](https://github.com/Twilight0/mesa-aliveos/blob/main/TODO.md).)*
@@ -151,24 +154,32 @@ graph TD
 
 ## Falcon Microcode & Memory Controller Expansion
 
-- [ ] **Two-Tier Universal Fermi DDR3 Reclocking (Issue #46 — `GF108`, `GF119`, etc.)**:
-  - **Tier 1 — Safe Non-GF106M Fallback & Perf `v0x40` Discovery (`v2.3.5`)**:
-    - Parse VBIOS Performance Table `v0x40` (`perfS.v40.freq` for `nv_clk_src_mem`) alongside `v0x25`–`v0x3f` in `gf100_ram_init()` so `ddr3_lo`/`ddr3_hi` reflect the board's actual VBIOS clocks (e.g. `405/500 MHz` on `GF108` instead of falling back to `324/900 MHz`).
-    - Move the "already at target" check before validation in `gf100_ram_calc_ddr3()`, and gate `gf100_ram_exec_custom()` strictly to boards/clocks with a verified native Falcon script (`GF106` `324/900 MHz` until Tier 2). On all other Fermi DDR3 boards/clocks, log once cleanly and return `0` leaving DRAM at its current clock so core, shader, and voltage P-states (`07`, `0f`, `10`) transition with zero `-EINVAL` (`-22`) errors.
-  - **Tier 2 — VBIOS-Parameterized Falcon DMEM Executor (`v2.4.0`)**:
-    - Replace hardcoded `GF106M` `324/900 MHz` constants inside `fexec_code.fuc` with a Falcon DMEM parameter struct populated by `gf100_ram_calc()` from each board's own VBIOS (`Timing`, `Timing Mapping`, `PLL limits`, `MEM TYPE`, and `MR0–MR3` `0x10f300..0x10f30c`).
-    - Leverage community hardware reports from GitHub Discussions (`#39` `GF108` GT 730, `#40` `GF108M` GT 540M, `#41` `GF108M` GT 630M, `#34`/`#37`/`#32` `GF119M` 410M/520M/610M) to populate `include/nvkm/core/quirks.h` (`NOUVEAU_QUIRK_DDR3_1PARTITION` vs `3PARTITION`, verified SSIDs in `pci.c`) and validate `GF106M` (`324 <-> 900 MHz`) parity before testing `GF108` (`405 <-> 500 MHz`) and `GF119M` (`405 <-> 800 MHz`).
-- [ ] **Generalize Falcon Executor Across All Fermi Chips (`GF100`–`GF119`)**:
-  - Decouple GF106-specific DDR3 offsets in `ramgf100.c` using the per-family RM emitters (`_nv015935rm` GF100, `_nv015936rm` GF104/GF106, `_nv015937rm` GF108, `_nv015938rm` GF119) and partition unicast/broadcast mapper `[pFb + 0xd20]` (`_nv016234rm`) supporting 64-bit to 384-bit buses.
-- [ ] **Fermi GDDR5 Timing & Training Engine (`_nv010721rm` / `_nv010722rm`)**:
-  - Extract the GDDR5 branches of `_nv010721rm` (`0xec6b0`) and `_nv010722rm` (`0x104470`) to support GDDR5 Fermi cards (GT 555M GDDR5, GTX 460/470/480, GTX 560 Ti/570/580).
+- [x] **Tier 1 — Board-Gated DDR3 Executor, Perf `v0x40` Discovery & GF108 Quadro 600 (`v2.4.0`)**:
+  - Added board gate in `gf100_ram_calc_ddr3()` (`GF100_DDR3_L702X`, `GF100_DDR3_Q600`) so unsupported DDR3 boards log once cleanly and keep their boot memory clock while still scaling core, shader, and voltage (`07`/`0f`/`10`) with zero `-EINVAL` errors.
+  - Added VBIOS Performance Table `v0x40` (`perfS[0x05]`) memory pair discovery in `gf100_ram_init()` (`Quadro 600` `324/800 MHz`, `GT 730` `405/500 MHz`).
+  - Verified `GF108` clock tree & MPLL readback (`0x137320`/`0x137330`, no `0x10fe20`/`0x10fe24` refpll) in `docs/research/GF108_QUADRO600.md`.
+
+- [ ] **Recommended Order of Work — Generic VBIOS-Driven Reclocking (Fermi, Tesla & Kepler)**:
+  1. **Phase 1: Fermi `GF100..GF116` + `GF108` Generic DDR3 `fexec` (No Board-Specific Scripts)**:
+     - Replace hardcoded per-board `fexec_code*.inc` payloads with a **generic PDAEMON `fexec` command interpreter** (`wr32`, `mask`, `wait`, `nsec`, `fb_block`/`fb_unblock`, `vblank` sync) fed by host-built `ramgf100.c` sequences.
+     - Build the DDR3 transition sequence dynamically from each board's VBIOS tables (`nvbios_rammapEm()`, `nvbios_timingEe()`, `nvkm_sddr3_calc()` for `MR0`/`MR1`/`MR2`, `gt215_pll_calc()` for `0x132004`), with a single `chipset == 0xc1` branch for `GF108`'s `0x137320`/`0x137330` mux+divider path (CLK HAL slot `0x238` / `_nv010766rm`, avoiding non-existent `0x10fe20`/`0x10fe24` refpll).
+     - Validate first against known-good captured states on **GF106M L702X** (`324 <-> 900 MHz`) and **GF108 Quadro 600** (`324 <-> 800 MHz`), then have `RowerStudios` (#46) test on **GF108 GT 730** (`MSI_GT_730_10de_0f02_1462_8a9f_177129.rom` / `405 <-> 500 MHz`) and Optimus laptop reports (`GT 540M` #40, `GT 630M` #41, `NVS 5200M` #35).
+  2. **Phase 2: Extend to `GF119M` / `GF117M` (`410M` / `GT 520M` / `NVS 4200M` / `GT 610M` / `820M`)**:
+     - Address the `GF119` (`_nv015937rm`) and `GF117` (`_nv015936rm`, Kepler-like) MCLK/FB emitter differences against community hardware reports (`#32`, `#33`, `#34`, `#36`, `#37`).
+  3. **Phase 3: Fermi GDDR5 VBIOS-Driven Reclocking (`GF114` GTX 560, `GF116` GTX 550 Ti)**:
+     - Replace upstream `gf100_ram_calc()`'s hardcoded GF100 reference GDDR5 register values with `nvbios_rammapEm()`, `nvbios_timingEe()`, `nvkm_gddr5_calc()`, and the generic `fexec` interpreter (`#22`, `#30`, `#31`; 70+62 ROMs in `vbios_database`).
+  4. **Phase 4: Tesla (`nv50` / `gt215`) & Kepler (`gk104` / `gk107`) Integration**:
+     - Tesla (`ramnv50.c` `hwsq`, `ramgt215.c` `ramfuc` + `gt215` PMU) and Kepler (`ramgk104.c` `nvkm_sddr3_calc` / `nvkm_gddr5_calc` + `gf119.fuc4` PMU) **already** use generic VBIOS-driven reclocking upstream.
+     - Focus on `nouveau-utils` automatic dynamic governor integration, display/VBlank safety, and per-SKU quirk testing against reported hardware (`G84` 8600M GT #47, `GT216` FX 880M #29, `GK107` GT 740 #44).
+  5. **Phase 5 (Optional Polish): Universal Glitchless Display Protection During MCLK Switches**:
+     - Pair generic VBIOS-driven MCLK transitions with `ISOHUB` critical watermark spool-up (`_nv010494rm` / `_nv031916rm`), `GPM` FIFO minimum-depth margin checks (`_nv019868rm`), and per-partition FB write-buffer drains (`0x13d7f4 + (part << 6)`, `_nv031754rm` opcode `0x3a`) so arbitrary panels and high refresh rates remain tear- and flash-free across all boards (see §1 above for register details).
 
 ---
 
 ## Dynamic Governor Modernization
 
-- [ ] **Replace `/proc` CPU-Tick Scanning with Hardware GPU Load Counters (`0x10a600..0x10a610`)**:
-  - Replace `get_monitored_app_ticks()` `/proc` scanning with a single `< 0.05 ms` read of hardware `GR %`, `FB %`, and `VDEC %` utilization counters. *(Hardware interrupt delta tracking implemented in `v2.2.0` via `/proc/interrupts` `nvkm`)*.
+- [x] **Replace `/proc` CPU-Tick Scanning with Hardware GPU Load Counters (`0x10a504..0x10a54c`)**:
+  - Replaced `get_monitored_app_ticks()` `/proc` scanning with a single `< 0.05 ms` read of hardware `GR %`, `FB %`, `VDEC %`, and `CE %` utilization counters via `/sys/class/drm/card*/device/gpu_busy_detail` (with automatic fallback to `/proc` on pre-3.0.0 kernels).
 - [x] **120 Hz Display-Aware Idle Floor (`>= 07`)**:
   - Automatically clamp `IDLE_STATE` to `07` (`405 MHz` `dispclk`, `324 MHz` DDR3) when a `> 135 MHz` pixel-clock mode (120 Hz) is active, dropping to `03` only at 60 Hz or DPMS off.
 - [x] **5-Tier Scaling Ladder (`03` ↔ `07` ↔ `0a` ↔ `0f` ↔ `10`) with Hold-Down Timers**:
@@ -184,8 +195,8 @@ graph TD
 
 - [ ] **Standard Linux DRM `drm_show_fdinfo` (`nvtop` / `btop` / `MangoHud` Support)**:
   - Wire `drm_driver.show_fdinfo` in `nouveau_drm.c` to export per-client `drm-memory-vram`, `drm-memory-gtt`, `drm-engine-gfx`, `drm-engine-dec`, and `drm-engine-dma`.
-- [ ] **Unprivileged `sysfs` Telemetry (`gpu_busy_percent`, `mem_info_vram_used`, `mem_info_vram_total`)**:
-  - Expose standard DRM `sysfs` attributes under `/sys/class/drm/card*/device/` so monitoring tools and `nouveau-ctrl`/`nouveau-tui` work without root or debugfs workarounds.
+- [x] **Unprivileged `sysfs` Telemetry (`gpu_busy_percent`, `gpu_busy_detail`, `mem_info_vram_used`, `mem_info_vram_total`)**:
+  - Exposed standard DRM `sysfs` attributes under `/sys/class/drm/card*/device/` (`0444`, zero root/debugfs required; runtime-PM safe on Optimus).
 - [ ] **Real-Time ASCII Sparklines & Power Estimation ($P_{est}$) in `nouveau-tui` / `nouveau-ctrl watch`**:
   - Render 60-second scrolling sparklines (` ▂▃▄▅▆▇█`) and estimated Watt dissipation (`03`: ~4.2 W, `07`: ~8.5 W, `0a`: ~19.5 W, `0f`: ~38.0 W, `10`: ~46.5 W).
 - [ ] **Wayland Explicit Sync (`linux-drm-syncobj-v1` / `drm_syncobj`) & Atomic Async Page-Flip (`DRM_MODE_PAGE_FLIP_ASYNC`)**:
@@ -333,9 +344,10 @@ Because upstream Linux's new Rust driver (`Nova`) exclusively supports Turing (`
 
 ### Companion User-Space Utilities (`Twilight0/nouveau-utils`)
 User-space tools are decoupled into [Twilight0/nouveau-utils](https://github.com/Twilight0/nouveau-utils) with independent releases and cross-distribution packaging (AUR, `.deb`, `.rpm`, `aliveos-repo`):
-- [x] `nouveau-dynclockd.py` 2.0 (hysteresis hold timers, 120 Hz display floor, `/run/nouveau/mode` zero-sudo coordination, `/etc/nouveau-dynclockd.d/*.conf` per-app profiles, `/proc/interrupts` delta tracking, `/run/nouveau/` telemetry snapshots).
+- [x] `nouveau-dynclockd.py` 2.4.0 (hysteresis hold timers, 120 Hz display floor, `/run/nouveau/mode` zero-sudo coordination, `/etc/nouveau-dynclockd.d/*.conf` per-app profiles, hardware `PPWR` sysfs utilization scaling, `/run/nouveau/` telemetry snapshots).
 - [x] `nouveau-ctrl`, `nouveau-tui`, and `tools/nouveau-fermi-diag.py`.
-- [ ] Hardware engine counter sampling (`0x10a600..0x10a610`) and 5-tier ladder completion with synthetic P3 state `0a`.
+- [ ] Expose `BUSY_HIGH_THRESHOLD` / `BUSY_LOW_THRESHOLD` / `LOAD_2D_STATE` configuration in `nouveau-ctrl` and `nouveau-tui` (updating `/etc/nouveau-dynclockd.conf`, matching `set_throttle_temp`).
+- [ ] 5-tier ladder completion with synthetic P3 state `0a` (and verify Fermi `FB` `IDLE_MASK` bit).
 - [ ] Real-time ASCII sparkline activity history in `nouveau-tui` and `nouveau-ctrl watch`.
 - [ ] `nv3dvision-ir` USB emitter synchronization daemon (`0955:0007`) and `nouveau-extract-fw` PureVideo HD / MSENC firmware extractor.
 

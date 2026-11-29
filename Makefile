@@ -1,4 +1,4 @@
-VERSION ?= 2.4.2
+VERSION ?= 3.0.0
 PKGNAME ?= nouveau-dkms
 DESTDIR ?=
 PREFIX ?= /usr

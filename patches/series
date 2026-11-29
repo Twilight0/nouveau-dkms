@@ -12,3 +12,5 @@
 0015-drm-nouveau-fermi-gf108-quadro600-ddr3-script.patch
 0016-drm-nouveau-fifo-kill-channels-on-rc-failure.patch
 0017-drm-nouveau-disp-detect-edid-override-fallback.patch
+0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch
+0019-drm-nouveau-pmu-hw-busy-sysfs.patch
