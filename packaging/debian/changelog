@@ -1,3 +1,13 @@
+nouveau-dkms (3.0.0-1) unstable; urgency=medium
+
+  * Release v3.0.0: Generic VBIOS-driven DDR3 fexec reclocking (0018)
+    for Fermi GF100..GF116 + GF108, and unprivileged hardware PPWR
+    sysfs telemetry (gpu_busy_percent, gpu_busy_detail, mem_info_vram_*,
+    0019) with device->pmu guard for GF117 safety.
+  * Remove experimental 0006 VBIOS handoff blanking quirk.
+
+ -- Twilight0 <twilight0@vivaldi.net>  Sun, 29 Nov 2026 20:54:00 +0200
+
 nouveau-dkms (2.4.2-1) unstable; urgency=medium
 
   * Release v2.4.2: Honor drm.edid_firmware / debugfs edid_override in
