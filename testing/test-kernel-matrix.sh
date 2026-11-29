@@ -27,6 +27,8 @@ UPSTREAM_FILES=(
     "nouveau_bo.c"
     "nouveau_connector.c"
     "nouveau_debugfs.c"
+    "nouveau_drm.c"
+    "nouveau_drv.h"
     "nouveau_gem.c"
     "nvkm/engine/device/pci.c"
     "nvkm/engine/fifo/chan.c"
