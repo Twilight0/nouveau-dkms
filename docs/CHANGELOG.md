@@ -4,6 +4,23 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 
 ---
 
+## [3.1.0] - 2026-12-02
+
+### Features & Fixes
+- **Modern Per-Process DRM Telemetry (`0007-drm-nouveau-drm-show-fdinfo.patch`)**:
+  - Wired `drm_show_fdinfo` into `nouveau_driver_fops` (`nouveau_drm.c`), exposing `drm-total-vram`, `drm-shared-vram`, `drm-active-vram`, `drm-resident-vram`, and `drm-total-gtt` in `/proc/<pid>/fdinfo/*` for `nvtop` / `nouveau-ctrl`.
+  - Moved `pmu-hw-busy-sysfs` to universal slot `0006` with an explicit `device->pmu != NULL` guard.
+- **AC/DC PCIe Gen1/Gen2 & Battery P-State Cap (`0010-drm-nouveau-fermi-core-shader-pstates.patch`)**:
+  - Eliminated `07 <-> 0a <-> 0f <-> 10` PCIe LTSSM retraining switch hitches on AC by keeping `07` and above at **Gen2 (`5.0 GT/s`)**, while keeping `03` at **Gen1 (`2.5 GT/s`)** regardless of power source.
+  - Enforced **P-State `07` max** and **Gen1** on battery (`clk->pwrsrc <= 0`), restricting `0a`/`0f`/`10` (including `NvFermiSynthClocks` synthetic states) to AC power and retraining immediately when `clk->pwrsrc` changes.
+- **Phase 2 `GF119` (`0xd9`) Optimus & Opt-In MCLK (`0018`, `0019`)**:
+  - **`0019-drm-nouveau-gf119-optimus-head-fix.patch`**: Replaced spurious `WARN_ON(1)` in `gf119_head_state()` on uninitialized Optimus muxless heads with `nvkm_debug()`.
+  - **`0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch`**: Enabled Phase 2 DDR3 MCLK reclocking for `GF119` (`0xd9`) under `NvFermiMemReclock=true` (including the `0x100750`/`0x100710` FBIO training handshake) and added a `device->pmu` guard (`GF117` has `.pmu = NULL`).
+- **Developer Tooling (`tools/reload_nouveau.sh`)**:
+  - Added `-d|--desktop`, `--vt N`, `--modprobe-args`/`--`, and `-h|--help` for single-command module reload and desktop session recovery.
+
+---
+
 ## [3.0.0] - 2026-11-29
 
 ### Major Features

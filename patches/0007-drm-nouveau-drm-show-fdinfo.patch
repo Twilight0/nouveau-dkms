@@ -1,0 +1,71 @@
+# Universal: Implement DRM show_fdinfo per-client VRAM and GTT telemetry for nvtop/btop
+--- a/nouveau_drm.c	2026-12-01 19:53:10.419795099 +0200
++++ b/nouveau_drm.c	2026-12-01 19:53:52.647768935 +0200
+@@ -1533,6 +1533,51 @@
+ 	return ret;
+ }
+ 
++static void
++nouveau_drm_show_fdinfo(struct drm_printer *p, struct drm_file *file)
++{
++	struct drm_memory_stats vram = {};
++	struct drm_memory_stats gtt = {};
++	struct drm_gem_object *obj;
++	int id;
++
++	spin_lock(&file->table_lock);
++	idr_for_each_entry(&file->object_idr, obj, id) {
++		struct nouveau_bo *nvbo = nouveau_gem_object(obj);
++		struct ttm_buffer_object *bo = &nvbo->bo;
++		struct drm_memory_stats *stats = NULL;
++		u64 size = bo->base.size;
++		bool shared = obj->handle_count > 1 || obj->dma_buf;
++		bool active = !dma_resv_test_signaled(bo->base.resv,
++						      DMA_RESV_USAGE_BOOKKEEP);
++
++		if (bo->resource) {
++			if (bo->resource->mem_type == TTM_PL_VRAM)
++				stats = &vram;
++			else if (bo->resource->mem_type == TTM_PL_TT)
++				stats = &gtt;
++		}
++		if (!stats)
++			continue;
++
++		if (shared)
++			stats->shared += size;
++		else
++			stats->private += size;
++		stats->resident += size;
++		if (active)
++			stats->active += size;
++	}
++	spin_unlock(&file->table_lock);
++
++	drm_print_memory_stats(p, &vram,
++			       DRM_GEM_OBJECT_RESIDENT | DRM_GEM_OBJECT_ACTIVE,
++			       "vram");
++	drm_print_memory_stats(p, &gtt,
++			       DRM_GEM_OBJECT_RESIDENT | DRM_GEM_OBJECT_ACTIVE,
++			       "gtt");
++}
++
+ static const struct file_operations
+ nouveau_driver_fops = {
+ 	.owner = THIS_MODULE,
+@@ -1546,6 +1591,7 @@
+ 	.compat_ioctl = nouveau_compat_ioctl,
+ #endif
+ 	.llseek = noop_llseek,
++	.show_fdinfo = drm_show_fdinfo,
+ 	.fop_flags = FOP_UNSIGNED_OFFSET,
+ };
+ 
+@@ -1558,6 +1604,7 @@
+ 			   DRIVER_RENDER,
+ 	.open = nouveau_drm_open,
+ 	.postclose = nouveau_drm_postclose,
++	.show_fdinfo = nouveau_drm_show_fdinfo,
+ 
+ #if defined(CONFIG_DEBUG_FS)
+ 	.debugfs_init = nouveau_drm_debugfs_init,

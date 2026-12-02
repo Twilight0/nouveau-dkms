@@ -2,7 +2,7 @@
 diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
 --- a/nvkm/subdev/clk/base.c	2026-11-24 15:10:31.226072031 +0000
 +++ b/nvkm/subdev/clk/base.c	2026-11-24 15:10:58.581284554 +0000
-@@ -449,9 +449,12 @@
+@@ -451,9 +451,12 @@
  	cstate->voltage = perfE.voltage;
  	/* Class A (universal boards): trust VBIOS voltage first. GF106M
  	 * L702X VBIOS undervolts 0f (862.5 mV vs factory 1.030 V VID 0x01),

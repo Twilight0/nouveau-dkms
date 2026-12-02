@@ -1,7 +1,6 @@
 # Fermi (GF100-GF119): Core/shader reclocking, VID voltage fix, P-state 10 OC, and PCIe Gen1/Gen2 scaling
-diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
 --- a/nvkm/subdev/clk/base.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nvkm/subdev/clk/base.c	2026-11-02 19:09:37.396595367 +0200
++++ b/nvkm/subdev/clk/base.c	2026-12-01 19:55:11.975799670 +0200
 @@ -29,6 +29,7 @@
  #include <subdev/bios/perf.h>
  #include <subdev/bios/vpstate.h>
@@ -10,7 +9,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  #include <subdev/therm.h>
  #include <subdev/volt.h>
  
-@@ -278,19 +279,37 @@
+@@ -278,19 +279,57 @@
  	}
  
  	nvkm_debug(subdev, "setting performance state %d\n", pstatei);
@@ -19,9 +18,31 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
 +		clk->pstate = pstatei;
 +	else
 +		clk->pstate = -1;
++
++	{
++		enum nvkm_pcie_speed speed = pstate->pcie_speed;
++
++		if (subdev->device->card_type == NV_C0) {
++			/*
++			 * 03 always stays at Gen1 (2.5 GT/s).  On battery,
++			 * active states (capped at 07) also stay at Gen1.
++			 * On AC power, 07 and above stay at Gen2 (5.0 GT/s,
++			 * clamped to max_speed by nvkm_pcie_set_link) so
++			 * 07 <-> 0a <-> 0f <-> 10 never retrain the link.
++			 */
++			if (pstate->pstate < 0x07 ||
++			    power_supply_is_system_supplied() <= 0)
++				speed = min_t(enum nvkm_pcie_speed, speed,
++					      NVKM_PCIE_SPEED_2_5);
++			else if (speed < NVKM_PCIE_SPEED_5_0)
++				speed = NVKM_PCIE_SPEED_5_0;
++		}
++
++		nvkm_pcie_set_link(pci, speed, pstate->pcie_width);
++	}
  
- 	nvkm_pcie_set_link(pci, pstate->pcie_speed, pstate->pcie_width);
- 
+-	nvkm_pcie_set_link(pci, pstate->pcie_speed, pstate->pcie_width);
+-
 -	if (fb && fb->ram && fb->ram->func->calc) {
 +	bool fermi_mem_reclock = nvkm_boolopt(subdev->device->cfgopt, "NvFermiMemReclock", false);
 +	if (fb && fb->ram && fb->ram->func->calc && (subdev->device->card_type != NV_C0 || fermi_mem_reclock)) {
@@ -50,7 +71,41 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  	}
  
  	return nvkm_cstate_prog(clk, pstate, NVKM_CLK_CSTATE_HIGHEST);
-@@ -428,6 +447,12 @@
+@@ -301,6 +340,7 @@
+ {
+ 	struct nvkm_clk *clk = container_of(work, typeof(*clk), work);
+ 	struct nvkm_subdev *subdev = &clk->subdev;
++	int prev_pwrsrc = clk->pwrsrc;
+ 	int pstate;
+ 
+ 	if (!atomic_xchg(&clk->waiting, 0))
+@@ -316,12 +356,24 @@
+ 		pstate = (pstate < 0) ? clk->astate : pstate;
+ 		pstate = min(pstate, clk->state_nr - 1);
+ 		pstate = max(pstate, clk->dstate);
++		if (subdev->device->card_type == NV_C0 && clk->pwrsrc <= 0) {
++			struct nvkm_pstate *s;
++			int max_dc = 0, idx = 0;
++
++			list_for_each_entry(s, &clk->states, head) {
++				if (s->pstate <= 0x07)
++					max_dc = idx;
++				idx++;
++			}
++			pstate = min(pstate, max_dc);
++		}
+ 	} else {
+ 		pstate = clk->pstate = -1;
+ 	}
+ 
+ 	nvkm_trace(subdev, "-> %d\n", pstate);
+-	if (pstate != clk->pstate) {
++	if (pstate != clk->pstate ||
++	    (subdev->device->card_type == NV_C0 && clk->pwrsrc != prev_pwrsrc)) {
+ 		int ret = nvkm_pstate_prog(clk, pstate);
+ 		if (ret) {
+ 			nvkm_error(subdev, "error setting pstate %d: %d\n",
+@@ -428,6 +480,12 @@
  	pstate->pcie_width = perfE.pcie_width;
  	cstate = &pstate->base;
  	cstate->voltage = perfE.voltage;
@@ -63,7 +118,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  	cstate->domain[nv_clk_src_core] = perfE.core;
  	cstate->domain[nv_clk_src_shader] = perfE.shader;
  	cstate->domain[nv_clk_src_mem] = perfE.memory;
-@@ -451,6 +476,9 @@
+@@ -451,6 +478,9 @@
  
  		cstate->domain[domain->name] = perfS.v40.freq;
  	}
@@ -73,7 +128,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  
  	data = nvbios_cstepEm(bios, pstate->pstate, &ver, &hdr, &cstepE);
  	if (data) {
-@@ -463,6 +491,47 @@
+@@ -463,6 +493,47 @@
  	nvkm_pstate_info(clk, pstate);
  	list_add_tail(&pstate->head, &clk->states);
  	clk->state_nr++;
@@ -121,7 +176,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  	return 0;
  }
  
-@@ -524,6 +581,7 @@
+@@ -524,6 +595,7 @@
  	if (ret >= 0) {
  		if (ret -= 2, pwr) clk->ustate_ac = ret;
  		else		   clk->ustate_dc = ret;
@@ -129,7 +184,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  		return nvkm_pstate_calc(clk, true);
  	}
  	return ret;
-@@ -555,6 +613,7 @@
+@@ -555,6 +627,7 @@
  	if ( rel) clk->dstate += rel;
  	clk->dstate = min(clk->dstate, clk->state_nr - 1);
  	clk->dstate = max(clk->dstate, 0);
@@ -137,7 +192,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  	return nvkm_pstate_calc(clk, true);
  }
  
-@@ -590,6 +649,7 @@
+@@ -590,6 +663,7 @@
  nvkm_clk_init(struct nvkm_subdev *subdev)
  {
  	struct nvkm_clk *clk = nvkm_clk(subdev);
@@ -145,7 +200,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  	const struct nvkm_domain *clock = clk->domains;
  	int ret;
  
-@@ -612,11 +672,40 @@
+@@ -612,11 +686,40 @@
  	if (clk->func->init)
  		return clk->func->init(clk);
  
@@ -186,9 +241,8 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  	return 0;
  }
  
-diff -ruN a/nvkm/subdev/clk/gf100.c b/nvkm/subdev/clk/gf100.c
 --- a/nvkm/subdev/clk/gf100.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nvkm/subdev/clk/gf100.c	2026-11-02 19:09:37.396905301 +0200
++++ b/nvkm/subdev/clk/gf100.c	2026-12-01 19:55:11.955978272 +0200
 @@ -91,6 +91,9 @@
  		return 0;
  	}

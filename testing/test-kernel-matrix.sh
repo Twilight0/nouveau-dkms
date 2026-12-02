@@ -31,6 +31,7 @@ UPSTREAM_FILES=(
     "nouveau_drv.h"
     "nouveau_gem.c"
     "nvkm/engine/device/pci.c"
+    "nvkm/engine/disp/gf119.c"
     "nvkm/engine/fifo/chan.c"
     "nvkm/engine/fifo/runl.c"
     "nvkm/engine/fifo/runl.h"

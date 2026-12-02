@@ -50,6 +50,8 @@ GENERATIONS = {
             "nouveau_bo.c",
             "nouveau_gem.c",
             "nouveau_debugfs.c",
+            "nouveau_drm.c",
+            "nouveau_drv.h",
             "dispnv50/disp.c",
             "nouveau_backlight.c",
             "nouveau_compat.h",
@@ -73,6 +75,7 @@ GENERATIONS = {
             "nvkm/subdev/pmu/fuc/gf100.fuc3.h",
             "nvkm/subdev/pmu/gt215.c",
             "nvkm/subdev/pmu/memx.c",
+            "nvkm/engine/disp/gf119.c",
         ],
     },
     "kepler": {

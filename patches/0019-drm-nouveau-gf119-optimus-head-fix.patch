@@ -1,0 +1,13 @@
+# Fermi GF117/GF119: Avoid WARN_ON cold-boot hang on Optimus muxless heads with unset or.depth
+--- a/nvkm/engine/disp/gf119.c	2026-12-01 19:53:10.451795000 +0200
++++ b/nvkm/engine/disp/gf119.c	2026-12-01 19:53:21.047769096 +0200
+@@ -448,7 +448,8 @@
+ 	case 0: state->or.depth = 18; break; /*XXX: "default" */
+ 	default:
+ 		state->or.depth = 18;
+-		WARN_ON(1);
++		nvkm_debug(&head->disp->engine.subdev,
++			   "gf119_head_state: unknown or.depth, defaulting to 18\n");
+ 		break;
+ 	}
+ }

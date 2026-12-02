@@ -1,5 +1,5 @@
 Name:           nouveau-dkms
-Version:        3.0.0
+Version:        3.1.0
 Release:        1%{?dist}
 Summary:        Nouveau out-of-tree module with dynamic Fermi reclocking (DKMS)
 License:        GPL-2.0-only

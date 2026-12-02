@@ -1422,7 +1422,7 @@
  
  		/* Assert hardware PHY timing commit latch from host inside VBlank */
  		if (host_latch) {
-@@ -600,272 +639,370 @@
+@@ -600,272 +639,379 @@
  	return -ETIMEDOUT;
  }
  
@@ -1581,7 +1581,7 @@
 +	u32 cur_610, cur_614, cur_824, cur_3ec, cur_3f8, cur_c00;
 +	u32 cur_mr0, new_200, new_610, new_614, r360_hi, r360_lo;
 +	int N1 = 0, M1 = 0, P = 0, ret, i;
-+	bool is_high, from_high;
++	bool is_high, from_high, has_refpll;
  
 -	/* clk/base.c only calls us with NvFermiMemReclock=true; belt and braces. */
 -	if (!nvkm_boolopt(device->cfgopt, "NvFermiMemReclock", false))
@@ -1591,16 +1591,19 @@
 -	if (!gf100_ram_q600_check(ram)) {
 -		ram->ddr3_board = GF100_DDR3_NONE;
 -		nvkm_info(subdev, "DDR3: memory reclock disabled for this board, memory stays as booted\n");
-+	/* Phase 1 covers GF100..GF116 + GF108 (chipset < 0xd0).  GF117/GF119
-+	 * use a distinct Kepler-like MCLK/FB emitter (Phase 2). */
-+	if (device->chipset >= 0xd0) {
++	/* Phase 1 covers GF100..GF116 + GF108 (chipset < 0xd0).
++	 * Phase 2 covers GF119 (0xd9, has PDAEMON) under NvFermiMemReclock;
++	 * GF117 (0xd7) has .pmu = NULL and cannot run PDAEMON fexec. */
++	if (device->chipset >= 0xd0 && !device->pmu) {
 +		if (!ram->ddr3_skip_logged) {
-+			nvkm_info(subdev, "DDR3: generic VBIOS reclocking not yet enabled for chip %02x, memory stays at %u kHz\n",
++			nvkm_info(subdev, "DDR3: no PDAEMON PMU available for chip %02x, memory stays at %u kHz\n",
 +				  device->chipset, cur);
 +			ram->ddr3_skip_logged = true;
 +		}
- 		return 0;
- 	}
++		return 0;
++	}
+-		return 0;
+-	}
  
 -	if (freq == 135000)	/* pstate 03 asks 135, same 324 MHz memory state */
 -		freq = 324000;
@@ -1789,10 +1792,11 @@
  
 -	nvkm_info(subdev, "DDR3: reclocking memory %u -> %u kHz (custom Falcon executor)\n",
 -		  cur, freq);
-+	/* 0x137360 bit 1 selects GF108 (0xc1) 0x137320/30 ref divider (3->2);
++	/* 0x137360 bit 1 selects GF108/GF119 0x137320/30 ref divider (3->2);
 +	 * big-Fermi (GF100..GF116) uses 0x10fe20 REFPLL with bit 1 clear (1->0). */
-+	r360_hi = (device->chipset == 0xc1) ? 0x00000003 : 0x00000001;
-+	r360_lo = (device->chipset == 0xc1) ? 0x00000002 : 0x00000000;
++	has_refpll = (device->chipset != 0xc1 && device->chipset < 0xd0);
++	r360_hi = has_refpll ? 0x00000001 : 0x00000003;
++	r360_lo = has_refpll ? 0x00000000 : 0x00000002;
 +
 +	ret = gt215_pll_calc(subdev, &ram->mempll, freq, &N1, NULL, &M1, &P);
 +	if (ret <= 0) {
@@ -1850,7 +1854,7 @@
 +		fexec_wr32(s, 0x132018, 0x00001000);
 +	fexec_wr32(s, 0x132000, 0x18030000);
 +
-+	if (device->chipset != 0xc1) {
++	if (has_refpll) {
 +		fexec_wr32(s, 0x10fe20, 0x20030000);
 +		fexec_wr32(s, 0x137320, 0x00000103);
 +		fexec_wr32(s, 0x137330, 0x81200600);
@@ -1980,6 +1984,13 @@
 +	fexec_wr32(s, 0x10f830, is_high ? 0x01000011 : 0x01000017);
 +	fexec_wr32(s, 0x10f830, is_high ? 0x00000011 : 0x00000017);
 +
++	if (device->chipset >= 0xd0 && is_high != from_high) {
++		u32 cur_750 = nvkm_rd32(device, 0x100750);
++		fexec_wr32(s, 0x100750, cur_750 | 0x00000008);
++		fexec_wr32(s, 0x100710, 0x00000000);
++		fexec_wait(s, 0x100710, 0x80000000, 0x80000000);
++	}
++
 +	fexec_unblock(s);
 +	fexec_nsec(s, 13520);
 +
@@ -2023,7 +2034,7 @@
 +		  cur, freq, s->nwords, device->chipset, is_high ? "DLL-ON" : "DLL-OFF");
 +
 +	ret = gf100_ram_fexec_run(ram, s->buf, s->nwords, 1, freq,
-+				  device->chipset != 0xc1);
++				  has_refpll);
 +	kfree(s);
 +	return ret;
  }
