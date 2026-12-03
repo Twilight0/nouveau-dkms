@@ -15,6 +15,7 @@ DMEM script opcodes (all 32-bit words, little-endian):
     4  FEXEC_OP_NSEC     <iters>          (delay_iters = max(1, (ns + 9) / 10))
     5  FEXEC_OP_BLOCK
     6  FEXEC_OP_UNBLOCK
+    7  FEXEC_OP_WAIT_VBLANK <rgpos_reg> <target_lo> <target_hi>
 
 Commands (SCRATCH3 = 0x10a084):
     0  probe (returns 0xE1EC0001 in SCRATCH2 without touching hardware)
@@ -131,6 +132,8 @@ loop:
     bra z #op_block
     cmp b32 $r1 0x6
     bra z #op_unblock
+    cmp b32 $r1 0x7
+    bra z #op_wait_vblank
 op_end:
     ret
 op_wr32:
@@ -176,6 +179,24 @@ op_block:
 op_unblock:
     call 0x7777
     mov $r3 0x0
+    bra #loop
+op_wait_vblank:
+    ld b32 $r14 D[$r8 + 0x0]
+    ld b32 $r1 D[$r8 + 0x4]
+    ld b32 $r2 D[$r8 + 0x8]
+    add b32 $r8 0xc
+    mov $r6 0x0000
+    sethi $r6 0x40000
+wv_loop:
+    call 0x2222
+    and $r13 0xffff
+    cmp b32 $r13 $r1
+    bra b #wv_next
+    cmp b32 $r13 $r2
+    bra be #loop
+wv_next:
+    sub b32 $r6 0x1
+    bra nz #wv_loop
     bra #loop
 """
     code = bytearray(assemble_fuc(asm))
