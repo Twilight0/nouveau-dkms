@@ -1,118 +1,194 @@
 #!/usr/bin/env python3
 """
-Generate nvkm/subdev/fb/fexec_interp.inc: a universal resident Falcon v3 (fuc3)
+Generate nvkm/subdev/fb/fexec_interp.inc: standalone resident Falcon v3/v4
 DMEM bytecode interpreter for Fermi DDR3/GDDR5 reclocking.
 
-Reuses the proven boot loop, SCRATCH0/2/3 mailbox, and MMIO/FB_PAUSE helpers
-from fexec_code.inc, and replaces cmd 1 with a generic DMEM script interpreter
-reading 32-bit words starting at DMEM offset 0x1000.
+Emits both:
+  - fexec_interp_fuc3[] (shifted I/O << 6, for GF100..GF116 + GF108)
+  - fexec_interp_fuc4[] (unshifted I/O, for GF119)
 
-DMEM script opcodes (all 32-bit words, little-endian):
+DMEM script opcodes (all 32-bit words, little-endian, starting at 0x1000):
     0  FEXEC_OP_END
-    1  FEXEC_OP_WR32     <addr> <val>
-    2  FEXEC_OP_MASK     <addr> <mask> <data>
-    3  FEXEC_OP_WAIT     <addr> <mask> <val>
-    4  FEXEC_OP_NSEC     <iters>          (delay_iters = max(1, (ns + 9) / 10))
+    1  FEXEC_OP_WR32         <addr> <val>
+    2  FEXEC_OP_MASK         <addr> <mask> <data>
+    3  FEXEC_OP_WAIT         <addr> <mask> <val>
+    4  FEXEC_OP_NSEC         <iters>
     5  FEXEC_OP_BLOCK
     6  FEXEC_OP_UNBLOCK
-    7  FEXEC_OP_WAIT_VBLANK <rgpos_reg> <target_lo> <target_hi>
-
-Commands (SCRATCH3 = 0x10a084):
-    0  probe (returns 0xE1EC0001 in SCRATCH2 without touching hardware)
-    1  execute DMEM script at 0x1000 (returns 0xE1EC0001 or 0xDEADxxxx)
+    7  FEXEC_OP_WAIT_VBLANK  <rgpos_reg> <target_lo> <target_hi>
 """
 
-import os
 import re
 import subprocess
 import sys
 
-H_WR32, H_RD32, H_WAIT, H_DELAY = 0x0E35, 0x0DDE, 0x0CD0, 0x0CEC
-H_BLOCK, H_UNBLOCK, H_ERR, H_POLL = 0x0D06, 0x0D7D, 0x00F7, 0x00D1
-CALL_CMD1 = 0x009C
-WAIT_BOUND = 0x00020000
-RET = bytes([0xF8, 0x00])
+
+def iord_asm(reg: str, port: int, shifted: bool) -> str:
+    if shifted:
+        return f"    mov {reg} 0x{port:x}\n    shl b32 {reg} 6\n    iord {reg} I[{reg} + 0x0]\n"
+    return f"    mov {reg} 0x{port:x}\n    iord {reg} I[{reg} + 0x0]\n"
 
 
-def call_abs16(addr: int) -> bytes:
-    return bytes([0xF5, 0x21, addr & 0xFF, (addr >> 8) & 0xFF])
+def iowr_asm(port: int, reg: str, shifted: bool) -> str:
+    if shifted:
+        return f"    mov $r0 0x{port:x}\n    shl b32 $r0 6\n    iowr I[$r0 + 0x0] {reg}\n    clear b32 $r0\n"
+    return f"    mov $r0 0x{port:x}\n    iowr I[$r0 + 0x0] {reg}\n    clear b32 $r0\n"
 
 
-def bra16(pc: int, target: int) -> bytes:
-    rel = (target - pc) & 0xFFFF
-    return bytes([0xF5, 0x0E, rel & 0xFF, (rel >> 8) & 0xFF])
+def build_asm(shifted: bool) -> str:
+    # I/O port offsets (matching nvkm/subdev/pmu/fuc/macros.fuc)
+    SCRATCH2 = 0x0080
+    SCRATCH3 = 0x0084
+    MMIO_ADDR = 0x07A0
+    MMIO_DATA = 0x07A4
+    MMIO_CTRL = 0x07AC
+    OUTPUT = 0x07C0
+    OUTPUT_SET = 0x07E0
+    OUTPUT_CLR = 0x07E4
 
+    return f"""
+start:
+    clear b32 $r0
+    mov $r1 0x0f00
+    mov $sp $r1
+    {iord_asm("$r1", SCRATCH3, shifted).strip()}
+    cmp b32 $r1 0x0
+    bra nz #dispatch
+    movw $r1 0x0001
+    sethi $r1 0xe1ec0000
+    {iowr_asm(SCRATCH2, "$r1", shifted).strip()}
+poll:
+    {iord_asm("$r1", SCRATCH3, shifted).strip()}
+    cmp b32 $r1 0x0
+    bra z #poll
+dispatch:
+    clear b32 $r2
+    {iowr_asm(SCRATCH3, "$r2", shifted).strip()}
+    cmp b32 $r1 0x1
+    bra nz #done_ok
+    call #interp
+done_ok:
+    movw $r1 0x0001
+    sethi $r1 0xe1ec0000
+    {iowr_asm(SCRATCH2, "$r1", shifted).strip()}
+    bra #poll
 
-def assemble_fuc(asm: str) -> bytes:
-    res = subprocess.run(
-        ["/usr/bin/envyas", "-m", "falcon", "-V", "fuc3", "-w"],
-        input=asm,
-        text=True,
-        capture_output=True,
-        check=True,
-    )
-    words = [int(w, 16) for w in re.findall(r"0x([0-9a-fA-F]{8})", res.stdout)]
-    # envyas -w pads output to 4-byte words; strip trailing 0-padding only if needed,
-    # or keep exact byte length via -b? Actually -w outputs little-endian u32 words.
-    raw = bytearray()
-    for w in words:
-        raw += w.to_bytes(4, "little")
-    return bytes(raw)
+// $r14 = addr, returns $r13
+rd32:
+    {iowr_asm(MMIO_ADDR, "$r14", shifted).strip()}
+    movw $r13 0x0001
+    sethi $r13 0x00010000
+    {iowr_asm(MMIO_CTRL, "$r13", shifted).strip()}
+rd32_wait:
+    {iord_asm("$r13", MMIO_CTRL, shifted).strip()}
+    and $r13 0x7000
+    bra nz #rd32_wait
+    {iord_asm("$r13", MMIO_DATA, shifted).strip()}
+    ret
 
+// $r14 = addr, $r13 = data
+wr32:
+    {iowr_asm(MMIO_ADDR, "$r14", shifted).strip()}
+    {iowr_asm(MMIO_DATA, "$r13", shifted).strip()}
+    movw $r13 0x00f2
+    sethi $r13 0x00010000
+    {iowr_asm(MMIO_CTRL, "$r13", shifted).strip()}
+wr32_wait:
+    {iord_asm("$r13", MMIO_CTRL, shifted).strip()}
+    and $r13 0x7000
+    bra nz #wr32_wait
+    ret
 
-def main() -> int:
-    if len(sys.argv) != 3:
-        print(f"Usage: {sys.argv[0]} <base_fexec_code.inc> <out_fexec_interp.inc>", file=sys.stderr)
-        return 1
+// Pause FB (matching nvkm/subdev/pmu/fuc/memx.fuc)
+fb_block:
+    mov $r14 0x1620
+    call #rd32
+    movw $r6 0xf55d
+    sethi $r6 0xffff0000
+    and $r13 $r6
+    call #wr32
 
-    base_path, out_path = sys.argv[1], sys.argv[2]
-    words = [int(w, 16) for w in re.findall(r"0x([0-9a-fA-F]{8})", open(base_path).read())]
-    img = bytearray(b"".join(w.to_bytes(4, "little") for w in words))
+    mov $r14 0x1620
+    call #rd32
+    movw $r6 0xfffe
+    sethi $r6 0xffff0000
+    and $r13 $r6
+    call #wr32
 
-    # Truncate right after final helper ret (0x0e8e)
-    assert img[0x0E8C:0x0E8E] == RET, "Unexpected base fexec_code.inc layout"
-    del img[0x0E8E:]
-    while len(img) % 16:
-        img.append(0)
+    mov $r14 0x26f0
+    call #rd32
+    movw $r6 0xfffe
+    sethi $r6 0xffff0000
+    and $r13 $r6
+    call #wr32
 
-    # Error handler inside FB block: release FB_PAUSE, restore 0x26f0/0x1620, report 0xDEAD0108
-    err_in = len(img)
-    unblock = bytes(img[H_UNBLOCK : H_UNBLOCK + 0x61])
-    part1 = bytearray(unblock[0:0x2F])
-    part1 += bra16(err_in + 0x2F, err_in + 0x33)
-    part2 = unblock[0x33:0x5F]
-    part3 = bytes.fromhex("f1978000b69406f1b70801f1b3added09b00bd04")
-    img += part1 + part2 + part3
-    img += bra16(len(img), H_POLL)
+    mov $r6 0x4
+    {iowr_asm(OUTPUT_SET, "$r6", shifted).strip()}
+    mov $r7 0x0000
+    sethi $r7 0x20000
+fb_block_wait:
+    {iord_asm("$r6", OUTPUT, shifted).strip()}
+    and $r6 0x4
+    bra nz #fb_block_done
+    sub b32 $r7 0x1
+    bra nz #fb_block_wait
+    bra #err_in
+fb_block_done:
+    ret
 
-    # Error handler before FB block: report 0xDEAD0020
-    err_pre = len(img)
-    img += bytes.fromhex("f1978000b69406f1b72000f1b3added09b00bd04")
-    img += bra16(len(img), H_POLL)
+fb_unblock:
+    mov $r6 0x4
+    {iowr_asm(OUTPUT_CLR, "$r6", shifted).strip()}
+    mov $r7 0x0000
+    sethi $r7 0x20000
+fb_unblock_wait:
+    {iord_asm("$r6", OUTPUT, shifted).strip()}
+    and $r6 0x4
+    bra z #fb_unblock_done
+    sub b32 $r7 0x1
+    bra nz #fb_unblock_wait
+    bra #err_in
+fb_unblock_done:
+    mov $r14 0x26f0
+    call #rd32
+    or $r13 0x1
+    call #wr32
 
-    # Wait helpers pointing to err_in / err_pre
-    def make_wait(target: int) -> int:
-        at = len(img)
-        w = bytearray(img[H_WAIT : H_WAIT + 0x1C])
-        w[0x16:0x1A] = bra16(at + 0x16, target)
-        img.extend(w)
-        return at
+    mov $r14 0x1620
+    call #rd32
+    or $r13 0x1
+    call #wr32
 
-    wait_in = make_wait(err_in)
-    wait_pre = make_wait(err_pre)
+    mov $r14 0x1620
+    call #rd32
+    or $r13 0xaa2
+    call #wr32
+    ret
 
-    # Patch FB_PAUSE ack timeouts inside H_BLOCK / H_UNBLOCK to err_in
-    img[0x0D77:0x0D7B] = bra16(0x0D77, err_in)
-    img[0x0DAC:0x0DB0] = bra16(0x0DAC, err_in)
+err_in:
+    mov $r6 0x4
+    {iowr_asm(OUTPUT_CLR, "$r6", shifted).strip()}
+    mov $r14 0x26f0
+    call #rd32
+    or $r13 0x1
+    call #wr32
+    mov $r14 0x1620
+    call #rd32
+    movw $r6 0xaa3
+    or $r13 $r6
+    call #wr32
+    movw $r1 0x0108
+    sethi $r1 0xdead0000
+    {iowr_asm(SCRATCH2, "$r1", shifted).strip()}
+    bra #poll
 
-    while len(img) % 4:
-        img.append(0)
+err_pre:
+    movw $r1 0x0020
+    sethi $r1 0xdead0000
+    {iowr_asm(SCRATCH2, "$r1", shifted).strip()}
+    bra #poll
 
-    interp_base = len(img)
-
-    # Assemble the interpreter with envyas, then patch placeholder call targets
-    # Placeholder markers: call 0x1111..0x7777
-    asm = f"""
+interp:
     mov $r8 0x1000
     mov $r3 0x0
 loop:
@@ -140,18 +216,18 @@ op_wr32:
     ld b32 $r14 D[$r8 + 0x0]
     ld b32 $r13 D[$r8 + 0x4]
     add b32 $r8 0x8
-    call 0x1111
+    call #wr32
     bra #loop
 op_mask:
     ld b32 $r14 D[$r8 + 0x0]
     ld b32 $r1 D[$r8 + 0x4]
     ld b32 $r2 D[$r8 + 0x8]
     add b32 $r8 0xc
-    call 0x2222
+    call #rd32
     not b32 $r1
     and $r13 $r1
     or $r13 $r2
-    call 0x1111
+    call #wr32
     bra #loop
 op_wait:
     ld b32 $r14 D[$r8 + 0x0]
@@ -160,24 +236,31 @@ op_wait:
     add b32 $r8 0xc
     mov $r7 0x0000
     sethi $r7 0x20000
+op_wait_loop:
+    call #rd32
+    and $r13 $r5
+    cmp b32 $r13 $r4
+    bra z #loop
+    sub b32 $r7 0x1
+    bra nz #op_wait_loop
     cmp b32 $r3 0x0
-    bra nz #wait_blocked
-    call 0x3333
-    bra #loop
-wait_blocked:
-    call 0x4444
-    bra #loop
+    bra nz #err_in
+    bra #err_pre
 op_nsec:
     ld b32 $r7 D[$r8 + 0x0]
     add b32 $r8 0x4
-    call 0x5555
+    cmp b32 $r7 0x0
+    bra z #loop
+op_nsec_loop:
+    sub b32 $r7 0x1
+    bra nz #op_nsec_loop
     bra #loop
 op_block:
-    call 0x6666
+    call #fb_block
     mov $r3 0x1
     bra #loop
 op_unblock:
-    call 0x7777
+    call #fb_unblock
     mov $r3 0x0
     bra #loop
 op_wait_vblank:
@@ -188,7 +271,7 @@ op_wait_vblank:
     mov $r6 0x0000
     sethi $r6 0x40000
 wv_loop:
-    call 0x2222
+    call #rd32
     and $r13 0xffff
     cmp b32 $r13 $r1
     bra b #wv_next
@@ -199,49 +282,55 @@ wv_next:
     bra nz #wv_loop
     bra #loop
 """
-    code = bytearray(assemble_fuc(asm))
-    replacements = {
-        call_abs16(0x1111): call_abs16(H_WR32),
-        call_abs16(0x2222): call_abs16(H_RD32),
-        call_abs16(0x3333): call_abs16(wait_pre),
-        call_abs16(0x4444): call_abs16(wait_in),
-        call_abs16(0x5555): call_abs16(H_DELAY),
-        call_abs16(0x6666): call_abs16(H_BLOCK),
-        call_abs16(0x7777): call_abs16(H_UNBLOCK),
-    }
-    for marker, real in replacements.items():
-        idx = code.find(marker)
-        while idx != -1:
-            code[idx : idx + 4] = real
-            idx = code.find(marker, idx + 4)
 
-    img += code
 
-    # Point cmd 1 to interp_base
-    img[CALL_CMD1 : CALL_CMD1 + 4] = call_abs16(interp_base)
+def assemble(asm: str, variant: str) -> list[int]:
+    res = subprocess.run(
+        ["/usr/bin/envyas", "-m", "falcon", "-V", variant, "-w"],
+        input=asm,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    words = [int(w, 16) for w in re.findall(r"0x([0-9a-fA-F]{8})", res.stdout)]
+    while len(words) % 64:
+        words.append(0)
+    return words
 
-    # Pad to 256-byte (64-word) Falcon v3 VTLB IMEM page boundary
-    while len(img) % 256:
-        img.append(0)
 
-    out_words = [int.from_bytes(img[i : i + 4], "little") for i in range(0, len(img), 4)]
-    lines = [
-        "/* Universal resident Falcon v3 (fuc3) DMEM bytecode interpreter for Fermi.",
-        " * Generated by tools/build-fexec-interp.py (envyas -m falcon -V fuc3).",
-        f" * Total: {len(out_words)} words ({len(out_words) // 64} IMEM pages), interp @ 0x{interp_base:04x}.",
-        " */",
-        "static const u32 fexec_interp[] = {",
-    ]
-    for i in range(0, len(out_words), 4):
-        chunk = out_words[i : i + 4]
+def format_array(name: str, words: list[int]) -> list[str]:
+    lines = [f"static const u32 {name}[] = {{"]
+    for i in range(0, len(words), 4):
+        chunk = words[i : i + 4]
         lines.append("\t" + ", ".join(f"0x{w:08x}" for w in chunk) + ",")
     lines.append("};")
-    lines.append("")
+    return lines
 
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+
+def main() -> int:
+    if len(sys.argv) != 2:
+        print(f"Usage: {sys.argv[0]} <out_fexec_interp.inc>", file=sys.stderr)
+        return 1
+
+    out_path = sys.argv[1]
+    w3 = assemble(build_asm(shifted=True), "fuc3")
+    w4 = assemble(build_asm(shifted=False), "fuc4")
+
+    lines = [
+        "/* Universal resident Falcon v3/v4 DMEM bytecode interpreter",
+        " * Generated by tools/build-fexec-interp.py (envyas -m falcon)",
+        " */",
+    ]
+    lines += format_array("fexec_interp_fuc3", w3)
+    lines.append("")
+    lines += format_array("fexec_interp_fuc4", w4)
+    lines.append("")
     with open(out_path, "w") as f:
         f.write("\n".join(lines))
-    print(f"Generated {out_path}: {len(out_words)} words ({len(out_words) // 64} IMEM pages), interp @ 0x{interp_base:04x}")
+    print(
+        f"Generated {out_path}: fuc3={len(w3)} words ({len(w3)//64} pages), "
+        f"fuc4={len(w4)} words ({len(w4)//64} pages)"
+    )
     return 0
 
 
