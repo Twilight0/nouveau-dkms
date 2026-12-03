@@ -1,6 +1,6 @@
 diff -ruN a/dispnv04/crtc.c b/dispnv04/crtc.c
 --- a/dispnv04/crtc.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/dispnv04/crtc.c	2026-12-02 19:11:37.246595281 +0200
++++ b/dispnv04/crtc.c	2026-12-03 13:28:50.169280083 +0200
 @@ -923,6 +923,7 @@
  	return nv04_crtc_do_mode_set_base(crtc, old_fb, x, y, false);
  }
@@ -29,7 +29,7 @@ diff -ruN a/dispnv04/crtc.c b/dispnv04/crtc.c
  };
 diff -ruN a/dispnv50/disp.c b/dispnv50/disp.c
 --- a/dispnv50/disp.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/dispnv50/disp.c	2026-12-02 19:11:37.262088953 +0200
++++ b/dispnv50/disp.c	2026-12-03 13:28:50.191804191 +0200
 @@ -228,6 +228,10 @@
  static int nv50_dmac_vram_pushbuf = -1;
  module_param_named(kms_vram_pushbuf, nv50_dmac_vram_pushbuf, int, 0400);
@@ -122,7 +122,7 @@ diff -ruN a/dispnv50/disp.c b/dispnv50/disp.c
  
 diff -ruN a/include/nvkm/core/device.h b/include/nvkm/core/device.h
 --- a/include/nvkm/core/device.h	2026-06-12 01:03:26.000000000 +0300
-+++ b/include/nvkm/core/device.h	2026-12-02 19:11:37.248547038 +0200
++++ b/include/nvkm/core/device.h	2026-12-03 13:28:50.172231982 +0200
 @@ -101,10 +101,7 @@
  	bool cpu_coherent;
  };
@@ -137,7 +137,7 @@ diff -ruN a/include/nvkm/core/device.h b/include/nvkm/core/device.h
  	const char *name;
 diff -ruN a/include/nvkm/core/quirks.h b/include/nvkm/core/quirks.h
 --- a/include/nvkm/core/quirks.h	1970-01-01 02:00:00.000000000 +0200
-+++ b/include/nvkm/core/quirks.h	2026-12-02 19:11:37.248615231 +0200
++++ b/include/nvkm/core/quirks.h	2026-12-03 13:28:50.172316694 +0200
 @@ -0,0 +1,56 @@
 +/* SPDX-License-Identifier: MIT */
 +#ifndef __NVKM_QUIRKS_H__
@@ -197,7 +197,7 @@ diff -ruN a/include/nvkm/core/quirks.h b/include/nvkm/core/quirks.h
 +#endif
 diff -ruN a/nouveau_backlight.c b/nouveau_backlight.c
 --- a/nouveau_backlight.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nouveau_backlight.c	2026-12-02 19:11:37.245441702 +0200
++++ b/nouveau_backlight.c	2026-12-03 13:28:50.167064840 +0200
 @@ -344,10 +344,7 @@
  		goto fail_alloc;
  	}
@@ -212,7 +212,7 @@ diff -ruN a/nouveau_backlight.c b/nouveau_backlight.c
  		NV_ERROR(drm, "Failed to retrieve a unique name for the backlight interface\n");
 diff -ruN a/nouveau_bo.c b/nouveau_bo.c
 --- a/nouveau_bo.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nouveau_bo.c	2026-12-02 19:11:37.242543516 +0200
++++ b/nouveau_bo.c	2026-12-03 13:28:50.162948004 +0200
 @@ -202,6 +202,8 @@
  	} else {
  		*size = roundup_64(*size, (1 << nvbo->page));
@@ -224,7 +224,7 @@ diff -ruN a/nouveau_bo.c b/nouveau_bo.c
  	*size = roundup_64(*size, PAGE_SIZE);
 diff -ruN a/nouveau_bo.h b/nouveau_bo.h
 --- a/nouveau_bo.h	2026-06-12 01:03:26.000000000 +0300
-+++ b/nouveau_bo.h	2026-12-02 19:11:37.246743801 +0200
++++ b/nouveau_bo.h	2026-12-03 13:28:50.169467932 +0200
 @@ -4,6 +4,7 @@
  #include <drm/drm_gem.h>
  #include <drm/ttm/ttm_bo.h>
@@ -235,7 +235,7 @@ diff -ruN a/nouveau_bo.h b/nouveau_bo.h
  struct nouveau_cli;
 diff -ruN a/nouveau_compat.h b/nouveau_compat.h
 --- a/nouveau_compat.h	1970-01-01 02:00:00.000000000 +0200
-+++ b/nouveau_compat.h	2026-12-02 19:11:37.246821037 +0200
++++ b/nouveau_compat.h	2026-12-03 13:28:50.169565637 +0200
 @@ -0,0 +1,81 @@
 +/* SPDX-License-Identifier: MIT */
 +#ifndef __NOUVEAU_COMPAT_H__
@@ -320,7 +320,7 @@ diff -ruN a/nouveau_compat.h b/nouveau_compat.h
 +#endif /* __NOUVEAU_COMPAT_H__ */
 diff -ruN a/nouveau_connector.c b/nouveau_connector.c
 --- a/nouveau_connector.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nouveau_connector.c	2026-12-02 19:11:37.263308597 +0200
++++ b/nouveau_connector.c	2026-12-03 13:28:50.193428609 +0200
 @@ -669,6 +669,24 @@
  		}
  	}
@@ -348,7 +348,7 @@ diff -ruN a/nouveau_connector.c b/nouveau_connector.c
  		drm_dp_cec_unset_edid(&nv_connector->aux);
 diff -ruN a/nouveau_debugfs.c b/nouveau_debugfs.c
 --- a/nouveau_debugfs.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nouveau_debugfs.c	2026-12-02 19:11:37.243942557 +0200
++++ b/nouveau_debugfs.c	2026-12-03 13:28:50.165082344 +0200
 @@ -29,6 +29,8 @@
   */
  
@@ -384,7 +384,7 @@ diff -ruN a/nouveau_debugfs.c b/nouveau_debugfs.c
  
 diff -ruN a/nouveau_dmem.c b/nouveau_dmem.c
 --- a/nouveau_dmem.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nouveau_dmem.c	2026-12-02 19:11:37.246909269 +0200
++++ b/nouveau_dmem.c	2026-12-03 13:28:50.169674951 +0200
 @@ -219,8 +219,19 @@
  	return ret;
  }
@@ -407,7 +407,7 @@ diff -ruN a/nouveau_dmem.c b/nouveau_dmem.c
  
 diff -ruN a/nouveau_drm.c b/nouveau_drm.c
 --- a/nouveau_drm.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nouveau_drm.c	2026-12-02 19:11:37.251502412 +0200
++++ b/nouveau_drm.c	2026-12-03 13:28:50.176408635 +0200
 @@ -31,6 +31,8 @@
  #include <linux/mmu_notifier.h>
  #include <linux/dynamic_debug.h>
@@ -763,7 +763,7 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
  	.debugfs_init = nouveau_drm_debugfs_init,
 diff -ruN a/nouveau_drv.h b/nouveau_drv.h
 --- a/nouveau_drv.h	2026-06-12 01:03:26.000000000 +0300
-+++ b/nouveau_drv.h	2026-12-02 19:11:37.250318176 +0200
++++ b/nouveau_drv.h	2026-12-03 13:28:50.174913645 +0200
 @@ -49,6 +49,7 @@
  #include <drm/drm_device.h>
  #include <drm/drm_drv.h>
@@ -789,7 +789,7 @@ diff -ruN a/nouveau_drv.h b/nouveau_drv.h
  
 diff -ruN a/nouveau_fence.c b/nouveau_fence.c
 --- a/nouveau_fence.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nouveau_fence.c	2026-12-02 19:11:37.247290383 +0200
++++ b/nouveau_fence.c	2026-12-03 13:28:50.170209024 +0200
 @@ -41,7 +41,11 @@
  static inline struct nouveau_fence_chan *
  nouveau_fctx(struct nouveau_fence *fence)
@@ -804,7 +804,7 @@ diff -ruN a/nouveau_fence.c b/nouveau_fence.c
  static bool
 diff -ruN a/nouveau_gem.c b/nouveau_gem.c
 --- a/nouveau_gem.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nouveau_gem.c	2026-12-02 19:11:37.242713627 +0200
++++ b/nouveau_gem.c	2026-12-03 13:28:50.163223592 +0200
 @@ -349,6 +349,10 @@
  	 */
  	nouveau_cli_disable_uvmm_noinit(cli);
@@ -818,7 +818,7 @@ diff -ruN a/nouveau_gem.c b/nouveau_gem.c
  			      req->info.tile_flags, &nvbo);
 diff -ruN a/nouveau_sched.c b/nouveau_sched.c
 --- a/nouveau_sched.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nouveau_sched.c	2026-12-02 19:11:37.247403316 +0200
++++ b/nouveau_sched.c	2026-12-03 13:28:50.170330518 +0200
 @@ -416,7 +416,7 @@
  	int ret;
  
@@ -830,7 +830,7 @@ diff -ruN a/nouveau_sched.c b/nouveau_sched.c
  			return -ENOMEM;
 diff -ruN a/nvkm/engine/device/pci.c b/nvkm/engine/device/pci.c
 --- a/nvkm/engine/device/pci.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nvkm/engine/device/pci.c	2026-12-02 19:11:37.248792271 +0200
++++ b/nvkm/engine/device/pci.c	2026-12-03 13:28:50.172530181 +0200
 @@ -797,6 +797,103 @@
  	{}
  };
@@ -1011,7 +1011,7 @@ diff -ruN a/nvkm/engine/device/pci.c b/nvkm/engine/device/pci.c
  }
 diff -ruN a/nvkm/engine/disp/gf119.c b/nvkm/engine/disp/gf119.c
 --- a/nvkm/engine/disp/gf119.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nvkm/engine/disp/gf119.c	2026-12-02 19:11:37.266707807 +0200
++++ b/nvkm/engine/disp/gf119.c	2026-12-03 13:28:50.198366044 +0200
 @@ -448,7 +448,8 @@
  	case 0: state->or.depth = 18; break; /*XXX: "default" */
  	default:
@@ -1024,7 +1024,7 @@ diff -ruN a/nvkm/engine/disp/gf119.c b/nvkm/engine/disp/gf119.c
  }
 diff -ruN a/nvkm/engine/fifo/chan.c b/nvkm/engine/fifo/chan.c
 --- a/nvkm/engine/fifo/chan.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nvkm/engine/fifo/chan.c	2026-12-02 19:11:37.261864480 +0200
++++ b/nvkm/engine/fifo/chan.c	2026-12-03 13:28:50.191532363 +0200
 @@ -184,7 +184,7 @@
  	struct nvkm_runl *runl = chan->cgrp->runl;
  
@@ -1047,7 +1047,7 @@ diff -ruN a/nvkm/engine/fifo/chan.c b/nvkm/engine/fifo/chan.c
  		return;
 diff -ruN a/nvkm/engine/fifo/runl.c b/nvkm/engine/fifo/runl.c
 --- a/nvkm/engine/fifo/runl.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nvkm/engine/fifo/runl.c	2026-12-02 19:11:37.261682698 +0200
++++ b/nvkm/engine/fifo/runl.c	2026-12-03 13:28:50.191307276 +0200
 @@ -63,7 +63,7 @@
  	struct nvkm_engn *engn;
  	unsigned long flags;
@@ -1140,7 +1140,7 @@ diff -ruN a/nvkm/engine/fifo/runl.c b/nvkm/engine/fifo/runl.c
  void
 diff -ruN a/nvkm/engine/fifo/runl.h b/nvkm/engine/fifo/runl.h
 --- a/nvkm/engine/fifo/runl.h	2026-06-12 01:03:26.000000000 +0300
-+++ b/nvkm/engine/fifo/runl.h	2026-12-02 19:11:37.261587553 +0200
++++ b/nvkm/engine/fifo/runl.h	2026-12-03 13:28:50.191180168 +0200
 @@ -94,6 +94,7 @@
  	struct work_struct work;
  	atomic_t rc_triggered;
@@ -1151,7 +1151,7 @@ diff -ruN a/nvkm/engine/fifo/runl.h b/nvkm/engine/fifo/runl.h
  };
 diff -ruN a/nvkm/engine/fifo/uchan.c b/nvkm/engine/fifo/uchan.c
 --- a/nvkm/engine/fifo/uchan.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nvkm/engine/fifo/uchan.c	2026-12-02 19:11:37.261777923 +0200
++++ b/nvkm/engine/fifo/uchan.c	2026-12-03 13:28:50.191425920 +0200
 @@ -350,6 +350,8 @@
  	runl = nvkm_runl_get(fifo, args->v0.runlist, 0);
  	if (!runl)
@@ -1163,7 +1163,7 @@ diff -ruN a/nvkm/engine/fifo/uchan.c b/nvkm/engine/fifo/uchan.c
  		vmm = nvkm_uvmm_search(oclass->client, args->v0.vmm);
 diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
 --- a/nvkm/subdev/clk/base.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nvkm/subdev/clk/base.c	2026-12-02 19:11:37.257401741 +0200
++++ b/nvkm/subdev/clk/base.c	2026-12-03 13:28:50.184961572 +0200
 @@ -29,6 +29,7 @@
  #include <subdev/bios/perf.h>
  #include <subdev/bios/vpstate.h>
@@ -1172,7 +1172,16 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  #include <subdev/therm.h>
  #include <subdev/volt.h>
  
-@@ -278,19 +279,57 @@
+@@ -272,25 +273,66 @@
+ 	struct nvkm_pstate *pstate;
+ 	int ret, idx = 0;
+ 
++	if (pstatei < 0 || pstatei >= clk->state_nr)
++		return -EINVAL;
++
+ 	list_for_each_entry(pstate, &clk->states, head) {
+ 		if (idx++ == pstatei)
+ 			break;
  	}
  
  	nvkm_debug(subdev, "setting performance state %d\n", pstatei);
@@ -1233,7 +1242,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  	}
  
  	return nvkm_cstate_prog(clk, pstate, NVKM_CLK_CSTATE_HIGHEST);
-@@ -301,6 +340,7 @@
+@@ -301,6 +343,7 @@
  {
  	struct nvkm_clk *clk = container_of(work, typeof(*clk), work);
  	struct nvkm_subdev *subdev = &clk->subdev;
@@ -1241,7 +1250,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  	int pstate;
  
  	if (!atomic_xchg(&clk->waiting, 0))
-@@ -316,12 +356,24 @@
+@@ -316,12 +359,25 @@
  		pstate = (pstate < 0) ? clk->astate : pstate;
  		pstate = min(pstate, clk->state_nr - 1);
  		pstate = max(pstate, clk->dstate);
@@ -1263,11 +1272,12 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  	nvkm_trace(subdev, "-> %d\n", pstate);
 -	if (pstate != clk->pstate) {
 +	if (pstate != clk->pstate ||
-+	    (subdev->device->card_type == NV_C0 && clk->pwrsrc != prev_pwrsrc)) {
++	    (pstate >= 0 && subdev->device->card_type == NV_C0 &&
++	     clk->pwrsrc != prev_pwrsrc)) {
  		int ret = nvkm_pstate_prog(clk, pstate);
  		if (ret) {
  			nvkm_error(subdev, "error setting pstate %d: %d\n",
-@@ -428,6 +480,15 @@
+@@ -428,6 +484,15 @@
  	pstate->pcie_width = perfE.pcie_width;
  	cstate = &pstate->base;
  	cstate->voltage = perfE.voltage;
@@ -1283,7 +1293,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  	cstate->domain[nv_clk_src_core] = perfE.core;
  	cstate->domain[nv_clk_src_shader] = perfE.shader;
  	cstate->domain[nv_clk_src_mem] = perfE.memory;
-@@ -451,6 +512,9 @@
+@@ -451,6 +516,9 @@
  
  		cstate->domain[domain->name] = perfS.v40.freq;
  	}
@@ -1293,7 +1303,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  
  	data = nvbios_cstepEm(bios, pstate->pstate, &ver, &hdr, &cstepE);
  	if (data) {
-@@ -463,6 +527,47 @@
+@@ -463,6 +531,47 @@
  	nvkm_pstate_info(clk, pstate);
  	list_add_tail(&pstate->head, &clk->states);
  	clk->state_nr++;
@@ -1341,7 +1351,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  	return 0;
  }
  
-@@ -524,6 +629,7 @@
+@@ -524,6 +633,7 @@
  	if (ret >= 0) {
  		if (ret -= 2, pwr) clk->ustate_ac = ret;
  		else		   clk->ustate_dc = ret;
@@ -1349,7 +1359,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  		return nvkm_pstate_calc(clk, true);
  	}
  	return ret;
-@@ -555,6 +661,7 @@
+@@ -555,6 +665,7 @@
  	if ( rel) clk->dstate += rel;
  	clk->dstate = min(clk->dstate, clk->state_nr - 1);
  	clk->dstate = max(clk->dstate, 0);
@@ -1357,7 +1367,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  	return nvkm_pstate_calc(clk, true);
  }
  
-@@ -590,6 +697,7 @@
+@@ -590,6 +701,7 @@
  nvkm_clk_init(struct nvkm_subdev *subdev)
  {
  	struct nvkm_clk *clk = nvkm_clk(subdev);
@@ -1365,7 +1375,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  	const struct nvkm_domain *clock = clk->domains;
  	int ret;
  
-@@ -612,11 +720,40 @@
+@@ -612,11 +724,40 @@
  	if (clk->func->init)
  		return clk->func->init(clk);
  
@@ -1408,8 +1418,8 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  
 diff -ruN a/nvkm/subdev/clk/base.c.orig b/nvkm/subdev/clk/base.c.orig
 --- a/nvkm/subdev/clk/base.c.orig	1970-01-01 02:00:00.000000000 +0200
-+++ b/nvkm/subdev/clk/base.c.orig	2026-12-02 19:11:37.252717799 +0200
-@@ -0,0 +1,850 @@
++++ b/nvkm/subdev/clk/base.c.orig	2026-12-03 13:28:50.177749728 +0200
+@@ -0,0 +1,854 @@
 +/*
 + * Copyright 2013 Red Hat Inc.
 + *
@@ -1685,6 +1695,9 @@ diff -ruN a/nvkm/subdev/clk/base.c.orig b/nvkm/subdev/clk/base.c.orig
 +	struct nvkm_pstate *pstate;
 +	int ret, idx = 0;
 +
++	if (pstatei < 0 || pstatei >= clk->state_nr)
++		return -EINVAL;
++
 +	list_for_each_entry(pstate, &clk->states, head) {
 +		if (idx++ == pstatei)
 +			break;
@@ -1785,7 +1798,8 @@ diff -ruN a/nvkm/subdev/clk/base.c.orig b/nvkm/subdev/clk/base.c.orig
 +
 +	nvkm_trace(subdev, "-> %d\n", pstate);
 +	if (pstate != clk->pstate ||
-+	    (subdev->device->card_type == NV_C0 && clk->pwrsrc != prev_pwrsrc)) {
++	    (pstate >= 0 && subdev->device->card_type == NV_C0 &&
++	     clk->pwrsrc != prev_pwrsrc)) {
 +		int ret = nvkm_pstate_prog(clk, pstate);
 +		if (ret) {
 +			nvkm_error(subdev, "error setting pstate %d: %d\n",
@@ -2262,7 +2276,7 @@ diff -ruN a/nvkm/subdev/clk/base.c.orig b/nvkm/subdev/clk/base.c.orig
 +}
 diff -ruN a/nvkm/subdev/clk/gf100.c b/nvkm/subdev/clk/gf100.c
 --- a/nvkm/subdev/clk/gf100.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nvkm/subdev/clk/gf100.c	2026-12-02 19:11:37.264592462 +0200
++++ b/nvkm/subdev/clk/gf100.c	2026-12-03 13:28:50.195756504 +0200
 @@ -76,7 +76,20 @@
  		P = 1;
  		break;
@@ -2371,7 +2385,7 @@ diff -ruN a/nvkm/subdev/clk/gf100.c b/nvkm/subdev/clk/gf100.c
  }
 diff -ruN a/nvkm/subdev/fb/fexec_interp.inc b/nvkm/subdev/fb/fexec_interp.inc
 --- a/nvkm/subdev/fb/fexec_interp.inc	1970-01-01 02:00:00.000000000 +0200
-+++ b/nvkm/subdev/fb/fexec_interp.inc	2026-12-02 19:11:37.265113997 +0200
++++ b/nvkm/subdev/fb/fexec_interp.inc	2026-12-03 13:28:50.196391814 +0200
 @@ -0,0 +1,278 @@
 +/* Universal resident Falcon v3 (fuc3) DMEM bytecode interpreter for Fermi.
 + * Generated by tools/build-fexec-interp.py (envyas -m falcon -V fuc3).
@@ -2653,7 +2667,7 @@ diff -ruN a/nvkm/subdev/fb/fexec_interp.inc b/nvkm/subdev/fb/fexec_interp.inc
 +};
 diff -ruN a/nvkm/subdev/fb/ramfuc.h b/nvkm/subdev/fb/ramfuc.h
 --- a/nvkm/subdev/fb/ramfuc.h	2026-06-12 01:03:26.000000000 +0300
-+++ b/nvkm/subdev/fb/ramfuc.h	2026-12-02 19:11:37.255958309 +0200
++++ b/nvkm/subdev/fb/ramfuc.h	2026-12-03 13:28:50.182811449 +0200
 @@ -4,10 +4,15 @@
  #include <subdev/fb.h>
  #include <subdev/pmu.h>
@@ -2862,7 +2876,7 @@ diff -ruN a/nvkm/subdev/fb/ramfuc.h b/nvkm/subdev/fb/ramfuc.h
  #define ram_init(s,p)        ramfuc_init(&(s)->base, (p))
 diff -ruN a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ramgf100.c
 --- a/nvkm/subdev/fb/ramgf100.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nvkm/subdev/fb/ramgf100.c	2026-12-02 19:11:37.265289209 +0200
++++ b/nvkm/subdev/fb/ramgf100.c	2026-12-03 13:28:50.196604006 +0200
 @@ -27,6 +27,7 @@
  
  #include <core/option.h>
@@ -3911,7 +3925,7 @@ diff -ruN a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ramgf100.c
  
 diff -ruN a/nvkm/subdev/pmu/fuc/gf100.fuc3.h b/nvkm/subdev/pmu/fuc/gf100.fuc3.h
 --- a/nvkm/subdev/pmu/fuc/gf100.fuc3.h	2026-06-12 01:03:26.000000000 +0300
-+++ b/nvkm/subdev/pmu/fuc/gf100.fuc3.h	2026-12-02 19:11:37.254079268 +0200
++++ b/nvkm/subdev/pmu/fuc/gf100.fuc3.h	2026-12-03 13:28:50.179827535 +0200
 @@ -1260,7 +1260,7 @@
  	0xb8525413,
  	0x0bf406e1,
@@ -3938,7 +3952,7 @@ diff -ruN a/nvkm/subdev/pmu/fuc/gf100.fuc3.h b/nvkm/subdev/pmu/fuc/gf100.fuc3.h
  	0x14b60080,
 diff -ruN a/nvkm/subdev/pmu/gt215.c b/nvkm/subdev/pmu/gt215.c
 --- a/nvkm/subdev/pmu/gt215.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nvkm/subdev/pmu/gt215.c	2026-12-02 19:11:37.254255365 +0200
++++ b/nvkm/subdev/pmu/gt215.c	2026-12-03 13:28:50.180033779 +0200
 @@ -23,6 +23,7 @@
   */
  #include "priv.h"
@@ -4536,7 +4550,7 @@ diff -ruN a/nvkm/subdev/pmu/gt215.c b/nvkm/subdev/pmu/gt215.c
  
 diff -ruN a/nvkm/subdev/pmu/memx.c b/nvkm/subdev/pmu/memx.c
 --- a/nvkm/subdev/pmu/memx.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nvkm/subdev/pmu/memx.c	2026-12-02 19:11:37.254487203 +0200
++++ b/nvkm/subdev/pmu/memx.c	2026-12-03 13:28:50.180312008 +0200
 @@ -61,9 +61,11 @@
  	memx->size = reply[1];
  

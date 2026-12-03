@@ -9,7 +9,15 @@
  #include <subdev/therm.h>
  #include <subdev/volt.h>
  
-@@ -278,19 +279,57 @@
+@@ -273,24 +274,65 @@
+ 	int ret, idx = 0;
+ 
++	if (pstatei < 0 || pstatei >= clk->state_nr)
++		return -EINVAL;
++
+ 	list_for_each_entry(pstate, &clk->states, head) {
+ 		if (idx++ == pstatei)
+ 			break;
  	}
  
  	nvkm_debug(subdev, "setting performance state %d\n", pstatei);
@@ -79,7 +87,7 @@
  	int pstate;
  
  	if (!atomic_xchg(&clk->waiting, 0))
-@@ -316,12 +356,24 @@
+@@ -316,12 +359,25 @@
  		pstate = (pstate < 0) ? clk->astate : pstate;
  		pstate = min(pstate, clk->state_nr - 1);
  		pstate = max(pstate, clk->dstate);
@@ -101,7 +109,8 @@
  	nvkm_trace(subdev, "-> %d\n", pstate);
 -	if (pstate != clk->pstate) {
 +	if (pstate != clk->pstate ||
-+	    (subdev->device->card_type == NV_C0 && clk->pwrsrc != prev_pwrsrc)) {
++	    (pstate >= 0 && subdev->device->card_type == NV_C0 &&
++	     clk->pwrsrc != prev_pwrsrc)) {
  		int ret = nvkm_pstate_prog(clk, pstate);
  		if (ret) {
  			nvkm_error(subdev, "error setting pstate %d: %d\n",
