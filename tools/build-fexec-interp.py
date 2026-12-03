@@ -68,6 +68,8 @@ dispatch:
     bra nz #done_ok
     call #interp
 done_ok:
+    clear b32 $r2
+    {iowr_asm(SCRATCH3, "$r2", shifted).strip()}
     movw $r1 0x0001
     sethi $r1 0xe1ec0000
     {iowr_asm(SCRATCH2, "$r1", shifted).strip()}
@@ -79,10 +81,16 @@ rd32:
     movw $r13 0x0001
     sethi $r13 0x00010000
     {iowr_asm(MMIO_CTRL, "$r13", shifted).strip()}
+    mov $r9 0x0000
+    sethi $r9 0x20000
 rd32_wait:
     {iord_asm("$r13", MMIO_CTRL, shifted).strip()}
     and $r13 0x7000
+    bra z #rd32_done
+    sub b32 $r9 0x1
     bra nz #rd32_wait
+    bra #err_mmio
+rd32_done:
     {iord_asm("$r13", MMIO_DATA, shifted).strip()}
     ret
 
@@ -93,10 +101,16 @@ wr32:
     movw $r13 0x00f2
     sethi $r13 0x00010000
     {iowr_asm(MMIO_CTRL, "$r13", shifted).strip()}
+    mov $r9 0x0000
+    sethi $r9 0x20000
 wr32_wait:
     {iord_asm("$r13", MMIO_CTRL, shifted).strip()}
     and $r13 0x7000
+    bra z #wr32_done
+    sub b32 $r9 0x1
     bra nz #wr32_wait
+    bra #err_mmio
+wr32_done:
     ret
 
 // Pause FB (matching nvkm/subdev/pmu/fuc/memx.fuc)
@@ -188,10 +202,17 @@ err_pre:
     {iowr_asm(SCRATCH2, "$r1", shifted).strip()}
     bra #poll
 
+err_mmio:
+    movw $r1 0x07a0
+    sethi $r1 0xdead0000
+    {iowr_asm(SCRATCH2, "$r1", shifted).strip()}
+    bra #poll
+
 interp:
     mov $r8 0x1000
     mov $r3 0x0
 loop:
+    {iowr_asm(SCRATCH3, "$r8", shifted).strip()}
     ld b32 $r1 D[$r8 + 0x0]
     add b32 $r8 0x4
     cmp b32 $r1 0x0
