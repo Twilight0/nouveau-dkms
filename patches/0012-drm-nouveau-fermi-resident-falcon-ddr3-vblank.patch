@@ -477,7 +477,7 @@ diff -ruN a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ramgf100.c
  };
  
  static void
-@@ -123,6 +128,490 @@
+@@ -123,6 +128,495 @@
  	}
  }
  
@@ -770,6 +770,11 @@ diff -ruN a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ramgf100.c
 +				return 0;
 +			nvkm_error(subdev, "DDR3: resident fast-path completed, but readback %u kHz != target %u kHz!\n",
 +				  cur, freq);
++			nvkm_error(subdev, "DDR3: diag 132000=%08x 132004=%08x 132020=%08x 132024=%08x 137360=%08x 137390=%08x 10a7a0=%08x 10a7ac=%08x\n",
++				   nvkm_rd32(device, 0x132000), nvkm_rd32(device, 0x132004),
++				   nvkm_rd32(device, 0x132020), nvkm_rd32(device, 0x132024),
++				   nvkm_rd32(device, 0x137360), nvkm_rd32(device, 0x137390),
++				   nvkm_rd32(device, 0x10a7a0), nvkm_rd32(device, 0x10a7ac));
 +			return -EIO;
 +		}
 +

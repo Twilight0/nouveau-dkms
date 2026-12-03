@@ -1336,7 +1336,7 @@
  
  		/* Assert hardware PHY timing commit latch from host inside VBlank */
  		if (host_latch) {
-@@ -600,272 +683,393 @@
+@@ -600,272 +683,410 @@
  	return -ETIMEDOUT;
  }
  
@@ -1762,6 +1762,23 @@
 +		fexec_wr32(s, 0x10fe20, 0x20030001);
 +		fexec_wait(s, 0x137390, 0x00020000, 0x00020000);
 +		fexec_wr32(s, 0x10fe20, 0x20030005);
++	} else if (device->chipset >= 0xd0) {
++		int rN = 21, rM = 15, rP = 1;
++
++		if (ram->mempll.refclk &&
++		    gt215_pll_calc(subdev, &ram->refpll, ram->mempll.refclk,
++				   &rN, NULL, &rM, &rP) <= 0) {
++			rN = 21;
++			rM = 15;
++			rP = 1;
++		}
++		fexec_wr32(s, 0x137320, 0x00000103);
++		fexec_wr32(s, 0x137330, 0x81200606);
++		fexec_wr32(s, 0x132020, 0x20030000);
++		fexec_wr32(s, 0x132024, (rP << 16) | (rN << 8) | rM);
++		fexec_wr32(s, 0x132020, 0x20030001);
++		fexec_wait(s, 0x137390, 0x00020000, 0x00020000);
++		fexec_wr32(s, 0x132020, 0x20030005);
 +	} else {
 +		fexec_wr32(s, 0x137320, 0x00000103);
 +		fexec_wr32(s, 0x137330, 0x81200606);
