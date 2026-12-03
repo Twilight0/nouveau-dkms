@@ -9,19 +9,12 @@
  #include <subdev/therm.h>
  #include <subdev/volt.h>
  
-@@ -273,24 +274,65 @@
- 	int ret, idx = 0;
- 
+@@ -280,17 +281,58 @@
+ 	nvkm_debug(subdev, "setting performance state %d\n", pstatei);
+-	clk->pstate = pstatei;
 +	if (pstatei < 0 || pstatei >= clk->state_nr)
 +		return -EINVAL;
 +
- 	list_for_each_entry(pstate, &clk->states, head) {
- 		if (idx++ == pstatei)
- 			break;
- 	}
- 
- 	nvkm_debug(subdev, "setting performance state %d\n", pstatei);
--	clk->pstate = pstatei;
 +	if (fb && fb->ram)
 +		clk->pstate = pstatei;
 +	else
