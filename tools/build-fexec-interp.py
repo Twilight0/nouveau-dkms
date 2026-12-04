@@ -194,18 +194,24 @@ err_in:
     movw $r1 0x0108
     sethi $r1 0xdead0000
     {iowr_asm(SCRATCH2, "$r1", shifted).strip()}
+    clear b32 $r2
+    {iowr_asm(SCRATCH3, "$r2", shifted).strip()}
     bra #poll
 
 err_pre:
     movw $r1 0x0020
     sethi $r1 0xdead0000
     {iowr_asm(SCRATCH2, "$r1", shifted).strip()}
+    clear b32 $r2
+    {iowr_asm(SCRATCH3, "$r2", shifted).strip()}
     bra #poll
 
 err_mmio:
     movw $r1 0x07a0
     sethi $r1 0xdead0000
     {iowr_asm(SCRATCH2, "$r1", shifted).strip()}
+    clear b32 $r2
+    {iowr_asm(SCRATCH3, "$r2", shifted).strip()}
     bra #poll
 
 interp:
