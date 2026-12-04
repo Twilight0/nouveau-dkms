@@ -41,6 +41,7 @@ regen-patch:
 	@echo "Regenerated nouveau.patch from patches/series."
 
 check:
+	python3 -m unittest testing/test_fermi_golden.py -v
 	bash testing/test-kernel-matrix.sh --check-series --upstream-matrix
 
 test-compile:

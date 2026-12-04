@@ -76,14 +76,14 @@ run_check_series() {
             log_err "Patch listed in series not found: ${pfile}"
             return 1
         fi
-        if ! patch --fuzz=0 -Np1 -s -d "${dir_series}/nouveau-source" < "${pfile}"; then
+        if ! patch --fuzz=0 --no-backup-if-mismatch -Np1 -s -d "${dir_series}/nouveau-source" < "${pfile}"; then
             log_err "Patch failed strict --fuzz=0 application: ${line}"
             return 1
         fi
         log_ok "Applied ${line} (--fuzz=0)"
     done < "${series_file}"
 
-    if ! patch --fuzz=0 -Np1 -s -d "${dir_mono}/nouveau-source" < "${REPO_ROOT}/nouveau.patch"; then
+    if ! patch --fuzz=0 --no-backup-if-mismatch -Np1 -s -d "${dir_mono}/nouveau-source" < "${REPO_ROOT}/nouveau.patch"; then
         log_err "Monolithic nouveau.patch failed strict --fuzz=0 application"
         return 1
     fi
