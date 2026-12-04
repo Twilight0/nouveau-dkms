@@ -97,8 +97,8 @@ graph TD
 *(Full hardware specification in [`RECLOCKING_NOTES.md` §10.4](RECLOCKING_NOTES.md#104-nv-kernelo_binary-the-rm-sequencer-objseq--seqscript--memx-bytecode-emitter-api--zero-flash-vblank-pipeline). 390-blob REA: `nv-kernel.o_binary` string-anchored functions `_nv010494rm` (`RmIsoHubMCLKSwitch`), `_nv012821rm` (`RMOnDemandVBlank`), `_nv012818rm` (`RMGlitchlessModeset`, 0xdb5 bytes), `_nv011282rm` (`RmNvsrFlickerControl`), `_nv019868rm` (`RMFermiMinGpmFifoDepth`); static objdump+reloc-xref route, Ghidra not required)*
 - [x] **Zero-Stutter Signed-`vpos` VBlank Memory Reclocking (`v2.2.0` / `v2.2.1`)**:
   - Implemented in host-side `ramgf100.c` with signed `vpos` calculation (`gf100_ram_calc_vpos` / `gf100_ram_wait_vblank`), approach-zone micro-sleeps (`80–150 µs`), tight polling the leading edge of VBlank (`vpos == 1077 -> -46`), and host `0x001548` PHY commit latch completing in `470–535 µs` inside VBlank without visual stutter.
-- [ ] **Move `WAIT_VBLANK` Inside `memx_exec_custom.fuc` (`< 50 ns` Reaction Latency)**:
-  - *(Note: Hardware testing showed Falcon v3 PRIVRING access to display raster registers `0x616340` causes MMIO aborts on GF106. Host-side signed-`vpos` sync in `ramgf100.c` resolved visual stutter completely in `v2.2.0` by landing the entire 477–535 µs reclock inside VBlank. In-Falcon polling remains an architectural research item for chips with PMU PRIVRING apertures).*
+- [x] **Move `WAIT_VBLANK` Inside `fexec` (`FEXEC_OP_WAIT_VBLANK`, `< 50 ns` Reaction Latency, `v3.1.0-rc3`)**:
+  - Implemented `FEXEC_OP_WAIT_VBLANK` directly inside `fexec_interp.inc` (`0018`) to poll display `rgpos` from Falcon before `fexec_block()`, eliminating VBlank-entry jitter without host/Falcon PRIVRING faults.
 - [ ] **Pre-`STOP_FB` Display `ISOHUB` Critical Watermark Spool-Up (`_nv031916rm` / `_nv031860rm`, `_nv010494rm`)**:
   - Boost `ISOHUB` (`0x616300+` / `0x610050`) watermarks to critical force-fill mode before `WAIT_VBLANK` so the display line buffer FIFO is 100% full before DRAM enters Self-Refresh, and restore normal watermarks after `RESTART_FB`. `_nv010494rm` (`.text+0xebac0`, string-xref at `+0xebba7`) is the blob's hub-switch sequencer — disassemble for exact order.
 - [ ] **GPM FIFO Minimum-Depth Guard (`_nv019868rm`, `RMFermiMinGpmFifoDepth`)**:
@@ -109,6 +109,16 @@ graph TD
   - Emit the per-partition write-buffer drain after programming PHY DLL registers (`0x10f824`) and before releasing `STOP_FB`. *(Note: GF106 has 3 partitions; writing to non-existent partition 3 `0x13d8f4` causes PRIVRING fault)*.
 - [x] **Pre-Warm Falcon Executor at Boot/Resume & Decouple PCIe Retraining**:
   - Pre-warms the resident Falcon executor at initial 324 MHz boot (`gf100_ram_calc_ddr3()`) so runtime P-state changes execute on the sub-millisecond resident fast-path without cold PDAEMON resets. PCIe link retraining ordering is preserved before `calc`.
+
+- [ ] **DRM / `dispnv50` Kernel Warning Cleanliness (`blend mode` & `workqueue`)**:
+  - Fix `[PLANE:*] pixel format with alpha exposed but blend mode not setup` in `dispnv50/base*.c` / `curs*.c`.
+  - Migrate `nv50_disp_atomic_commit_work` away from the deprecated system workqueue (`system_percpu_wq` / `system_dfl_wq`).
+- [ ] **Optimus Runtime PM (`D3cold`) `fexec` State Reset**:
+  - Explicitly reset `fexec_resident_running = false` in `fini()` / runtime-suspend hooks so Optimus `D3cold` cycles (which wipe Falcon IMEM/DMEM just like S3) never assume resident state across runtime PM transitions.
+- [ ] **Dynamic PCIe Link Scaling & Battery `07` Cap for Kepler / Maxwell 1**:
+  - Extend the Fermi AC/DC PCIe Gen1/Gen2 scaling, battery `07` cap (`0010`), and `pstate < 0` `kworker` guard to Kepler (`GK104`–`GK208`) and Maxwell 1 (`GM107`–`GM108`).
+- [ ] **Desktop PWM Fan Control & Hardware Power Sensors (`hwmon`)**:
+  - Support native NVIDIA PWM fan curves (`nvkm/subdev/therm/fan.c` `pwm1`) on desktop cards (`Quadro 600`, `GTX 560`, `GT 730`) and read real `INA219`/`INA3221` power sensors via `hwmon` where present.
 
 ### 2. Synthetic Clocks (Intermediate P3 `0a` & Overclocked `10`)
 *(Full derivation in [`RECLOCKING_NOTES.md` §10.5–§10.7](RECLOCKING_NOTES.md#105-nv-kernelo_binary-fermi-mclk--mempll-0x132000--0x132004-reclocking-state-machines))*
@@ -160,7 +170,7 @@ graph TD
   - Verified `GF108` clock tree & MPLL readback (`0x137320`/`0x137330`, no `0x10fe20`/`0x10fe24` refpll) in `docs/research/GF108_QUADRO600.md`.
 
 - [ ] **Recommended Order of Work — Generic VBIOS-Driven Reclocking (Fermi, Tesla & Kepler)**:
-  1. **Phase 1: Fermi `GF100..GF116` + `GF108` Generic DDR3 `fexec` (No Board-Specific Scripts)**:
+  1. [x] **Phase 1: Fermi `GF100..GF116` + `GF108` Generic DDR3 `fexec` (`v3.1.0-rc1..rc6`, No Board-Specific Scripts)**:
      - Replace hardcoded per-board `fexec_code*.inc` payloads with a **generic PDAEMON `fexec` command interpreter** (`wr32`, `mask`, `wait`, `nsec`, `fb_block`/`fb_unblock`, `vblank` sync) fed by host-built `ramgf100.c` sequences.
      - Build the DDR3 transition sequence dynamically from each board's VBIOS tables (`nvbios_rammapEm()`, `nvbios_timingEe()`, `nvkm_sddr3_calc()` for `MR0`/`MR1`/`MR2`, `gt215_pll_calc()` for `0x132004`), with a single `chipset == 0xc1` branch for `GF108`'s `0x137320`/`0x137330` mux+divider path (CLK HAL slot `0x238` / `_nv010766rm`, avoiding non-existent `0x10fe20`/`0x10fe24` refpll).
      - Validate first against known-good captured states on **GF106M L702X** (`324 <-> 900 MHz`) and **GF108 Quadro 600** (`324 <-> 800 MHz`), then have `RowerStudios` (#46) test on **GF108 GT 730** (`MSI_GT_730_10de_0f02_1462_8a9f_177129.rom` / `405 <-> 500 MHz`) and Optimus laptop reports (`GT 540M` #40, `GT 630M` #41, `NVS 5200M` #35).
@@ -193,12 +203,12 @@ graph TD
 
 ## Telemetry, Modern DRM/DRI APIs & Wayland Explicit Sync
 
-- [ ] **Standard Linux DRM `drm_show_fdinfo` (`nvtop` / `btop` / `MangoHud` Support)**:
-  - Wire `drm_driver.show_fdinfo` in `nouveau_drm.c` to export per-client `drm-memory-vram`, `drm-memory-gtt`, `drm-engine-gfx`, `drm-engine-dec`, and `drm-engine-dma`.
+- [x] **Standard Linux DRM `drm_show_fdinfo` (`nvtop` / `btop` / `MangoHud` / `nouveau-utils 2.5.0` Support)**:
+  - Wired `drm_driver.show_fdinfo` in `0007-drm-nouveau-drm-show-fdinfo.patch` to export per-client `drm-total-vram`, `drm-resident-vram`, and `drm-total-gtt`.
 - [x] **Unprivileged `sysfs` Telemetry (`gpu_busy_percent`, `gpu_busy_detail`, `mem_info_vram_used`, `mem_info_vram_total`)**:
   - Exposed standard DRM `sysfs` attributes under `/sys/class/drm/card*/device/` (`0444`, zero root/debugfs required; runtime-PM safe on Optimus).
-- [ ] **Real-Time ASCII Sparklines & Power Estimation ($P_{est}$) in `nouveau-tui` / `nouveau-ctrl watch`**:
-  - Render 60-second scrolling sparklines (` ▂▃▄▅▆▇█`) and estimated Watt dissipation (`03`: ~4.2 W, `07`: ~8.5 W, `0a`: ~19.5 W, `0f`: ~38.0 W, `10`: ~46.5 W).
+- [x] **Real-Time ASCII Sparklines & Power Estimation ($P_{est}$) in `nouveau-tui` / `nouveau-ctrl watch` (`nouveau-utils 2.5.0`)**:
+  - Rendered scrolling sparklines (` ▂▃▄▅▆▇█`) and estimated Watt dissipation (`03`: ~4.2 W, `07`: ~8.5 W, `0a`: ~19.5 W, `0f`: ~38.0 W, `10`: ~46.5 W).
 - [ ] **Wayland Explicit Sync (`linux-drm-syncobj-v1` / `drm_syncobj`) & Atomic Async Page-Flip (`DRM_MODE_PAGE_FLIP_ASYNC`)**:
   - Validate `drm_syncobj` timeline fences and enable atomic async page-flips on `dispnv50` (`wndw.c` / `head.c`) for tear-free 120 Hz Wayland pacing and unthrottled benchmarking.
 
@@ -247,19 +257,8 @@ Modern heavy desktop and 3D applications (e.g. Blender 4.0+, modern browsers, an
 
 *(Userspace Mesa tasks for `nv50_ir` SSBO bounds clamping, `nvc0_surface.c` alignment, `platform_wayland.c` EGL visual fallback, `drirc`, and OpenGL 4.5–4.6 / `nvk-fermi` / Zink extensions have moved to [`Twilight0/mesa-aliveos`](https://github.com/Twilight0/mesa-aliveos/blob/main/TODO.md). Below are the remaining kernel-side tasks in `nouveau-dkms`.)*
 
-### Actionable Kernel-Side Fixes & Implementation Tasks
-
-- [ ] **Kernel: Non-Fatal MMU Fault Isolation & Engine Soft-Reset (`nvkm/engine/fifo/gf100.c` & `nvkm/engine/gr/gf100.c`)**:
-  - **Decompilation Reference**: `nv-kernel.o_binary` exports `rm_gpu_ops_service_device_interrupts_rm` and `_nv007827rm` / `_nv007800rm` error containment. When a warp trap occurs, the NVIDIA proprietary driver resets the execution unit pipeline, drops the offending batch, and logs the error without unbinding the user channel.
-  - **Task**: In `gf100_fifo_mmu_fault_recover()` and `gf100_gr_trap_mp()`, replace unconditional `nvkm_runl_rc_cgrp(chan->cgrp)` channel killing with a recoverable soft-reset pipeline:
-    1. Issue an engine pipeline reset (`0x400500` / `0x400800` PGRAPH flush).
-    2. Clear TPC MP error registers (`0x648` / `0x650`).
-    3. Drop/skip the failing compute dispatch packet, signal the sync fence with `-EIO`, and return control to userspace.
-    4. Implement fault rate-limiting: only escalate to a hard channel kill if more than $N$ faults occur within a 1-second window.
-- [ ] **Kernel: Shared Read-Only Zero-Page Virtual Address Fallback (`vmmgf100.c`)**:
-  - In `nvkm/subdev/mmu/vmmgf100.c`, map unallocated userspace GPU virtual address ranges to a shared read-only zero page instead of leaving page table entries unpopulated (`PT_NOT_PRESENT`). Out-of-bounds shader reads will return `0.0f` rather than triggering a fatal hardware MMU fault, matching modern GPU fault-tolerant memory behavior.
-- [ ] **Kernel: Color Target 256-Byte (`0x100`) Base Alignment Enforcement (`nouveau_bo.c` / `nouveau_gem.c`)**:
-  - Enforce strict `ALIGN(offset, 256)` in `nouveau_bo.c` / `nouveau_gem.c` for all render target base addresses sent to method `0x0804` (`NV9097_SET_COLOR_TARGET_B`) (paired with Mesa-side enforcement in `mesa-aliveos`), eliminating PGRAPH `DATA_ERROR 00000004 [INVALID_VALUE]` on suballocated surfaces.
+- [x] **Kernel: Color Target 256-Byte (`0x100`) Base Alignment Enforcement (`0001-drm-nouveau-bo-enforce-256b-alignment.patch`)**:
+  - Enforced `ALIGN(..., 256)` in `nouveau_bo.c` / `nouveau_gem.c` for render target base addresses (`NV9097_SET_COLOR_TARGET_B` `0x0804`). Userspace Mesa-side alignment, Wayland EGL fallback, SSBO bounds clamping, and fault-recovery work are tracked in [`Twilight0/mesa-aliveos`](https://github.com/Twilight0/mesa-aliveos/blob/main/TODO.md).
 
 ---
 
@@ -335,6 +334,8 @@ Because upstream Linux's new Rust driver (`Nova`) exclusively supports Turing (`
   2. **Debian / Ubuntu (`.deb`)**: Standalone `packaging/debian/` and `build-deb.sh` producing clean architecture-independent `.deb` packages.
   3. **Fedora / RHEL (`.rpm`)**: Standalone `.spec` files producing `.noarch.rpm` packages.
   4. **Automated CI Matrix (`.github/workflows/package-and-release.yml`)**: Continuous multi-distro containerized packaging pipeline building and publishing release assets on every tag.
+- [ ] **Golden-Script / `fexec` Regression Verifier (`testing/`)**:
+  - Add a host-side test harness that validates `fexec` opcode sequences generated from `vbios_database/*.rom` (`GF106`, `GF108`, `GF119`) against expected register writes in CI without requiring physical GPUs.
 - [ ] **Universal Distro-Agnostic `Makefile` (`sudo make dkms-install`)**: Fallback source installer for any Linux distribution.
 - [ ] **Gentoo (`sys-kernel/nouveau-dkms` ebuild)** & **NixOS (`flake.nix` kernelModulePackage + NixOS service module)**.
 
@@ -346,9 +347,10 @@ Because upstream Linux's new Rust driver (`Nova`) exclusively supports Turing (`
 User-space tools are decoupled into [Twilight0/nouveau-utils](https://github.com/Twilight0/nouveau-utils) with independent releases and cross-distribution packaging (AUR, `.deb`, `.rpm`, `aliveos-repo`):
 - [x] `nouveau-dynclockd.py` 2.4.0 (hysteresis hold timers, 120 Hz display floor, `/run/nouveau/mode` zero-sudo coordination, `/etc/nouveau-dynclockd.d/*.conf` per-app profiles, hardware `PPWR` sysfs utilization scaling, `/run/nouveau/` telemetry snapshots).
 - [x] `nouveau-ctrl`, `nouveau-tui`, and `tools/nouveau-fermi-diag.py`.
-- [ ] Expose `BUSY_HIGH_THRESHOLD` / `BUSY_LOW_THRESHOLD` / `LOAD_2D_STATE` configuration in `nouveau-ctrl` and `nouveau-tui` (updating `/etc/nouveau-dynclockd.conf`, matching `set_throttle_temp`).
+- [x] Expose `BUSY_HIGH_THRESHOLD` / `BUSY_LOW_THRESHOLD` / `LOAD_2D_STATE` configuration in `nouveau-ctrl` and `nouveau-tui` (`nouveau-utils 2.4.1`, updating `/etc/nouveau-dynclockd.conf`, matching `set_throttle_temp`).
 - [ ] 5-tier ladder completion with synthetic P3 state `0a` (and verify Fermi `FB` `IDLE_MASK` bit).
-- [ ] Real-time ASCII sparkline activity history in `nouveau-tui` and `nouveau-ctrl watch`.
+- [x] Real-time ASCII sparkline activity history, $P_{est}$, per-client `fdinfo` VRAM/GTT, and battery `07` cap alignment in `nouveau-tui` and `nouveau-ctrl` (`nouveau-utils 2.5.0`).
+- [ ] Multi-GPU / dynamic PCI BDF & DRM card discovery (`card0`/`card1`/`dri/128`) in `nouveau-ctrl`, `nouveau-tui`, and `nouveau-dynclockd.py` for Optimus and multi-GPU systems.
 - [ ] `nv3dvision-ir` USB emitter synchronization daemon (`0955:0007`) and `nouveau-extract-fw` PureVideo HD / MSENC firmware extractor.
 
 ### Upstream User-Space Strategy (`Twilight0/mesa-aliveos`)
