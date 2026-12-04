@@ -40,6 +40,7 @@ UPSTREAM_FILES=(
     "nvkm/subdev/clk/gf100.c"
     "nvkm/subdev/fb/ramfuc.h"
     "nvkm/subdev/fb/ramgf100.c"
+    "nvkm/subdev/fb/sddr3.c"
     "nvkm/subdev/pmu/fuc/gf100.fuc3.h"
     "nvkm/subdev/pmu/gt215.c"
     "nvkm/subdev/pmu/memx.c"
