@@ -1,0 +1,95 @@
+# Universal: Idle channel and scheduler before destroying ABI16 engine objects (prevents HUB/CTXCTL PAGE_NOT_PRESENT freezes)
+diff -ruN -x '*.rej' -x '*.orig' a/nouveau_abi16.c b/nouveau_abi16.c
+--- a/nouveau_abi16.c	2026-06-12 01:03:26.000000000 +0300
++++ b/nouveau_abi16.c	2026-12-04 23:53:07.624114530 +0200
+@@ -89,6 +89,7 @@
+ 		ENGOBJ,
+ 	} type;
+ 	u64 object;
++	struct nouveau_abi16_chan *chan;
+ 
+ 	struct nvif_object engobj;
+ 
+@@ -173,6 +174,13 @@
+ 			struct nouveau_abi16_chan *chan)
+ {
+ 	struct nouveau_abi16_ntfy *ntfy, *temp;
++	struct nouveau_abi16_obj *obj;
++
++	/* Forget references to this channel held by engine objects. */
++	list_for_each_entry(obj, &abi16->objects, head) {
++		if (obj->chan == chan)
++			obj->chan = NULL;
++	}
+ 
+ 	/* Cancel all jobs from the entity's queue. */
+ 	if (chan->sched)
+@@ -749,8 +757,24 @@
+ 
+ 	obj = nouveau_abi16_obj_find(abi16, ioctl->object);
+ 	if (obj) {
+-		if (obj->type == ENGOBJ)
++		if (obj->type == ENGOBJ) {
++			/* Synchronize with the user channel before destroying the
++			 * engine object, as the legacy GPUOBJ_FREE path does.  The
++			 * channel may still have work queued that needs the engine
++			 * context which is about to be unbound.
++			 *
++			 * Legacy PUSHBUF submissions are serialized with this ioctl
++			 * by cli->mutex.  With VM_BIND, EXEC jobs are pushed to the
++			 * channel asynchronously by the scheduler, so wait for every
++			 * submitted job to finish before touching the channel.
++			 */
++			if (obj->chan && obj->chan->chan) {
++				if (obj->chan->sched)
++					nouveau_sched_wait_idle(obj->chan->sched);
++				nouveau_channel_idle(obj->chan->chan);
++			}
+ 			nvif_object_dtor(&obj->engobj);
++		}
+ 		nouveau_abi16_obj_del(obj);
+ 	}
+ 
+@@ -791,6 +815,7 @@
+ 	obj = nouveau_abi16_obj_new(abi16, ENGOBJ, args->object);
+ 	if (IS_ERR(obj))
+ 		return PTR_ERR(obj);
++	obj->chan = chan;
+ 
+ 	ret = nvif_object_ctor(&chan->chan->user, "abi16EngObj", args->handle, args->oclass,
+ 			       NULL, 0, &obj->engobj);
+diff -ruN -x '*.rej' -x '*.orig' a/nouveau_sched.c b/nouveau_sched.c
+--- a/nouveau_sched.c	2026-12-04 23:53:07.587886259 +0200
++++ b/nouveau_sched.c	2026-12-04 23:53:07.624340202 +0200
+@@ -494,13 +494,20 @@
+ 	return empty;
+ }
+ 
++/* Wait until every job submitted to the scheduler has finished. */
++void
++nouveau_sched_wait_idle(struct nouveau_sched *sched)
++{
++	wait_event(sched->job.wq, nouveau_sched_job_list_empty(sched));
++}
++
+ static void
+ nouveau_sched_fini(struct nouveau_sched *sched)
+ {
+ 	struct drm_gpu_scheduler *drm_sched = &sched->base;
+ 	struct drm_sched_entity *entity = &sched->entity;
+ 
+-	wait_event(sched->job.wq, nouveau_sched_job_list_empty(sched));
++	nouveau_sched_wait_idle(sched);
+ 
+ 	drm_sched_entity_fini(entity);
+ 	drm_sched_fini(drm_sched);
+diff -ruN -x '*.rej' -x '*.orig' a/nouveau_sched.h b/nouveau_sched.h
+--- a/nouveau_sched.h	2026-06-12 01:03:26.000000000 +0300
++++ b/nouveau_sched.h	2026-12-04 23:53:07.624463213 +0200
+@@ -114,5 +114,6 @@
+ int nouveau_sched_create(struct nouveau_sched **psched, struct nouveau_drm *drm,
+ 			 struct workqueue_struct *wq, u32 credit_limit);
+ void nouveau_sched_destroy(struct nouveau_sched **psched);
++void nouveau_sched_wait_idle(struct nouveau_sched *sched);
+ 
+ #endif

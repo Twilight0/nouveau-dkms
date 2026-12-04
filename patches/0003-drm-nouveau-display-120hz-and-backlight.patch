@@ -1,4 +1,4 @@
-# Universal: Preserve 120 Hz custom EDID modes, add vblank_continuous, and register nv_backlight
+# Universal: Preserve 120 Hz custom EDID modes, add vblank_continuous, set HDMI AVI ITC=1 graphics, and register nv_backlight
 diff -ruN a/dispnv50/disp.c b/dispnv50/disp.c
 --- a/dispnv50/disp.c	2026-06-12 01:03:26.000000000 +0300
 +++ b/dispnv50/disp.c	2026-11-02 19:09:37.394457489 +0200
@@ -23,6 +23,16 @@ diff -ruN a/dispnv50/disp.c b/dispnv50/disp.c
  				break;
  			mode = native_mode;
  			asyc->scaler.full = true;
+@@ -829,6 +832,9 @@
+ 	if (!drm_hdmi_avi_infoframe_from_display_mode(&infoframe.avi, &nv_connector->base, mode)) {
+ 		drm_hdmi_avi_infoframe_quant_range(&infoframe.avi, &nv_connector->base, mode,
+ 						   HDMI_QUANTIZATION_RANGE_FULL);
++		/* Match NVIDIA 390: advertise IT graphics content to avoid blurry HDMI TV text. */
++		infoframe.avi.itc = true;
++		infoframe.avi.content_type = HDMI_CONTENT_TYPE_GRAPHICS;
+ 
+ 		size = hdmi_infoframe_pack(&infoframe, args->data, data_len);
+ 	} else {
 @@ -3012,7 +3015,7 @@
  	}
  

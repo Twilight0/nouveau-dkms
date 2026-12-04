@@ -4,20 +4,45 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 
 ---
 
-## [3.1.0] - 2026-12-02
+## [3.1.0] - 2026-12-05 (through v3.1.0-rc10)
 
-### Features & Fixes
-- **Modern Per-Process DRM Telemetry (`0007-drm-nouveau-drm-show-fdinfo.patch`)**:
+### Universal & General Nouveau Fixes (`0001`–`0009`)
+- **Modern Per-Process DRM Telemetry (`0006`, `0007`)**:
   - Wired `drm_show_fdinfo` into `nouveau_driver_fops` (`nouveau_drm.c`), exposing `drm-total-vram`, `drm-shared-vram`, `drm-active-vram`, `drm-resident-vram`, and `drm-total-gtt` in `/proc/<pid>/fdinfo/*` for `nvtop` / `nouveau-ctrl`.
-  - Moved `pmu-hw-busy-sysfs` to universal slot `0006` with an explicit `device->pmu != NULL` guard.
-- **AC/DC PCIe Gen1/Gen2 & Battery P-State Cap (`0010-drm-nouveau-fermi-core-shader-pstates.patch`)**:
-  - Eliminated `07 <-> 0a <-> 0f <-> 10` PCIe LTSSM retraining switch hitches on AC by keeping `07` and above at **Gen2 (`5.0 GT/s`)**, while keeping `03` at **Gen1 (`2.5 GT/s`)** regardless of power source.
-  - Enforced **P-State `07` max** and **Gen1** on battery (`clk->pwrsrc <= 0`), restricting `0a`/`0f`/`10` (including `NvFermiSynthClocks` synthetic states) to AC power and retraining immediately when `clk->pwrsrc` changes.
-- **Phase 2 `GF119` (`0xd9`) Optimus & Opt-In MCLK (`0018`, `0019`)**:
-  - **`0019-drm-nouveau-gf119-optimus-head-fix.patch`**: Replaced spurious `WARN_ON(1)` in `gf119_head_state()` on uninitialized Optimus muxless heads with `nvkm_debug()`.
-  - **`0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch`**: Enabled Phase 2 DDR3 MCLK reclocking for `GF119` (`0xd9`) under `NvFermiMemReclock=true` (including the `0x100750`/`0x100710` FBIO training handshake) and added a `device->pmu` guard (`GF117` has `.pmu = NULL`).
-- **Developer Tooling (`tools/reload_nouveau.sh`)**:
-  - Added `-d|--desktop`, `--vt N`, `--modprobe-args`/`--`, and `-h|--help` for single-command module reload and desktop session recovery.
+  - Moved `pmu-hw-busy-sysfs` to universal slot `0006` with an explicit `device->pmu != NULL` guard (`GF117` has `.pmu = NULL`) and kept `0x10a504..0x10a54c` busyness counters conflict-free across non-Fermi PMU paths.
+- **Idle Channel Before ENGOBJ Destruction (`0008-drm-nouveau-abi16-idle-channel-before-engobj-del.patch`)**:
+  - Synchronizes `nouveau_sched_wait_idle(obj->chan->sched)` and `nouveau_channel_idle(obj->chan->chan)` in `nouveau_abi16_ioctl_del()` before `nvif_object_dtor(&obj->engobj)` to prevent Chromium/Electron `HUB`/`CTXCTL` `PAGE_NOT_PRESENT` faults at channel teardown.
+- **Thermal Fan PWM Readback Mask (`0009-drm-nouveau-therm-mask-pwm-update-bit.patch`)**:
+  - Masks bit 31 (`& 0x7fffffff`) on `0x00e118` PWM duty reads in `nv50_fan_pwm_get()` and `gf119_fan_pwm_get()` so pending PWM updates no longer overflow duty calculations to `0%`.
+- **HDMI Graphics Content Type (`0003-drm-nouveau-display-120hz-and-backlight.patch`)**:
+  - Sets `infoframe.avi.itc = true` and `HDMI_CONTENT_TYPE_GRAPHICS` in `nv50_hdmi_enable()` so HDMI TVs/monitors avoid overscan/cinema post-processing.
+
+### Fermi Core, Shader, Display & Thermal Stabilization (`0010`, `0011`, `0019`)
+- **PTHERM DI/DT Slowdown Bracket & Mux Hardening (`0010`)**:
+  - Wraps Fermi `GPC` (`0x137100`) and `SYS` (`0x137100`) mux switches in `PTHERM` FSRM slowdown (`0x020004 & ~0x1ff`, `0x020160/80/a0`) with deterministic `PTIMER` settle waits computed from VBIOS `0x020130`/`0x020144` (replacing `0x0201e0` polling races), saves/restores boot `PTHERM` state, adds `prog_1` mux timeout retries + `mux_stuck` abort guards, and enables `hubk07`, `hubk06`, and `hubk01` (skipping crystal-bound `LTC2CLK` on chips such as `GF119`) using BIT `'P'` v4.0 flags, largest-`M` `GPC` PLL solver, `±2%` ceiling, `GPC` main divider, and NVIDIA mux ordering.
+  - Fixes `read_div` for `doff == 7` (`0x1370e0` `SYS2CLK` PLL ref divider and `XBAR2CLK` sub-select `7`), drops `ENB_LCKDET` (`0x10`) in `prog_2`/`pll_keep`, adds Domain 7 `DISPCLK` (`0x00e9e0`), and wires `GF108` `HUB2CLK ← XBAR2CLK` (`0x137180 = 0x07000002`, verified with clock counter `0x1373b0`).
+- **Topology-Aware XBAR / MCLK Order, Voltage Timing & Cold-Chip VID (`0010`)**:
+  - Orders memory before `XBAR` on rise and `XBAR` before memory on fall via `fermi_prog_mask` on `GF100..GF116` + `GF119` (while keeping `XBAR` outside memory on `GF108`/`GF117`), holds voltage if a mux/memory transition fails, adds a `195 us` VRM settle delay on `NV_C0` VID changes, and enforces BIT `'P'` v4.0 cold-chip voltage floors with `5 °C` thermal hysteresis (`nvkm_clk_vc_poll`).
+  - Guards `nvkm_pstate_prog` against `pstate < 0` on AC/battery transitions (`rc2`) and matches `v7.3` clock API changes (`rc4`).
+- **AC/DC PCIe Gen1/Gen2 & Battery P-State Cap (`0010`)**:
+  - Keeps `07` and above at **Gen2 (`5.0 GT/s`)** on AC while holding `03` at **Gen1 (`2.5 GT/s`)**, enforces **P-State `07` max** + **Gen1** on battery (`clk->pwrsrc <= 0`), and orders PCIe link speed switches LIFO around clock rises/falls.
+- **PMU Timeouts & Optimus Head Fix (`0011`, `0019`)**:
+  - **`0011`**: Replaces polling with `wait_event_timeout(..., msecs_to_jiffies(1000))` on non-Fermi `gt215_pmu_send()` while keeping the bounded `100 ms` Fermi `gt215_pmu_recv()` loop and waiting for IMEM/DMEM scrubbers on PDAEMON reset (`rc4`).
+  - **`0019`**: Replaces spurious `WARN_ON(1)` in `gf119_head_state()` on uninitialized Optimus muxless heads with `nvkm_debug()`.
+
+### Fermi DDR3 `fexec` Memory Reclocking (`0014`–`0018`, `rc3`–`rc10`)
+- **Standalone `fuc3`/`fuc4` Resident Interpreter (`0016`, `0018`, `rc3`–`rc8`)**:
+  - Assembled standalone `envyas` `fexec` firmware supporting unshifted `GF119` (`fuc4`) I/O alongside `GF100..GF116` (`fuc3`), moved `WAIT_VBLANK` inside `fexec`, added `SCRATCH3` DMEM-offset diagnostics and bounded `MMIO_CTRL` waits, cleared `SCRATCH3` on error, programmed `GF119` `0x132020` `REFPLL`, and gated `0x100b0c` to `chipset < 0xd0`.
+- **NVIDIA `390.157` Ground-Truth DDR3 Alignment (`0018`, `rc9`)**:
+  - Implements two-step cold-bypass transition (boot bypass -> low MPLL -> high MPLL) with a `450 MHz` pre-warm threshold, `PRE_PHY` (`0x10f468..0x10f444` + `0x001548 = 0x80000102`), explicit `IDDQ` bit-1 clear on `0x132000`/`0x132020`/`0x10fe20`, `GF108` `0x137310` bypass divider, `MR1` (`0x10f304`) ODT/`DLLoff` programming, `0x11x620/628/630 & ~0x22222222` FBPA line bit-1 clearing above `750 MHz`, and odd JEDEC `WR` encodings (`9->5`, `11->6`, `13->7`) in `nvkm/subdev/fb/sddr3.c`.
+  - Fixed redundant double VBlank wait / `0x6100c0` head read regression and snapshotted live FBPA registers from the first active partition.
+- **Refactored C `fexec` Script Builder (`FEXEC_CORE_BEGIN..END`) & Golden Test Suite (`rc7`, `rc10`)**:
+  - Extracted the pure-C DDR3 script generator (`gf100_ddr3_build_script`, `fexec_emit_refpll_core`, `gf100_ddr3_phy_unpack_raw`) in `patches/0018` so userspace tests compile the exact kernel C emitter directly with `gcc -Werror`.
+  - Added `testing/test_fermi_golden.py` and `testing/test_fermi_fexec_c.c`: bit-for-bit Quadro 600 golden block checks, compiled real-C emitter parity across `390` transitions, and full 3-way DDR3 simulation across `1221` Fermi VBIOSes (`129` multi-pstate DDR3 boards).
+
+### Tooling & Documentation
+- Added `-d|--desktop`, `--vt N`, `--modprobe-args`/`--`, and `-h|--help` to `tools/reload_nouveau.sh`.
+- Synced `docs/TODO.md` and added research audits (`FENCE_SYNC_NULL_DEREF_OOPS.md`, `NOUVEAU_FIX_AUDIT_AND_FERMI_FINDINGS.md`).
 
 ---
 

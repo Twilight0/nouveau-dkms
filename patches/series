@@ -6,6 +6,8 @@
 0005-drm-nouveau-hardware-quirk-subsystem.patch
 0006-drm-nouveau-pmu-hw-busy-sysfs.patch
 0007-drm-nouveau-drm-show-fdinfo.patch
+0008-drm-nouveau-abi16-idle-channel-before-engobj-del.patch
+0009-drm-nouveau-therm-mask-pwm-update-bit.patch
 0010-drm-nouveau-fermi-core-shader-pstates.patch
 0011-drm-nouveau-fermi-pdaemon-fuc3-bootstrap.patch
 0012-drm-nouveau-fermi-resident-falcon-ddr3-vblank.patch

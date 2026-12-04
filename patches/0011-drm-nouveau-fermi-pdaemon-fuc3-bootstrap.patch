@@ -67,7 +67,7 @@ diff -ruN a/nvkm/subdev/pmu/gt215.c b/nvkm/subdev/pmu/gt215.c
  	if (nvkm_msec(device, 2000,
  		u32 tmp = nvkm_rd32(device, 0x10a4b0);
  		if (tmp != (addr ^ 8))
-@@ -56,27 +78,85 @@
+@@ -56,27 +78,90 @@
  	}
  
  	/* acquire data segment access */
@@ -146,12 +146,17 @@ diff -ruN a/nvkm/subdev/pmu/gt215.c b/nvkm/subdev/pmu/gt215.c
  	/* wait for reply, if requested */
  	if (reply) {
 -		wait_event(pmu->recv.wait, (pmu->recv.process == 0));
-+		unsigned long deadline = jiffies + msecs_to_jiffies(100);
-+		while (pmu->recv.process != 0 && time_before(jiffies, deadline)) {
-+			gt215_pmu_recv(pmu);
-+			if (pmu->recv.process == 0)
-+				break;
-+			usleep_range(50, 100);
++		if (device->card_type == NV_C0) {
++			unsigned long deadline = jiffies + msecs_to_jiffies(100);
++			while (pmu->recv.process != 0 && time_before(jiffies, deadline)) {
++				gt215_pmu_recv(pmu);
++				if (pmu->recv.process == 0)
++					break;
++				usleep_range(50, 100);
++			}
++		} else {
++			wait_event_timeout(pmu->recv.wait, (pmu->recv.process == 0),
++					   msecs_to_jiffies(1000));
 +		}
 +		if (pmu->recv.process != 0) {
 +			nvkm_warn(subdev, "pmu reply timeout\n");

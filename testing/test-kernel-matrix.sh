@@ -23,6 +23,8 @@ UPSTREAM_TAGS=("v6.18" "v6.19" "v7.0" "v7.1" "v7.2" "v7.3")
 UPSTREAM_FILES=(
     "dispnv50/disp.c"
     "include/nvkm/core/device.h"
+    "include/nvkm/subdev/clk.h"
+    "nouveau_abi16.c"
     "nouveau_backlight.c"
     "nouveau_bo.c"
     "nouveau_connector.c"
@@ -30,6 +32,8 @@ UPSTREAM_FILES=(
     "nouveau_drm.c"
     "nouveau_drv.h"
     "nouveau_gem.c"
+    "nouveau_sched.c"
+    "nouveau_sched.h"
     "nvkm/engine/device/pci.c"
     "nvkm/engine/disp/gf119.c"
     "nvkm/engine/fifo/chan.c"
@@ -44,6 +48,9 @@ UPSTREAM_FILES=(
     "nvkm/subdev/pmu/fuc/gf100.fuc3.h"
     "nvkm/subdev/pmu/gt215.c"
     "nvkm/subdev/pmu/memx.c"
+    "nvkm/subdev/therm/gf119.c"
+    "nvkm/subdev/therm/nv50.c"
+    "nvkm/subdev/volt/base.c"
 )
 
 log_info() { printf '\033[1;34m[INFO]\033[0m %s\n' "$*"; }
