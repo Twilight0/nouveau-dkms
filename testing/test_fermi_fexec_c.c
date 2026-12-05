@@ -144,6 +144,7 @@ int main(void)
 			else if (!strcmp(key, "has_disp")) c.in.has_disp = v != 0;
 			else if (!strcmp(key, "is_muxless")) c.in.is_muxless = v != 0;
 			else if (!strcmp(key, "has_refpll")) c.in.has_refpll = v != 0;
+			else if (!strcmp(key, "en_668")) c.in.en_668 = v != 0;
 			else if (!strcmp(key, "fbpa_mask")) c.in.fbpa_mask = v;
 			else if (!strcmp(key, "f3f8_bits")) c.in.f3f8_bits = v;
 			else if (!strcmp(key, "boot_f658")) c.in.boot_f658 = v;
@@ -160,6 +161,8 @@ int main(void)
 			else if (!strcmp(key, "ramcfg_10_06")) c.in.ramcfg_10_06 = (u8)v;
 			else if (!strcmp(key, "ramcfg_10_07")) c.in.ramcfg_10_07 = (u8)v;
 			else if (!strcmp(key, "ramcfg_10_08")) c.in.ramcfg_10_08 = (u8)v;
+			else if (!strcmp(key, "ramcfg_10_09_0f")) c.in.ramcfg_10_09_0f = (u8)v;
+			else if (!strcmp(key, "ramcfg_10_09_f0")) c.in.ramcfg_10_09_f0 = (u8)v;
 			else if (!strcmp(key, "lo_b3")) c.in.lo_b3 = (u8)v;
 			else if (!strcmp(key, "hi_b3")) c.in.hi_b3 = (u8)v;
 			else if (!strcmp(key, "lo_r0d")) c.in.lo_r0d = (u8)v;
@@ -203,6 +206,7 @@ int main(void)
 			else if (!strcmp(key, "cur_60c")) c.in.cur_60c = v;
 			else if (!strcmp(key, "cur_610")) c.in.cur_610 = v;
 			else if (!strcmp(key, "cur_614")) c.in.cur_614 = v;
+			else if (!strcmp(key, "cur_668")) c.in.cur_668 = v;
 			else if (!strcmp(key, "cur_808")) c.in.cur_808 = v;
 			else if (!strcmp(key, "cur_824")) c.in.cur_824 = v;
 			else if (!strcmp(key, "cur_3ec")) c.in.cur_3ec = v;

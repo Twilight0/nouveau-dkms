@@ -4,7 +4,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 
 ---
 
-## [3.1.0] - 2026-12-05 (through v3.1.0-rc10)
+## [3.1.0] - 2026-12-05 (through v3.1.0-rc11)
 
 ### Universal & General Nouveau Fixes (`0001`–`0009`)
 - **Modern Per-Process DRM Telemetry (`0006`, `0007`)**:
@@ -36,13 +36,19 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 - **NVIDIA `390.157` Ground-Truth DDR3 Alignment (`0018`, `rc9`)**:
   - Implements two-step cold-bypass transition (boot bypass -> low MPLL -> high MPLL) with a `450 MHz` pre-warm threshold, `PRE_PHY` (`0x10f468..0x10f444` + `0x001548 = 0x80000102`), explicit `IDDQ` bit-1 clear on `0x132000`/`0x132020`/`0x10fe20`, `GF108` `0x137310` bypass divider, `MR1` (`0x10f304`) ODT/`DLLoff` programming, `0x11x620/628/630 & ~0x22222222` FBPA line bit-1 clearing above `750 MHz`, and odd JEDEC `WR` encodings (`9->5`, `11->6`, `13->7`) in `nvkm/subdev/fb/sddr3.c`.
   - Fixed redundant double VBlank wait / `0x6100c0` head read regression and snapshotted live FBPA registers from the first active partition.
-- **Refactored C `fexec` Script Builder (`FEXEC_CORE_BEGIN..END`) & Golden Test Suite (`rc7`, `rc10`)**:
+- **Refactored C `fexec` Script Builder (`FEXEC_CORE_BEGIN..END`) & Golden Test Suite (`rc7`, `rc10`, `rc11`)**:
   - Extracted the pure-C DDR3 script generator (`gf100_ddr3_build_script`, `fexec_emit_refpll_core`, `gf100_ddr3_phy_unpack_raw`) in `patches/0018` so userspace tests compile the exact kernel C emitter directly with `gcc -Werror`.
+  - **Phase 2 (`GF119`) & Universal Mid-Band DDR3 Fixes (`0018`, `rc11`)**:
+    - Fixed critical `GF119` (`0xd9`) `0x137360` REFPLL mux regression (`rc10` set bit 1 = 1 = bypass to `405 MHz` while programming `0x132020/24` REFPLL at `567 MHz`, causing underclock/GNOME crash at `800 MHz`; now `uses_refpll = (chipset != 0xc1)` keeps bit 1 = 0 so `GF119` routes MPLL through `0x132020/24`).
+    - Landed complete `GF119` NVD0 sequence in `0018`: `0x62c000` display ISO pause, skip forbidden `0x10f604` & `0x100b0c`, set `0x10f60c[28] = 1` on upper range, keep `0x10f830[2:1] = 0`, keep `0x1373f8[2] = 1`, `GF119` `0x10f808` formula, `0x100750`/`0x100710` range handshake, and `gf119_head_state` + `0x612004` timing support.
+    - Enabled all `64/129` mid-band (`451..750 MHz`) DDR3 VBIOSes: bidirectional `0x11x620`/`628`/`630` (`& ~0x22222222` `>750 MHz`, `| 0x22222222` `451..750 MHz`), `0x10f874[26]` and `0x132018[28]` at `<=750 MHz`, pre-retune `0x132018[14]` clear when leaving `from_high`, and `0x10f830` `500 MHz` threshold on `<0xd0`.
+    - Added numeric-delay `0x10f668` programming (`0x80000000 | r09_f0<<20 | r03_0f<<16 | r09_0f`) and `boot_f658` refresh when `135 MHz` and low-band `324/405 MHz` `ramcfg` differ (`en_668`).
   - Added `testing/test_fermi_golden.py` and `testing/test_fermi_fexec_c.c`: bit-for-bit Quadro 600 golden block checks, compiled real-C emitter parity across `390` transitions, and full 3-way DDR3 simulation across `1221` Fermi VBIOSes (`129` multi-pstate DDR3 boards).
 
 ### Tooling & Documentation
 - Added `-d|--desktop`, `--vt N`, `--modprobe-args`/`--`, and `-h|--help` to `tools/reload_nouveau.sh`.
-- Synced `docs/TODO.md` and added research audits (`FENCE_SYNC_NULL_DEREF_OOPS.md`, `NOUVEAU_FIX_AUDIT_AND_FERMI_FINDINGS.md`).
+- Added [`AGENTS.md`](../AGENTS.md) quick-navigation index and [`docs/MEMORY_RECLOCK_TRIAGE.md`](MEMORY_RECLOCK_TRIAGE.md) hex register triage manual.
+- Fixed `README.md` module options (removed invalid standalone `NvFermiVblankSync=1` modprobe option) and synced `docs/MODULE_OPTIONS.md`, `docs/TODO.md`, and research audits (`FENCE_SYNC_NULL_DEREF_OOPS.md`, `NOUVEAU_FIX_AUDIT_AND_FERMI_FINDINGS.md`).
 
 ---
 

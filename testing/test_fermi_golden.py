@@ -56,7 +56,7 @@ RAMDDR3_CWL = {5: 0, 6: 1, 7: 2, 8: 3, 9: 4, 10: 5}
 # Per-chip registers proven invalid / PRIVRING-faulting on specific Fermi chips
 FORBIDDEN_REGS = {
     0xc1: {0x10fe20, 0x10fe24, 0x132020, 0x132024},
-    0xd9: {0x10fe20, 0x10fe24, 0x100b0c},
+    0xd9: {0x10fe20, 0x10fe24, 0x100b0c, 0x10f604, 0x611200},
     0xc3: {0x132020, 0x132024},
 }
 
@@ -181,6 +181,8 @@ def parse_ramcfg_and_timing(data, rammap_ptr, timing_ptr, mhz, strap):
         "ramcfg_10_06":    sb[6],
         "ramcfg_10_07":    sb[7],
         "ramcfg_10_08":    sb[8],
+        "ramcfg_10_09_0f": (sb[9] & 0x0f) if slen > 9 else 0,
+        "ramcfg_10_09_f0": (sb[9] >> 4) if slen > 9 else 0,
         "ramcfg_10_0d":    (sb[0x0d] & 0x0f) if slen > 0x0d else 0,
     }
     tidx = cfg["ramcfg_timing"]
@@ -274,7 +276,7 @@ def unpack_phy(cfg, boot_phy):
     }
 
 
-def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypass=False, cfg_lo=None, cfg_hi=None):
+def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypass=False, cfg_lo=None, cfg_hi=None, cfg_boot=None):
     """Full simulator of gf100_ram_calc_ddr3_step() in patches/0018."""
     ops = []
     wr = lambda a, v: ops.append((FEXEC_OP_WR32, a, v & 0xffffffff))
@@ -331,49 +333,75 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
     cur_mr0 = live_regs.get(0x10f300, 0x00001420)
     cur_mr1 = live_regs.get(0x10f304, 0x00000000)
     cur_mr2 = live_regs.get(0x10f320, 0x00200080)
+    cur_668 = live_regs.get(0x10f668, 0)
     boot_f658 = live_regs.get("boot_f658", 0x008c8888)
+    c_lo_eff = cfg_lo if cfg_lo is not None else cfg
+    lo_09 = (c_lo_eff.get("ramcfg_10_09_f0", 0) << 4) | c_lo_eff.get("ramcfg_10_09_0f", 0)
+    if cfg_boot is not None:
+        lo135_09 = (cfg_boot.get("ramcfg_10_09_f0", 0) << 4) | cfg_boot.get("ramcfg_10_09_0f", 0)
+        lo135_b3 = cfg_boot["ramcfg_10_03_0f"]
+    else:
+        lo135_09 = lo_09
+        lo135_b3 = lo_b3
+    en_668 = live_regs.get("en_668", ((cur_668 & 0x80000000) != 0) or (lo135_09 != lo_09) or (lo135_b3 != lo_b3))
 
     is_high = (not cfg["ramcfg_10_02_01"]) and (not (cfg["ramcfg_10_05"] or cfg["ramcfg_10_06"]))
     from_high = cur > 450000
-    f60c_28 = (cur_60c & 0x10000000) != 0
+    f60c_28 = is_high if chipset >= 0xd0 else ((cur_60c & 0x10000000) != 0)
     en_r9 = not cfg["ramcfg_10_02_04"]
     en_cl = not cfg["ramcfg_10_02_08"]
     en_c4 = not cfg["ramcfg_10_02_10"]
     has_refpll = (chipset != 0xc1 and chipset < 0xd0)
-    r360_hi = 0x00000001 if has_refpll else 0x00000003
-    r360_lo = 0x00000000 if has_refpll else 0x00000002
+    uses_refpll = (chipset != 0xc1)
+    r360_hi = 0x00000001 if uses_refpll else 0x00000003
+    r360_lo = 0x00000000 if uses_refpll else 0x00000002
     r660 = ((cfg["ramcfg_10_08"] << 8) | cfg["ramcfg_10_07"]) if (cfg["ramcfg_10_07"] or cfg["ramcfg_10_08"]) else 0x00001010
+    disp_reg = 0x62c000 if chipset >= 0xd0 else 0x611200
+    disp_pause = 0x0f0f0000 if chipset >= 0xd0 else 0x00003300
+    disp_unpause = 0x0f0f0f00 if chipset >= 0xd0 else 0x00003330
+    r830_tgt = 0x00000011 if (chipset >= 0xd0 or target_khz > 500000) else 0x00000017
 
     new_200 = (cur_200 & ~0x1800) | (0x1000 if en_cl else 0)
     new_604 = (cur_604 & ~0xf1000000) | (0xf0000000 if cfg["ramcfg_10_02_20"] else 0) | (0x01000000 if en_r9 else 0)
+    new_60c = (cur_60c & ~0x10000000) | (0x10000000 if f60c_28 else 0)
     new_614 = (cur_614 | 0x100) if cfg["ramcfg_10_02_01"] else (cur_614 & ~0x100)
     new_610 = (cur_610 | 0x100) if cfg["ramcfg_10_02_02"] else (cur_610 & ~0x100)
-    new_c00 = (cur_c00 & ~0x08000000) | 0x00090000 | (0x08000000 if cfg["ramcfg_10_02_01"] else 0)
+    new_c00 = (cur_c00 & ~0x08000000) | (0x00090000 if chipset < 0xd0 else 0) | (0x08000000 if cfg["ramcfg_10_02_01"] else 0)
     if cfg["ramcfg_timing"] != 0xff and cfg.get("timing_10_24", 0xff) != 0xff:
         t24 = cfg["timing_10_24"] & 0x7
         new_614 = (new_614 & ~0x70000000) | (t24 << 28)
         new_610 = (new_610 & ~0x70000000) | (t24 << 28)
         new_c00 = (new_c00 & ~0x000001c0) | (t24 << 6)
 
-    new_808 = (cur_808 | 0x44000000) if (is_high and not from_high) else cur_808
-    if f60c_28:
-        new_808 = (new_808 | 0x10000000) if en_r9 else (new_808 & ~0x10000000)
-    if en_r9:
-        new_808 = (new_808 & ~0x00300000) | (0x00100000 if en_cl else 0)
-        new_808 = (new_808 & ~0x03c00000) | (0x02800000 if f60c_28 else 0x01400000)
+    if chipset >= 0xd0:
+        new_808 = (
+            (cur_808 & ~0x5ef20024) | 0x00020000 |
+            ((0x40000000) if (is_high and not from_high) else (cur_808 & 0x40000000)) |
+            (0x12800000 if en_r9 else 0x00000004) |
+            (0x04000000 if en_c4 else 0x08000000) |
+            (0x00100000 if en_cl else 0) |
+            (0x00000020 if not is_high else 0)
+        )
     else:
-        new_808 &= ~0x03f00000
-    if en_c4:
-        new_808 |= 0x04000000
+        new_808 = (cur_808 | 0x44000000) if (is_high and not from_high) else cur_808
         if f60c_28:
-            if en_r9:
-                new_808 &= ~0x08000024
-            else:
-                new_808 = (new_808 & ~0x08000004) | 0x20
-    else:
-        new_808 &= ~0x04000000
-        if f60c_28:
-            new_808 = (new_808 & ~0x20) | 0x08000004
+            new_808 = (new_808 | 0x10000000) if en_r9 else (new_808 & ~0x10000000)
+        if en_r9:
+            new_808 = (new_808 & ~0x00300000) | (0x00100000 if en_cl else 0)
+            new_808 = (new_808 & ~0x03c00000) | (0x02800000 if f60c_28 else 0x01400000)
+        else:
+            new_808 &= ~0x03f00000
+        if en_c4:
+            new_808 |= 0x04000000
+            if f60c_28:
+                if en_r9:
+                    new_808 &= ~0x08000024
+                else:
+                    new_808 = (new_808 & ~0x08000004) | 0x20
+        else:
+            new_808 &= ~0x04000000
+            if f60c_28:
+                new_808 = (new_808 & ~0x20) | 0x08000004
 
     if cfg["ramcfg_timing"] != 0xff:
         mrs = sddr3_calc_mrs(cfg, cur_mr0, cur_mr1, cur_mr2)
@@ -440,6 +468,7 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
     if from_cold_bypass and not is_high:
         r2000_base = (cur_2000 & ~7) | 0x18010000
         r808_lo = cur_808 & ~0x40000000
+        r830_lo = 0x00000011 if chipset >= 0xd0 else 0x00000017
         if cur_2000 & 2:
             wr(0x132000, cur_2000)
             wr(0x132000, cur_2000 & ~3)
@@ -452,7 +481,7 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
         wr(0x137380, 0x00000001)
         if chipset < 0xd0:
             wr(0x100b0c, 0x00080012)
-        wr(0x611200, 0x00003300)
+        wr(disp_reg, disp_pause)
         ops.append((FEXEC_OP_BLOCK,))
         wr(0x10f200, cur_200 & ~0x800)
         wr(0x10f314, 1)
@@ -463,6 +492,18 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
         wr(0x10f090, 0x60)
         wr(0x10f090, 0xc000007e)
         wr(0x10f660, r660)
+        if cfg["ramcfg_10_05"] or cfg["ramcfg_10_06"]:
+            r658 = (cfg["ramcfg_10_06"] << 16) | (cfg["ramcfg_10_05"] << 8) | cfg["ramcfg_10_05"]
+            if r658 != boot_f658:
+                wr(0x10f658, r658)
+        if en_668:
+            r668 = (
+                0x80000000 |
+                (cfg.get("ramcfg_10_09_f0", 0) << 20) |
+                (cfg["ramcfg_10_03_0f"] << 16) |
+                cfg.get("ramcfg_10_09_0f", 0)
+            )
+            wr(0x10f668, r668)
         wr(0x10f824, (cur_824 & 0xffff0000) | 0x79e7)
         nsec(13520)
         wr(0x137370, fbpa_mask)
@@ -483,13 +524,13 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
         wr(0x10f300, cur_mr0 & ~0x100)
         nsec(1000)
         nsec(2000)
-        wr(0x10f830, 0x01000017)
-        wr(0x10f830, 0x00000017)
+        wr(0x10f830, r830_lo | 0x01000000)
+        wr(0x10f830, r830_lo)
         ops.append((FEXEC_OP_UNBLOCK,))
         nsec(13520)
         if chipset < 0xd0:
             wr(0x100b0c, 0x00080028)
-        wr(0x611200, 0x00003330)
+        wr(disp_reg, disp_unpause)
         wr(0x10f200, cur_200 | 0x800)
         wr(0x132018, 0x10001000)
         wr(0x10f824, (cur_824 & 0xffff0000) | 0x79e7)
@@ -510,7 +551,7 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
     nsec(6760 if from_high else 13520)
     if chipset < 0xd0:
         wr(0x100b0c, 0x00080012)
-    wr(0x611200, 0x00003300)
+    wr(disp_reg, disp_pause)
     ops.append((FEXEC_OP_BLOCK,))
     wr(0x10f200, cur_200 & ~0x800)
     if is_high and not from_high:
@@ -533,12 +574,12 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
     wr(0x10f090, 0xc000007e)
 
     wr(0x137360, r360_hi)
-    if not is_high:
+    if chipset < 0xd0 and ((not is_high) or cur > 500000):
         wr(0x10f830, 0x17)
         nsec(6760)
     wr(0x137370, 0)
     wr(0x137380, 0)
-    if not is_high:
+    if (not is_high) or from_high:
         wr(0x132018, 0x1000)
     if cur_2000 & 2:
         wr(0x132000, cur_2000)
@@ -550,24 +591,29 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
     wait(0x137390, 0x00000002, 0x00000002)
 
     if is_high:
-        wr(0x10f874, 0)
+        wr(0x10f874, 0x04000000 if target_khz <= 750000 else 0)
         wr(0x10f824, (cur_824 & 0xffff0000) | 0x1867)
         nsec(13520)
-        wr(0x132018, 0x5000)
+        wr(0x132018, 0x10005000 if target_khz <= 750000 else 0x00005000)
         nsec(20000)
         wr(0x10f910, 0x2000)
         wr(0x10f914, 0x2000)
         wr(0x10f658, 0)
-        if target_khz > 750000:
-            for i in range(16):
-                if not (fbpa_mask & (1 << i)):
-                    continue
-                pbase = 0x110000 + (i * 0x1000)
-                for off in (0x620, 0x628, 0x630):
-                    v = live_regs.get(pbase + off, 0)
+        if en_668:
+            wr(0x10f668, cur_668 & ~0x80000000)
+        for i in range(16):
+            if not (fbpa_mask & (1 << i)):
+                continue
+            pbase = 0x110000 + (i * 0x1000)
+            for off in (0x620, 0x628, 0x630):
+                v = live_regs.get(pbase + off, 0)
+                if target_khz > 750000:
                     if v & 0x22222222:
                         wr(pbase + off, v & ~0x22222222)
-        wr(0x10f830, 0x11)
+                else:
+                    if (v & 0x22222222) != 0x22222222:
+                        wr(pbase + off, v | 0x22222222)
+        wr(0x10f830, r830_tgt)
         nsec(13520)
     else:
         r658 = ((cfg["ramcfg_10_06"] << 16) | (cfg["ramcfg_10_05"] << 8) | cfg["ramcfg_10_05"]) if (cfg["ramcfg_10_05"] or cfg["ramcfg_10_06"]) else boot_f658
@@ -576,6 +622,14 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
         nsec(13520)
         wr(0x132018, 0x10001000)
         wr(0x10f660, r660)
+        if en_668:
+            r668 = (
+                0x80000000 |
+                (cfg.get("ramcfg_10_09_f0", 0) << 20) |
+                (cfg["ramcfg_10_03_0f"] << 16) |
+                cfg.get("ramcfg_10_09_0f", 0)
+            )
+            wr(0x10f668, r668)
         wr(0x10f910, 0)
         wr(0x10f914, 0)
         wr(0x10f824, (cur_824 & 0xffff0000) | 0x7867)
@@ -619,14 +673,20 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
         wr(0x10f2a0, (cur_2a0 & 0xffe07fff) | ((cfg["timing_10_RRD"] & 0x3f) << 15))
 
     wr(0x10f200, new_200)
-    wr(0x10f604, new_604)
+    if chipset < 0xd0:
+        wr(0x10f604, new_604)
+    elif new_60c != cur_60c:
+        wr(0x10f60c, new_60c)
     wr(0x10f614, new_614)
     wr(0x10f610, new_610)
     wr(0x10f808, new_808)
     nsec(27040)
     if not en_c4:
         wr(0x1373ec, cur_3ec & ~0x00030000)
-    wr(0x1373f8, (cur_3f8 | f3f8_bits) if cfg["ramcfg_10_02_01"] else (cur_3f8 & ~f3f8_bits))
+    new_3f8 = (cur_3f8 | f3f8_bits) if cfg["ramcfg_10_02_01"] else (cur_3f8 & ~f3f8_bits)
+    if chipset >= 0xd0:
+        new_3f8 |= 0x00000004
+    wr(0x1373f8, new_3f8)
     if lo_r0d != hi_r0d or tgt_r0d != 0:
         wr(0x10f870, 0x11111111 * tgt_r0d)
         nsec(6760)
@@ -638,8 +698,8 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
     nsec(1000)
     wr(0x10f300, mr0 & ~0x100)
     nsec(2000)
-    wr(0x10f830, 0x01000011 if is_high else 0x01000017)
-    wr(0x10f830, 0x00000011 if is_high else 0x00000017)
+    wr(0x10f830, r830_tgt | 0x01000000)
+    wr(0x10f830, r830_tgt)
 
     if chipset >= 0xd0 and is_high != from_high:
         wr(0x100750, live_regs.get(0x100750, 0) | 0x8)
@@ -650,7 +710,7 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
     nsec(13520)
     if chipset < 0xd0:
         wr(0x100b0c, 0x00080028)
-    wr(0x611200, 0x00003330)
+    wr(disp_reg, disp_unpause)
     wr(0x10f200, new_200 | 0x800)
 
     if is_high:
@@ -740,9 +800,11 @@ class TestFermiGoldenScripts(unittest.TestCase):
         # 5. IDDQ bit-1 clear on 0x132000 & 0x132020
         self.assertIn("in->cur_2000 & 0x00000002U", added)
         self.assertIn("cur_2020 & 0x00000002U", added)
-        # 6. Per-partition 0x11x620/628/630 & ~0x22222222 above 750 MHz (GT 540M/630M/410M)
-        self.assertIn("if (in->freq > 750000)", added)
+        # 6. Per-partition 0x11x620/628/630 bidirectional (& ~0x22222222 >750 MHz, | 0x22222222 <=750 MHz) & 0x10f668
+        self.assertIn("bool uses_refpll = (in->chipset != 0xc1);", added)
         self.assertIn("in->p620[i] & ~0x22222222U", added)
+        self.assertIn("in->p620[i] | 0x22222222U", added)
+        self.assertIn("0x10f668, r668", added)
         # 7. VBIOS-driven ramcfg formulas (0x10f200[12], 0x10f808, 0x10f870, 0x10f618, timing_10_24)
         self.assertIn("bool en_cl = !in->ramcfg_10_02_08;", added)
         self.assertIn("0x11111111U * in->tgt_r0d", added)
@@ -757,6 +819,13 @@ class TestFermiGoldenScripts(unittest.TestCase):
         # 9. No broken 0x6100c0 head register read, and odd WR (9/11/13) supported in sddr3.c
         self.assertNotIn("0x6100c0", added)
         self.assertIn("{ 11, 6 }, { 12, 6 }, { 13, 7 }", added)
+        # 10. GF119 NVD0 display ISO pause (0x62c000), vblank timings (0x640414), 0x10f60c[28], 0x10f830[2:1]=0
+        self.assertIn("0x0062c000U", added)
+        self.assertIn("0x0f0f0000U", added)
+        self.assertIn("0x0f0f0f00U", added)
+        self.assertIn("0x640414", added)
+        self.assertIn("0x612004", added)
+        self.assertIn("0x10f60c, new_60c", added)
 
     def test_gf108_quadro600_exact_diff_vs_nvidia_390_157(self):
         """Bit-for-bit verification of blocks 20, 28, 54 vs captured NVIDIA 390.157 trace."""
@@ -878,22 +947,25 @@ class TestFermiGoldenScripts(unittest.TestCase):
         self.assertIsNotNone(cfg_lo)
         self.assertIsNotNone(cfg_hi)
 
-        # Exact live boot regs reported by Bonjour540 on VAIO VPCEH18FA
-        # (including VBIOS devinit 0x110620=0x33333333, 0x110630=0x22222222, 0x10f440=0x22f80410)
+        # Exact live boot regs & Sony 410M VBIOS devinit state (VPCEH18FA):
+        # 0x10f60c=0x20000040 (bit 28 = 0!), 0x10f808=0x08020024, 0x10f830=0x00000011, 0x100c00=0x0c000124
         cold_regs = {
             "cur_khz": 405000, "fbpa_mask": 0x1, "boot_f444": 0x04cc001f,
             0x10f440: 0x22f80410, 0x110620: 0x33333333, 0x110630: 0x22222222,
+            0x10f60c: 0x20000040, 0x10f808: 0x08020024, 0x100c00: 0x0c000124,
             0x132000: 0x18010002, 0x132020: 0x20010000,
         }
         ops1, act1 = simulate_ddr3_step(0xd9, info["plls"], cfg_lo, 405000, cold_regs, from_cold_bypass=True, cfg_lo=cfg_lo, cfg_hi=cfg_hi)
         self.assertAlmostEqual(act1, 405000, delta=10000)
         self.assertLess(script_word_count(ops1), 512)
         w1 = ops_wr_map(ops1)
-        # Step 1 locks REFPLL (0x132020) + MPLL (0x132000) before BLOCK, clears IDDQ, forbids 0x100b0c
+        # Step 1 locks REFPLL (0x132020) + MPLL (0x132000), uses 0x62c000 NVD0 pause, keeps 0x10f830 bits 1-2=0
         self.assertIn(0x18010000, w1[0x132000])
         self.assertIn(0x0001150f, w1[0x132024])
         self.assertEqual(w1[0x132020][-1], 0x20010005)
-        self.assertEqual(w1[0x137360][-1], 0x00000002)
+        self.assertEqual(w1[0x137360][-1], 0x00000000)
+        self.assertEqual(w1[0x62c000], [0x0f0f0000, 0x0f0f0f00])
+        self.assertEqual(w1[0x10f830][-1], 0x00000011)
         self.assertEqual(w1[0x10f440][-1], 0x22f80410)
         self.assertTrue(set(w1.keys()).isdisjoint(FORBIDDEN_REGS[0xd9]))
 
@@ -907,11 +979,17 @@ class TestFermiGoldenScripts(unittest.TestCase):
         self.assertIn(0x0001150f, w2[0x132024])
         self.assertIn(0x100750, w2)
         self.assertIn(0x100710, w2)
+        self.assertEqual(w2[0x137360], [0x00000001, 0x00000000])
+        self.assertEqual(w2[0x62c000], [0x0f0f0000, 0x0f0f0f00])
+        # Must set 0x10f60c[28]=1 on upper range even when boot cur_60c=0x20000040, AND keep 0x1373f8[2]=1
+        self.assertEqual(w2[0x10f60c][-1], 0x30000040)
+        self.assertEqual(w2[0x1373f8][-1] & 0x5, 0x4)
+        self.assertEqual(w2[0x100c00][-1], 0x04000124)
         # VBIOS rammap[+0x0b] 0x04 -> 0x4f MUST update 0x10f440, rammap[+0x0a] updates 0x10f444
         self.assertEqual(w2[0x10f440][0], 0x22f80410)
         self.assertEqual(w2[0x10f440][-1], 0x22f84f10)
         self.assertEqual(w2[0x10f444][-1], 0x04cc883f)
-        # ramcfg[+0x02]=0x28 (bit 3=1) MUST keep 0x10f200[12]=0 & 0x10f808=0x56820000
+        # ramcfg[+0x02]=0x28 (bit 3=1) MUST keep 0x10f200[12]=0 & 0x10f808=0x56820000 even from boot cur_60c=0x20000040
         self.assertEqual(w2[0x10f200][-1] & 0x1000, 0)
         self.assertEqual(w2[0x10f808][-1], 0x56820000)
         # Per-partition 0x110620/0x110630 bit-1 mask cleared above 750 MHz
@@ -921,6 +999,69 @@ class TestFermiGoldenScripts(unittest.TestCase):
         self.assertEqual((w2[0x10f224][-1] >> 16) & 0x1f, 5)
         self.assertEqual((w2[0x10f2a0][-1] >> 15) & 0x3f, 6)
         self.assertTrue(set(w2.keys()).isdisjoint(FORBIDDEN_REGS[0xd9]))
+
+        # Step 3: 800 -> 405 downclock on GF119 clears 0x10f60c[28], sets 0x10f808[5]=1, keeps 0x10f830=0x11
+        hi_regs = dict(warm_regs)
+        hi_regs.update({
+            "cur_khz": 800000, 0x132000: 0x18030001, 0x10f60c: 0x30000040,
+            0x10f808: 0x56820000, 0x100c00: 0x04000124,
+        })
+        ops3, act3 = simulate_ddr3_step(0xd9, info["plls"], cfg_lo, 405000, hi_regs, from_cold_bypass=False, cfg_lo=cfg_lo, cfg_hi=cfg_hi)
+        self.assertAlmostEqual(act3, 405000, delta=10000)
+        w3 = ops_wr_map(ops3)
+        self.assertEqual(w3[0x10f60c][-1], 0x20000040)
+        self.assertEqual(w3[0x10f808][-1], 0x08020024)
+        self.assertEqual(w3[0x10f830], [0x01000011, 0x00000011])
+        self.assertTrue(set(w3.keys()).isdisjoint(FORBIDDEN_REGS[0xd9]))
+
+        # Step 4: GF119 mid-band 451..750 MHz (synthetic 650 MHz) & 0x10f668 numeric delay + 0x132018[14] clear on 800->650
+        cfg_boot = parse_ramcfg_and_timing(info["data"], info["rammap_ptr"], info["timing_ptr"], 135, 2)
+        self.assertIsNotNone(cfg_boot)
+        ops_b, _ = simulate_ddr3_step(0xd9, info["plls"], cfg_lo, 405000, cold_regs, from_cold_bypass=True, cfg_lo=cfg_lo, cfg_hi=cfg_hi, cfg_boot=cfg_boot)
+        wb = ops_wr_map(ops_b)
+        self.assertEqual(wb[0x10f668][-1], 0x80700002)
+        mid_regs = dict(hi_regs)
+        mid_regs.update({0x10f668: 0x80700002, 0x110620: 0x11111111, 0x110628: 0x00000000, 0x110630: 0x00000000})
+        ops_mid, act_mid = simulate_ddr3_step(0xd9, info["plls"], cfg_hi, 650000, mid_regs, from_cold_bypass=False, cfg_lo=cfg_lo, cfg_hi=cfg_hi, cfg_boot=cfg_boot)
+        self.assertAlmostEqual(act_mid, 650000, delta=15000)
+        wmid = ops_wr_map(ops_mid)
+        self.assertEqual(wmid[0x10f874][-1], 0x04000000)
+        self.assertEqual(wmid[0x132018], [0x00001000, 0x10005000])
+        self.assertEqual(wmid[0x110620][-1], 0x33333333)
+        self.assertEqual(wmid[0x110628][-1], 0x22222222)
+        self.assertEqual(wmid[0x110630][-1], 0x22222222)
+        self.assertEqual(wmid[0x10f668][-1], 0x00700002)
+
+    def test_midband_451_750_real_gt610_and_500mhz_threshold(self):
+        """Real 451..750 MHz DDR3 VBIOS (GF119 GT 610) & GF108 <=500 MHz 0x10f830 threshold."""
+        gt610 = self._load_rom("vbios_database/Zotac_GT_610_10de_104a_19da_5215_135817.rom")
+        c_lo = parse_ramcfg_and_timing(gt610["data"], gt610["rammap_ptr"], gt610["timing_ptr"], 405, 2)
+        c_mid = parse_ramcfg_and_timing(gt610["data"], gt610["rammap_ptr"], gt610["timing_ptr"], 600, 2)
+        self.assertIsNotNone(c_lo)
+        self.assertIsNotNone(c_mid)
+        ops_600, _ = simulate_ddr3_step(
+            0xd9, gt610["plls"], c_mid, 600000,
+            {"cur_khz": 405000, "fbpa_mask": 0x1, 0x132000: 0x18010001, 0x132020: 0x20010005, 0x110620: 0x11111111},
+            cfg_lo=c_lo, cfg_hi=c_mid,
+        )
+        w600 = ops_wr_map(ops_600)
+        self.assertEqual(w600[0x10f874][-1], 0x04000000)
+        self.assertEqual(w600[0x132018][-1], 0x10005000)
+        self.assertEqual(w600[0x110620][-1], 0x33333333)
+        self.assertEqual(w600[0x137360], [0x00000001, 0x00000000])
+
+        q600 = self._load_rom("vbios_database/NVIDIA_Quadro_600_10de_0df8_10de_0835_94453.rom")
+        q_lo = parse_ramcfg_and_timing(q600["data"], q600["rammap_ptr"], q600["timing_ptr"], 324, 3)
+        q_hi = parse_ramcfg_and_timing(q600["data"], q600["rammap_ptr"], q600["timing_ptr"], 800, 3)
+        ops_490, _ = simulate_ddr3_step(
+            0xc1, q600["plls"], q_hi, 490000,
+            {"cur_khz": 324000, "fbpa_mask": 0x3, 0x132000: 0x18010001},
+            cfg_lo=q_lo, cfg_hi=q_hi,
+        )
+        w490 = ops_wr_map(ops_490)
+        self.assertEqual(w490[0x10f830][-1], 0x00000017)
+        self.assertEqual(w490[0x10f874][-1], 0x04000000)
+        self.assertEqual(w490[0x132018][-1], 0x10005000)
 
     def test_gf108m_sony_gt540m_vbios_ground_truth(self):
         """GF108M Sony GT 540M (70.08.44.00.29): 0x11x620/630 clear, 0x10f870=0xaaaaaaaa, b2=0x28, CL=12, strap 7 DLLoff."""
@@ -1126,7 +1267,7 @@ class TestFermiGoldenScripts(unittest.TestCase):
 
         def format_case(chipset, plls, cfg, freq_khz, live_regs,
                         from_cold_bypass=False, cfg_lo=None, cfg_hi=None,
-                        has_disp=True, is_muxless=False):
+                        has_disp=True, is_muxless=False, cfg_boot=None):
             cfg_lo = cfg_lo or cfg
             cfg_hi = cfg_hi or cfg
             cur_khz = live_regs.get("cur_khz", 324000)
@@ -1135,10 +1276,19 @@ class TestFermiGoldenScripts(unittest.TestCase):
             self.assertIsNotNone(sol)
             N1, M1, P = sol[1], sol[2], sol[3]
             rN, rM, rP = 21, 15, 1
-            if not has_refpll and chipset >= 0xd0 and 0x05 in plls:
-                rsol = gt215_pll_calc(plls[0x05], plls[0x04]["ref_clk"])
+            if not has_refpll and chipset >= 0xd0 and 0x0c in plls:
+                rsol = gt215_pll_calc(plls[0x0c], plls[0x04]["ref_clk"])
                 if rsol:
                     rN, rM, rP = rsol[1], rsol[2], rsol[3]
+            cur_668 = live_regs.get(0x10f668, 0)
+            lo_09 = (cfg_lo.get("ramcfg_10_09_f0", 0) << 4) | cfg_lo.get("ramcfg_10_09_0f", 0)
+            if cfg_boot is not None:
+                lo135_09 = (cfg_boot.get("ramcfg_10_09_f0", 0) << 4) | cfg_boot.get("ramcfg_10_09_0f", 0)
+                lo135_b3 = cfg_boot["ramcfg_10_03_0f"]
+            else:
+                lo135_09 = lo_09
+                lo135_b3 = cfg_lo["ramcfg_10_03_0f"]
+            en_668 = live_regs.get("en_668", ((cur_668 & 0x80000000) != 0) or (lo135_09 != lo_09) or (lo135_b3 != cfg_lo["ramcfg_10_03_0f"]))
             mr0 = live_regs.get(0x10f300, 0x00001420)
             mr1 = live_regs.get(0x10f304, 0x00000000)
             mr2 = live_regs.get(0x10f320, 0x00200080)
@@ -1155,6 +1305,7 @@ class TestFermiGoldenScripts(unittest.TestCase):
                 f"from_cold_bypass {int(from_cold_bypass):x}",
                 f"has_disp {int(has_disp):x}", f"is_muxless {int(is_muxless):x}",
                 f"has_refpll {int(has_refpll):x}",
+                f"en_668 {int(en_668):x}",
                 f"fbpa_mask {fbpa_mask:x}", f"f3f8_bits {f3f8_bits:x}",
                 f"boot_phy {live_regs.get(0x10f468, 0x00001005):x} {live_regs.get(0x10f420, 0x00000042):x} "
                 f"{live_regs.get(0x10f430, 0x00000040):x} {live_regs.get(0x10f400, 0x00001707):x} "
@@ -1177,6 +1328,8 @@ class TestFermiGoldenScripts(unittest.TestCase):
                 f"ramcfg_10_06 {cfg['ramcfg_10_06']:x}",
                 f"ramcfg_10_07 {cfg['ramcfg_10_07']:x}",
                 f"ramcfg_10_08 {cfg['ramcfg_10_08']:x}",
+                f"ramcfg_10_09_0f {cfg.get('ramcfg_10_09_0f', 0):x}",
+                f"ramcfg_10_09_f0 {cfg.get('ramcfg_10_09_f0', 0):x}",
                 f"lo_b3 {cfg_lo['ramcfg_10_03_0f']:x}",
                 f"hi_b3 {cfg_hi['ramcfg_10_03_0f']:x}",
                 f"lo_r0d {cfg_lo['ramcfg_10_0d']:x}",
@@ -1213,6 +1366,7 @@ class TestFermiGoldenScripts(unittest.TestCase):
                 f"cur_60c {live_regs.get(0x10f60c, 0x10000000):x}",
                 f"cur_610 {live_regs.get(0x10f610, 0x40055f77):x}",
                 f"cur_614 {live_regs.get(0x10f614, 0x40044f77):x}",
+                f"cur_668 {cur_668:x}",
                 f"cur_808 {live_regs.get(0x10f808, 0x08020004):x}",
                 f"cur_824 {live_regs.get(0x10f824, 0x004079e7):x}",
                 f"cur_3ec {live_regs.get(0x1373ec, 0x00000707):x}",
@@ -1237,6 +1391,7 @@ class TestFermiGoldenScripts(unittest.TestCase):
         cases = []
         # 1. Quadro 600 vs NVIDIA 390.157
         q600 = self._load_rom("vbios_database/NVIDIA_Quadro_600_10de_0df8_10de_0835_94453.rom")
+        c135 = parse_ramcfg_and_timing(q600["data"], q600["rammap_ptr"], q600["timing_ptr"], 135, 3)
         c324 = parse_ramcfg_and_timing(q600["data"], q600["rammap_ptr"], q600["timing_ptr"], 324, 3)
         c800 = parse_ramcfg_and_timing(q600["data"], q600["rammap_ptr"], q600["timing_ptr"], 800, 3)
         q_live20 = {
@@ -1259,9 +1414,9 @@ class TestFermiGoldenScripts(unittest.TestCase):
         }
         q_live54 = dict(q_live28)
         q_live54.update({"cur_khz": 800000, 0x10f200: 0x0f024812, 0x10f808: 0x56920000, 0x10f824: 0x01011e67, 0x137310: 0x81200608, 0x132000: 0x18030001, 0x100c00: 0x00090001})
-        cases.append(("Q600 block20", 0xc1, q600["plls"], c324, 324000, q_live20, True, c324, c800, True, False))
-        cases.append(("Q600 block28", 0xc1, q600["plls"], c800, 800000, q_live28, False, c324, c800, True, False))
-        cases.append(("Q600 block54", 0xc1, q600["plls"], c324, 324000, q_live54, False, c324, c800, True, False))
+        cases.append(("Q600 block20", 0xc1, q600["plls"], c324, 324000, q_live20, True, c324, c800, True, False, c135))
+        cases.append(("Q600 block28", 0xc1, q600["plls"], c800, 800000, q_live28, False, c324, c800, True, False, c135))
+        cases.append(("Q600 block54", 0xc1, q600["plls"], c324, 324000, q_live54, False, c324, c800, True, False, c135))
 
         # 2. All multi-pstate DDR3 ROMs in vbios_database
         if os.path.isdir(VBIOS_DB):
@@ -1290,9 +1445,10 @@ class TestFermiGoldenScripts(unittest.TestCase):
                     c_hi = parse_ramcfg_and_timing(data, rammap_ptr, timing_ptr, hi, s)
                     if not c_lo or not c_hi or c_lo["ramcfg_timing"] == 0xff or c_hi["ramcfg_timing"] == 0xff:
                         continue
-                    cases.append((f"{meta['rom_filename']} block20", chipset, plls, c_lo, lo * 1000, {"cur_khz": lo * 1000}, True, c_lo, c_hi, True, False))
-                    cases.append((f"{meta['rom_filename']} lo->hi", chipset, plls, c_hi, hi * 1000, {"cur_khz": lo * 1000, 0x132000: 0x18010001, 0x110620: 0x33333333, 0x110630: 0x22222222}, False, c_lo, c_hi, True, False))
-                    cases.append((f"{meta['rom_filename']} hi->lo", chipset, plls, c_lo, lo * 1000, {"cur_khz": hi * 1000, 0x132000: 0x18030001, 0x10f808: 0x56920000}, False, c_lo, c_hi, True, False))
+                    c_boot = parse_ramcfg_and_timing(data, rammap_ptr, timing_ptr, 135, s)
+                    cases.append((f"{meta['rom_filename']} block20", chipset, plls, c_lo, lo * 1000, {"cur_khz": lo * 1000}, True, c_lo, c_hi, True, False, c_boot))
+                    cases.append((f"{meta['rom_filename']} lo->hi", chipset, plls, c_hi, hi * 1000, {"cur_khz": lo * 1000, 0x132000: 0x18010001, 0x110620: 0x33333333, 0x110630: 0x22222222}, False, c_lo, c_hi, True, False, c_boot))
+                    cases.append((f"{meta['rom_filename']} hi->lo", chipset, plls, c_lo, lo * 1000, {"cur_khz": hi * 1000, 0x132000: 0x18030001, 0x10f808: 0x56920000, 0x10f668: 0x80000000}, False, c_lo, c_hi, True, False, c_boot))
                     break
 
         with tempfile.TemporaryDirectory() as tmpd:
@@ -1309,7 +1465,7 @@ class TestFermiGoldenScripts(unittest.TestCase):
             lines = proc.stdout.splitlines()
 
         pos = 0
-        for idx, (label, chipset, plls, cfg, freq_khz, live_regs, from_cold_bypass, cfg_lo, cfg_hi, has_disp, is_muxless) in enumerate(cases):
+        for idx, (label, chipset, plls, cfg, freq_khz, live_regs, from_cold_bypass, cfg_lo, cfg_hi, has_disp, is_muxless, cfg_boot) in enumerate(cases):
             self.assertLess(pos, len(lines), f"Truncated C harness output at case {idx} ({label})")
             hdr = lines[pos].split()
             self.assertEqual(hdr[0], "OK", f"C emitter failed for {label}: {lines[pos]}")
@@ -1337,7 +1493,7 @@ class TestFermiGoldenScripts(unittest.TestCase):
 
             py_ops, _ = simulate_ddr3_step(chipset, plls, cfg, freq_khz, live_regs,
                                            from_cold_bypass=from_cold_bypass,
-                                           cfg_lo=cfg_lo, cfg_hi=cfg_hi)
+                                           cfg_lo=cfg_lo, cfg_hi=cfg_hi, cfg_boot=cfg_boot)
             self.assertEqual(c_nwords, script_word_count(py_ops), f"{label}: nwords mismatch")
             self.assertEqual(c_ops, py_ops, f"{label}: real C bytecode differs from golden model")
 

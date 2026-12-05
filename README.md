@@ -1,10 +1,10 @@
 # nouveau-dkms (`v3.1.0`)
 
-Out-of-tree **Nouveau DKMS kernel module** providing core, shader, voltage, PCIe link, and bidirectional DDR3 memory reclocking (324 MHz ↔ 900 MHz), S3 suspend/resume recovery, live TTM VRAM telemetry, vertical blanking synchronization, and multi-kernel support across Linux 6.18 through 7.3.
+Out-of-tree **Nouveau DKMS kernel module** providing core, shader, voltage, PCIe link, and generic VBIOS-driven Fermi DDR3 memory reclocking (`GF100`–`GF119`), S3 suspend/resume recovery, live TTM/sysfs telemetry, vertical blanking synchronization, and multi-kernel support across Linux 6.18 through 7.3.
 
 > [!WARNING]
 > **EXPERIMENTAL HARDWARE DRIVER**
-> This driver and dynamic clock governor have been developed, reverse-engineered, and tested on hardware using a **Dell XPS 17 L702X (NVIDIA GeForce GT 555M / Fermi `GF106M`, `10de:0dcd`, 3072 MB DDR3, 1920×1080 @ 120 Hz 3D Vision eDP display)**. Behavior on other board variants, memory types (GDDR5 vs. DDR3), or chipsets may vary. Use at your own risk.
+> Generic VBIOS-driven DDR3 reclocking is validated against NVIDIA hardware traces, 1,221 Fermi VBIOS images, and hardware testing anchored on a **Dell XPS 17 L702X (NVIDIA GeForce GT 555M / Fermi `GF106M`, `10de:0dcd`, 3072 MB DDR3, 1920×1080 @ 120 Hz 3D Vision eDP display)**. Behavior on untested boards or memory types (`GDDR5` memory reclocking is still WIP) may vary. Use at your own risk.
 
 ---
 
@@ -12,7 +12,7 @@ Out-of-tree **Nouveau DKMS kernel module** providing core, shader, voltage, PCIe
 
 - **Multi-Kernel Support (Linux 6.18 through 7.3) & Modular Patch Queue**:
   - Centralized multi-kernel compatibility layer (`nouveau_compat.h`) providing version-gated shims for Linux DRM, TTM, MM, and DMA-fence API shifts across Linux 6.18 LTS through 7.3.
-  - Numbered patch queue (`patches/series` and `patches/0001`..`0013`) isolating universal driver improvements from architecture-specific reclocking logic.
+  - Numbered patch queue (`patches/series` and `patches/0001`..`0019`) isolating universal driver improvements from architecture-specific reclocking logic.
   - Automated GitHub Actions multi-kernel CI matrix with verified builds for Arch Linux (`.pkg.tar.zst`), Debian/Ubuntu (`.deb`), and Fedora/RHEL (`.rpm`).
   - Early module loading integration via `/usr/lib/modules-load.d/nouveau.conf` to guarantee initialization prior to display manager handoff.
 
@@ -23,10 +23,10 @@ Out-of-tree **Nouveau DKMS kernel module** providing core, shader, voltage, PCIe
 - **Fermi 256-Byte Render Target Alignment**:
   - Enforces 256-byte (`0x100`) base alignment in `nouveau_bo.c` and `nouveau_gem.c` for Fermi+ color targets, eliminating PGRAPH `DATA_ERROR 00000004 [INVALID_VALUE]` on method `0x0804` (`NV9097_SET_COLOR_TARGET_B`) with Wayland/Mesa suballocated buffers.
 
-- **Bidirectional DDR3 Memory Reclocking (324 MHz ↔ 900 MHz)**:
-  - Custom resident Falcon microcode executor (`memx_exec_custom.fuc`) running on the Fermi `PDAEMON` microcontroller (`0x10a000`) via MMIO mailboxes (`SCRATCH2` / `SCRATCH3`).
+- **Bidirectional DDR3 Memory Reclocking (VBIOS-Driven, `GF100`–`GF119`)**:
+  - Universal resident Falcon DMEM bytecode interpreter (`fexec_interp.inc`) running on the Fermi `PDAEMON` microcontroller (`0x10a000`) via MMIO mailboxes (`SCRATCH2` / `SCRATCH3`), with host-side VBIOS script construction (`ramgf100.c`) across `GF100`–`GF119` (`GF117` has `.pmu = NULL` and skips memory reclocking cleanly while keeping core/shader/voltage scaling).
   - Replaces the legacy PMU `MEMX` queue interface (`gt215_pmu_send`), preventing `PRIVRING` bus faults (`0x10a580`).
-  - Hardware DDR3 PHY commit strobe latching (`0x001548 = 0x80000101`) and PMU clock domain handling, reaching 43.2 GB/s memory bandwidth on 192-bit interfaces (2.78x over the 324 MHz boot clock).
+  - Hardware DDR3 PHY commit strobe latching (`0x001548 = 0x80000101` on `GF100..GF116`) and VBIOS-driven timings/delays (`nvbios_rammapEm()`, `nvbios_timingEe()`, `nvkm_sddr3_calc()`, `gt215_pll_calc()`), reaching 43.2 GB/s memory bandwidth on 192-bit interfaces (2.78x over the 324 MHz boot clock).
 
 - **Core, Shader, Voltage and Overclock Scaling**:
   - P-state scaling across `03` (idle), `07` (desktop), `0f` (full 3D boost), and synthetic `10` overclock (700 MHz core / 1400 MHz shader / 900 MHz DDR3 @ 1.030 V = 403.2 GFLOPS FP32).
@@ -43,8 +43,8 @@ Out-of-tree **Nouveau DKMS kernel module** providing core, shader, voltage, PCIe
   - Performance state: scales to `0f` (590/1180/900 MHz @ 1.030 V) when 3D or compute workloads are active.
   - Thermal and battery management: limits maximum clock state to `07` on battery power and applies thermal throttling at 80 deg C (configurable via `/etc/nouveau-dynclockd.conf`).
 
-- **Live TTM VRAM Telemetry (`nouveau-ctrl` & `nouveau-tui`)**:
-  - Kernel-level TTM memory accounting exposed via `/run/nouveau/vram`, paired with fan RPM telemetry (`dell_smm_hwmon`), link status, and temperature monitoring.
+- **Live TTM VRAM & Engine Telemetry (`nouveau-ctrl` & `nouveau-tui`)**:
+  - Kernel-level TTM VRAM accounting and `PPWR` engine utilization counters (`sysfs` `gpu_busy_percent`, `gpu_busy_detail`, `mem_info_vram_total`, `mem_info_vram_used`, `drm_show_fdinfo`, plus `VRAM:` in debugfs `pstate`), paired with fan RPM, link status, and temperature monitoring.
 
 ---
 
@@ -89,7 +89,9 @@ sudo dnf install ./nouveau-dkms-*.noarch.rpm
 ```bash
 git clone https://github.com/Twilight0/nouveau-dkms.git
 cd nouveau-dkms
-sudo make dkms-install
+sudo make install
+sudo dkms add -m nouveau-dkms -v 3.1.0
+sudo dkms autoinstall
 ```
 
 ---
@@ -121,20 +123,24 @@ nouveau.modeset=1 acpi_backlight=native video.allow_duplicates=1
 ```
 
 ### Module Options (`/etc/modprobe.d/nouveau.conf`)
-```text
-# Default configuration (Memory reclocking and VBlank sync enabled)
-options nouveau modeset=1 vblank_continuous=1 NvFermiVblankSync=1 config=NvFermiMemReclock=true
+`NvFermiVblankSync` and `NvFermiMemReclock` are `config=` sub-options (do **not** pass `NvFermiVblankSync=1` as a standalone module parameter, or the kernel will log `unknown parameter 'NvFermiVblankSync' ignored`). See [`docs/MODULE_OPTIONS.md`](docs/MODULE_OPTIONS.md) for the complete reference.
 
-# Optional: Enable board-verified synthetic P-States (0a intermediate + 10 OC)
-# options nouveau modeset=1 vblank_continuous=1 NvFermiVblankSync=1 config=NvFermiMemReclock=true,NvFermiSynthClocks=true
+```text
+# Default configuration (DDR3 memory reclocking enabled; NvFermiVblankSync defaults to true)
+options nouveau modeset=1 vblank_continuous=1 config=NvFermiMemReclock=true
+
+# Optional: Enable board-verified synthetic P-States (0a intermediate + 10 OC on matched boards)
+# options nouveau modeset=1 vblank_continuous=1 config=NvFermiMemReclock=true,NvFermiSynthClocks=true
 ```
 
 | Parameter / Option | Default | Description |
 | :--- | :---: | :--- |
 | `vblank_continuous` | `0` (`1` in default conf) | Keeps hardware VBlank interrupts active for display pacing. |
-| `NvFermiVblankSync` | `1` | Aligns memory transitions with CRTC vertical blanking onset (`0x616340`). |
-| `config=NvFermiMemReclock=true` | `false` (`true` in conf) | Enables bidirectional DDR3 memory reclocking (324 MHz ↔ 900 MHz) via resident Falcon executor. |
+| `config=NvFermiMemReclock=true` | `false` (`true` in conf) | Enables generic VBIOS-driven Fermi DDR3 memory reclocking (`GF100`–`GF119`, excluding `GF117`) via resident Falcon interpreter. |
+| `config=NvFermiVblankSync=true` | `true` | Aligns memory transitions with CRTC vertical blanking onset (`0x616340`). |
 | `config=NvFermiSynthClocks=true` | `false` | Enables board-verified synthetic P-states (`0a` `405/810/650 MHz @ 0.920 V` and `10` `700/1400/900 MHz @ 1.030 V` on matched boards). |
+| `config=NvFermiMemStep1Only=true` | `false` | Diagnostic toggle: stops after Step 1 cold-bypass to low MPLL warm-up. |
+| `config=NvFermiDiag=true` | `false` | Enables verbose PDAEMON / FUC bootstrap and mailbox diagnostics in `dmesg`. |
 | `config=NvClkMode` / `NvClkModeAC` / `NvClkModeDC` | *(upstream)* | Boot-time P-state override for AC/DC power sources. |
 
 ---
@@ -150,6 +156,8 @@ options nouveau modeset=1 vblank_continuous=1 NvFermiVblankSync=1 config=NvFermi
 | **[`research/vulkan-on-fermi.md`](docs/research/vulkan-on-fermi.md)** | Architectural research paper on bound-descriptor Vulkan 1.0/1.1 on Fermi architectures (`nvk-fermi`). |
 | **[`research/video-encoding-architecture.md`](docs/research/video-encoding-architecture.md)** | Video encoding and decoding reference: hybrid compute-shader VA-API encoding, VP4 firmware, and MSENC analysis. |
 | **[`research/stereoscopic-3d-vision.md`](docs/research/stereoscopic-3d-vision.md)** | Hardware stereoscopic 3D configuration and active-shutter display notes. |
+| **[`MODULE_OPTIONS.md`](docs/MODULE_OPTIONS.md)** | Complete reference of kernel module parameters (`module_param`) and `config=` core options. |
+| **[`MEMORY_RECLOCK_TRIAGE.md`](docs/MEMORY_RECLOCK_TRIAGE.md)** | Exhaustive hex register map & per-chipset Fermi memory reclock triage guide. |
 | **[`CHANGELOG.md`](docs/CHANGELOG.md)** | Release notes and version history. |
 | **[`CONTRIBUTING.md`](docs/CONTRIBUTING.md)** | Instructions for submitting diagnostic dumps from additional hardware configurations. |
 
