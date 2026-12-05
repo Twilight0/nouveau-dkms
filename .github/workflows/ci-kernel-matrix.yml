@@ -69,12 +69,18 @@ jobs:
           - label: "openSUSE Tumbleweed (kernel-default-devel / GCC)"
             image: "opensuse/tumbleweed:latest"
             cmd: |
-              for attempt in 1 2 3; do
+              zypper --non-interactive modifyrepo -d repo-non-oss repo-openh264 || true
+              for attempt in 1 2 3 4 5; do
+                if [ "$attempt" -eq 3 ]; then
+                  sed -i 's|https\?://download\.opensuse\.org|https://cdn.opensuse.org|g' /etc/zypp/repos.d/*.repo || true
+                fi
+                zypper --non-interactive clean -a || true
+                rm -rf /var/cache/zypp/*
                 zypper --non-interactive --gpg-auto-import-keys refresh -f && \
                   zypper --non-interactive install --no-recommends kernel-default-devel gcc make diffutils patch python3-base tar libelf-devel bc bison flex kmod findutils gawk && \
                   break
-                [ "$attempt" -eq 3 ] && exit 1
-                sleep 5
+                [ "$attempt" -eq 5 ] && exit 1
+                sleep $((attempt * 20))
               done
     steps:
       - name: Checkout repository
