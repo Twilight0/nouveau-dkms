@@ -217,6 +217,8 @@ int main(void)
 			else if (!strcmp(key, "cur_fe20")) c.in.cur_fe20 = v;
 			else if (!strcmp(key, "cur_2020")) c.in.cur_2020 = v;
 			else if (!strcmp(key, "cur_750")) c.in.cur_750 = v;
+			else if (!strcmp(key, "cur_62c000")) c.in.cur_62c000 = v;
+			else if (!strcmp(key, "cur_61c140")) c.in.cur_61c140 = v;
 			else {
 				fprintf(stderr, "unknown key: %s\n", key);
 				return 3;

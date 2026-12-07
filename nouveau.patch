@@ -6764,7 +6764,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  	bool ddr3_skip_logged;
  };
  
-@@ -139,37 +131,721 @@
+@@ -139,37 +131,738 @@
  
  
  /******************************************************************************
@@ -6920,6 +6920,8 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +	u32 cur_fe20;
 +	u32 cur_2020;
 +	u32 cur_750;
++	u32 cur_62c000;
++	u32 cur_61c140;
 +	u32 p620[16];
 +	u32 p628[16];
 +	u32 p630[16];
@@ -7077,12 +7079,17 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +	u32 r360_lo = uses_refpll ? 0x00000000U : 0x00000002U;
 +	u32 r660 = (in->ramcfg_10_07 || in->ramcfg_10_08) ?
 +		   (((u32)in->ramcfg_10_08 << 8) | in->ramcfg_10_07) : 0x00001010U;
++	bool gf119_disp = (in->chipset >= 0xd0 && in->has_disp && !in->is_muxless);
 +	u32 disp_reg = (in->chipset >= 0xd0) ? 0x0062c000U : 0x00611200U;
-+	u32 disp_pause = (in->chipset >= 0xd0) ? 0x0f0f0000U : 0x00003300U;
-+	u32 disp_unpause = (in->chipset >= 0xd0) ? 0x0f0f0f00U : 0x00003330U;
++	u32 disp_pause = (in->chipset >= 0xd0) ?
++			 ((in->cur_62c000 & ~0x0000ff00U) | 0x0f0f0000U) :
++			 0x00003300U;
++	u32 disp_unpause = (in->chipset >= 0xd0) ?
++			   (in->cur_62c000 | 0x0f0f0f00U) :
++			   0x00003330U;
 +	u32 r830_tgt = (in->chipset >= 0xd0 || in->freq > 500000) ?
 +		       0x00000011U : 0x00000017U;
-+	u32 new_200, new_604, new_60c, new_610, new_614, new_808, new_c00, new_3f8;
++	u32 new_200, new_604, new_60c, new_610, new_614, new_808, old_c00, new_c00, new_3f8;
 +	int i;
 +
 +	/* Exact NVIDIA 390.157 _nv015935rm / _nv015937rm / _nv015896rm register
@@ -7094,7 +7101,8 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +	new_60c = (in->cur_60c & ~0x10000000U) | (f60c_28 ? 0x10000000U : 0x00000000U);
 +	new_614 = in->ramcfg_10_02_01 ? (in->cur_614 | 0x00000100U) : (in->cur_614 & ~0x00000100U);
 +	new_610 = in->ramcfg_10_02_02 ? (in->cur_610 | 0x00000100U) : (in->cur_610 & ~0x00000100U);
-+	new_c00 = (in->cur_c00 & ~0x08000000U) |
++	old_c00 = gf119_disp ? in->cur_61c140 : in->cur_c00;
++	new_c00 = (old_c00 & ~0x08000000U) |
 +		  ((in->chipset < 0xd0) ? 0x00090000U : 0x00000000U) |
 +		  (in->ramcfg_10_02_01 ? 0x08000000U : 0x00000000U);
 +	if (in->ramcfg_timing != 0xff && in->timing_10_24 != 0xff) {
@@ -7102,7 +7110,10 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +
 +		new_614 = (new_614 & ~0x70000000U) | (t24 << 28);
 +		new_610 = (new_610 & ~0x70000000U) | (t24 << 28);
-+		new_c00 = (new_c00 & ~0x000001c0U) | (t24 << 6);
++		if (gf119_disp)
++			new_c00 = (new_c00 & ~0x01c00000U) | (t24 << 22);
++		else
++			new_c00 = (new_c00 & ~0x000001c0U) | (t24 << 6);
 +	}
 +
 +	if (in->chipset >= 0xd0) {
@@ -7452,7 +7463,8 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +	}
 +	if (in->lo_b3 != in->hi_b3)
 +		fexec_wr32(s, 0x10f618, 0x11111111U * in->ramcfg_10_03_0f);
-+	fexec_wr32(s, 0x100c00, new_c00);
++	if (!gf119_disp)
++		fexec_wr32(s, 0x100c00, new_c00);
 +
 +	/* Final MR0 DLL reset & FBIO strobe before unblocking FB */
 +	fexec_wr32(s, 0x10f300, in->mr[0] | 0x00000100U);
@@ -7469,6 +7481,11 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +		fexec_wr32(s, 0x100750, in->cur_750 | 0x00000008U);
 +		fexec_wr32(s, 0x100710, 0x00000000);
 +		fexec_wait(s, 0x100710, 0x80000000, 0x80000000);
++	}
++
++	if (gf119_disp && new_c00 != old_c00) {
++		fexec_wr32(s, 0x100c00, new_c00);
++		fexec_wr32(s, 0x61c140, new_c00);
 +	}
 +
 +	fexec_unblock(s);
@@ -7736,7 +7753,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  
  		/* Assert hardware PHY timing commit latch from host inside VBlank */
  		if (host_latch) {
-@@ -605,209 +1305,327 @@
+@@ -605,209 +1305,331 @@
  	return -ETIMEDOUT;
  }
  
@@ -8191,6 +8208,10 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +		in->cur_2020 = nvkm_rd32(device, 0x132020);
 +	if (device->chipset >= 0xd0 && is_high != (cur > 450000))
 +		in->cur_750 = nvkm_rd32(device, 0x100750);
++	if (device->chipset >= 0xd0 && in->has_disp && !in->is_muxless) {
++		in->cur_62c000 = nvkm_rd32(device, 0x62c000);
++		in->cur_61c140 = nvkm_rd32(device, 0x61c140);
++	}
 +	if (is_high) {
 +		for (i = 0; i < 16; i++) {
 +			u32 pbase;
