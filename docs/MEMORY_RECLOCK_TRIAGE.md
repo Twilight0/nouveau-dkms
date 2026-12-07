@@ -188,3 +188,24 @@ Across the 1,221 Fermi ROMs in `vbios_database`, boards use two GPIO VID table f
 - **Cold-Chip Voltage (`perfE +0x0e` / `+0x10`)**: `nvkm_clk_vc_id()` / `nvkm_clk_vc_poll()` in [`0010`](../patches/0010-drm-nouveau-fermi-core-shader-pstates.patch) apply the higher cold-chip voltage ID (`+20–30 mV`) below the VBIOS temperature threshold with `5 °C` hysteresis.
 - **VRM Settle Delay**: `nvkm_volt_set()` in [`0010`](../patches/0010-drm-nouveau-fermi-core-shader-pstates.patch) waits `udelay(195)` whenever `vid` changes on `NV_C0`, and `nvkm_cstate_prog()` keeps voltage raised if a mux or memory switch fails.
 - **L702X-Scoped `0x67` (`1030 mV`) Floor in `0010`**: `nvkm_pstate_new()` restricts the `0x67` (`1030 mV`) `0f` voltage floor strictly to the Dell XPS 17 L702X (`chipset == 0xc3 && NOUVEAU_QUIRK_DELL_SMM_THERMAL`) so all other Fermi cards follow their own factory VMAP curves cleanly without hitting `-EINVAL` on boards capped below `1030 mV` (e.g., `Sony GT 540M` `1000 mV` max).
+
+---
+
+## 6. Platform, DMA Addressing, Interrupt & Notebook Triage Notes (NVIDIA `390.157` README)
+
+High-signal non-reclocking hardware limits and platform caveats documented in the NVIDIA `390.157` Linux README (`addressingcapabilities.html`, `dma_issues.html`, `knownissues.html`, `configlaptop.html`, `vdpausupport.html`):
+
+### 6.1 Per-Chip Physical DMA Addressing Widths (Chapter 35 / Chapter 10)
+Because BIOS `e820` maps ACPI/PCI holes below `4 GiB`, host RAM often extends slightly past `RAM_SIZE` (e.g., `128 GiB` installed maps above `128 GiB`). If physical host RAM exceeds the GPU's DMA width, addresses truncate or fall back to `< 4 GiB` (`__GFP_DMA32`) / SWIOTLB exhaustion:
+
+| DMA Width | Max Physical Host Address | Fermi GPUs |
+| :--- | :---: | :--- |
+| **37-bit** | **128 GiB** | `GF108`/`GF108M`, `GF106M`, `GF119`/`GF119M`: GT 420/430/440/520/530/610/620/630, GT 415M–635M (incl. **GT 555M**, **GT 540M**, **GT 520M**, **GT 610M**, **GT 630M**), Quadro 500M/**600**/1000M. |
+| **39-bit** | **512 GiB** | `GF100`/`GF104`: GTX 460/460 SE/465/470/480, GTX 470M/480M/485M, Quadro 3000M/4000/4000M/5000/5000M/6000, Tesla T20/C2050/C2070/M2070. |
+| **40-bit** | **1 TiB** | `GF110`/`GF114`/`GF116`/`GF117` (GTX 550 Ti, GTX 560 Ti, GTX 580, etc.) and Kepler+. |
+
+### 6.2 Interrupts, S3/S4 Power States, Video & HDMI Caveats
+- **MSI Interrupts & Suspend/Resume (`Chapter 9`)**: Certain chipsets/laptops fail GPU initialization or S3 suspend/resume when MSI is enabled. Triage knob in Nouveau: `nouveau.config=NvMSI=false`.
+- **Notebook S4 Hibernation & PCIe Bus Clocks (`Chapter 16`)**: NVIDIA notes S4 hibernation hangs caused by PCIe bus clock interactions (relevant when triaging S4 with dynamic PCIe Gen1/Gen2 link scaling) and warns that `vbetool` corrupts NVIDIA VBIOS state on resume.
+- **VDPAU / PureVideo Surface Ceiling (`Appendix G`)**: All Fermi GPUs (`VP4` Feature Set C on `GF100`–`GF116`, `VP5` Feature Set D on `GF119`) cap hardware `VdpVideoSurface` dimensions at **`4096x4096`** (`8192x8192` starts at Feature Set H/I on Maxwell 2/Pascal).
+- **HDMI Idle Blanking (`Chapter 9` / `Appendix H`)**: Invalid HDMI audio infoframes from ALSA HDA can make some HDMI TVs blank video when audio is idle — worth distinguishing from display reclocking flicker during triage.
