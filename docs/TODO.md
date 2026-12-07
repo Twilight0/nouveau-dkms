@@ -192,6 +192,7 @@ graph TD
     - Mask ALL VBIOS-table VID GPIO lines across `0x00e104`, `0x00e108`, and `0x00e280` in memory scripts (`Quadro 600` puts VID1/VID2 on GPIO 16–17 in `0x00e280`; never leave unmasked GPIO writes that drop voltage before core downclocking). Also add PTHERM hardware slowdown (`T2`/`CRIT`, e.g., `0x204c0`/`0x20480`) + progressive `nouveau-dynclockd` step-down (`10` → `0f` at `78 °C` → `0a` at `82 °C` → `07` at `86 °C`) for shared single-blower laptops (XPS L702X).
 - [ ] **Kernel `TAGRAM` Allocation for Z-Cull & Tile Depth Compression (`PLTCG` `0x140000` / `PGRAPH`)**:
   - Audit and decompile `_nv010721rm` / `_nv031754rm` (`objseq` raster config) so the kernel allocates and exposes `TAGRAM` backing buffers for userspace Mesa (`mesa-aliveos`) to bind Z-Cull and ROP color tile compression tags.
+  - *1080p `GF106M` (`0f`, `590/1181/902 MHz`) benchmark signal:* `terrain` (`60 FPS`), `refract` (`124 FPS`), and `effect2d` (`941 FPS`) saturate the GPU at `95%` HW busy (`60 °C`, `20 °C` below throttle limit) on `43.2 GB/s` DDR3 — hardware Z-Cull + tile compression is the highest-impact remaining kernel-side GPU-bound win (~20–40% DDR3 traffic reduction).
 - [ ] **Fine-Grained BLCG / SLCG Hardware Clock Gating (`0x00020xxx`)**:
   - Extract `.rodata` tables from `nv-kernel.o_binary` and program them during `gr`/`fb`/`therm` init, cutting idle leakage by `2–4 W` and providing dynamic power/thermal headroom so the core maintains maximum boost frequency without thermal throttling.
 
@@ -252,7 +253,7 @@ graph TD
   - Automatically clamp `IDLE_STATE` to `07` (`405 MHz` `dispclk`, `324 MHz` DDR3) when a `> 135 MHz` pixel-clock mode (120 Hz) is active, dropping to `03` only at 60 Hz or DPMS off.
 - [x] **5-Tier Scaling Ladder (`03` ↔ `07` ↔ `0a` ↔ `0f` ↔ `10`) with Hold-Down Timers**:
   - Scale across all 5 states based on hardware `GR`/`FB`/`VDEC` load with `5–8 s` PowerMizer-style hold-down timers so brief loading screens never trigger mid-game memory reclocks.
-  - [ ] **NVIDIA PowerMizer Rise/Fall Asymmetry (`nouveau-fix` `nvidia-logic.md`):** Evaluate matching NVIDIA's fast direct-to-top rise (`03 -> 0f` in `~0.25 s` at `>60%` load, skipping `07` on ramp-up) vs single-step hysteresis downshift every `8 s` (`0f -> 07` `<22%`, `07 -> 03` `<6%`), plus optional hardware `PTHERM` slowdown wiring (`T2 = 102 °C` `0x204c0` `/2`, `CRIT = 104 °C` `0x20480` `/6`, `T6/8/10` PMU alerts).
+  - [ ] **NVIDIA PowerMizer Rise/Fall Asymmetry (`nouveau-fix` `nvidia-logic.md`):** Evaluate matching NVIDIA's fast direct-to-top rise (`03/07 -> 0f` in `~0.25 s` at `>60%` load, skipping intermediate states on ramp-up — eliminates the 1–2 s cold-start dip observed on `glmark2` `build` `392 FPS`) vs single-step hysteresis downshift every `8 s` (`0f -> 07` `<22%`, `07 -> 03` `<6%`), plus optional hardware `PTHERM` slowdown wiring (`T2 = 102 °C` `0x204c0` `/2`, `CRIT = 104 °C` `0x20480` `/6`, `T6/8/10` PMU alerts). *(Tracked in `nouveau-utils/TODO.md`.)*
 - [x] **Manual Override Coordination (`/run/nouveau/mode`)**:
   - Coordinate `nouveau-ctrl set <pstate>` and `nouveau-tui` with `nouveau-dynclockd` via `/run/nouveau/mode` (`locked:<pstate>` vs `auto`) so manual locks are not overwritten on the next daemon poll while retaining thermal runaway protection.
 - [x] **Event-Driven Wakeups & Per-Application Profiles (`/etc/nouveau-dynclockd.d/`)**:
