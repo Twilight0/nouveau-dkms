@@ -2,7 +2,7 @@
 diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
 --- a/nvkm/subdev/clk/base.c	2026-11-24 15:10:31.226072031 +0000
 +++ b/nvkm/subdev/clk/base.c	2026-11-24 15:10:58.581284554 +0000
-@@ -451,9 +451,12 @@
+@@ -451,9 +451,13 @@
  	cstate->voltage = perfE.voltage;
  	/* Class A (universal boards): trust VBIOS voltage first. GF106M
  	 * L702X VBIOS undervolts 0f (862.5 mV vs factory 1.030 V VID 0x01),
@@ -10,10 +10,11 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
 -	 * (e.g. GF119M 410M) keep their own factory VID untouched. */
 -	if (pstate->pstate == 0x0f && perfE.voltage < 0x67)
 +	 * so raise to 0x67 only when VBIOS asks for less. The clamp is
-+	 * limited to GF106 (NVC3): other boards keep their own factory VID
-+	 * (e.g. GF119M 410M, or the GF108 Quadro 600 whose 0f asks for VID
-+	 * 0x63, which the ungated clamp would have raised). */
++	 * strictly scoped to Dell XPS 17 L702X (GF106M): other boards keep
++	 * their own factory VID/VMAP (e.g. GTS 450, GF119M 410M, Sony
++	 * GT 540M, or GF108 Quadro 600 whose 0f asks for VID 0x63). */
 +	if (clk->subdev.device->chipset == 0xc3 &&
++	    nvkm_has_quirk(clk->subdev.device, NOUVEAU_QUIRK_DELL_SMM_THERMAL) &&
 +	    pstate->pstate == 0x0f && perfE.voltage < 0x67)
  		cstate->voltage = 0x67;
  	cstate->domain[nv_clk_src_core] = perfE.core;

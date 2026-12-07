@@ -167,3 +167,24 @@ Per-chip `FORBIDDEN_REGS` enforced by [`testing/test_fermi_golden.py`](../testin
 - `0xc1` (`GF108`): `{0x10fe20, 0x10fe24, 0x132020, 0x132024}`
 - `0xc3` (`GF106`): `{0x132020, 0x132024}`
 - `0xd9` (`GF119`): `{0x10fe20, 0x10fe24, 0x100b0c, 0x10f604, 0x611200}`
+
+---
+
+## 5. Voltage Tables, VMAP/Speedo Binning & Regulator Triage
+
+### 5.1 VBIOS Voltage Table Formats (`nvkm/subdev/bios/volt.c`, `nvkm/subdev/volt/base.c`)
+
+Across the 1,221 Fermi ROMs in `vbios_database`, boards use two GPIO VID table formats (plus `v0x50` PWM on Kepler+):
+
+| Format | Hardware / Pin Layout | Chipset Distribution (`vbios_database`) | Representative Voltage Ranges |
+| :--- | :--- | :--- | :--- |
+| **`v0x30` Entry-based GPIO VID** | 2–4 discrete GPIO VID pins (`vidmask` `0x03`..`0x0f`), 3–8 fixed steps (`entry[0]*10 mV`, `vid = entry[1] >> 2`). | **100% of `GF108` (`116/116`) & `GF119` (`22/22`)**, plus mobile/entry `GF100`/`104`/`106`/`110`/`114`/`116` (`6..25` each). | `GF106M` L702X: `820 / 920 / 1030 mV`; `GF108M` Sony GT 540M: `830 / 900 / 980 / 1000 mV`; `GF108` Quadro 600: `880–1060 mV` (8 steps); `GF119M` Sony 410M: `880 / 1000 / 1030 mV`; `GF119` GT 610: `900 / 930 / 1040 / 1110 mV`. |
+| **`v0x40` Ranged Linear-step GPIO VID** | 5 GPIO VID pins (`vidmask 0x1f`), 32 steps with signed `s16` step (typically `-12.5 mV` from `base` `~1212.5 mV`). | Most desktop big-Fermi cards: `GF100` (`145/151`), `GF104` (`203/211`), `GF106` (`72/81`), `GF110` (`284/292`), `GF114` (`226/251`), `GF116` (`85/97`). | GTX 480: `825.5–1150.0 mV`; GTX 460: `825.0–1087.5 mV`; GTX 580: `825.5–1213.0 mV`; GTX 560 Ti: `825.0–1150.0 mV`; GTX 550 Ti: `825.0–1187.5 mV`. |
+| **`v0x50` PWM Regulator** | Hardware PWM (`0x20340` div / `0x20344` `0x80000000 \| duty` in `volt/gk104.c`). | Kepler+ (and rare late mobile Fermi boards; not yet wired in `volt/gf100.c` / `volt/gf117.c`). | Board-specific `base .. base + pwm_range`. |
+
+### 5.2 Per-Die Speedo Binning, Cold-Chip Voltage & `0010` Quirk Notes
+
+- **Speedo Fuse + VMAP (`nvkm_volt_map`)**: `gf100_volt_speedo_read()` reads fuse `0x1cc` (`0x3a8` on `GF117`/`GK104`) and evaluates the VBIOS VMAP table (`nvbios_vmap_entry_parse`) at the current GPU temperature. If `id` is outside the VMAP table, `nvkm_volt_map` falls back to `id * 10000` uV (`0x67` = `1030 mV`, `0x5c` = `920 mV`).
+- **Cold-Chip Voltage (`perfE +0x0e` / `+0x10`)**: `nvkm_clk_vc_id()` / `nvkm_clk_vc_poll()` in [`0010`](../patches/0010-drm-nouveau-fermi-core-shader-pstates.patch) apply the higher cold-chip voltage ID (`+20–30 mV`) below the VBIOS temperature threshold with `5 °C` hysteresis.
+- **VRM Settle Delay**: `nvkm_volt_set()` in [`0010`](../patches/0010-drm-nouveau-fermi-core-shader-pstates.patch) waits `udelay(195)` whenever `vid` changes on `NV_C0`, and `nvkm_cstate_prog()` keeps voltage raised if a mux or memory switch fails.
+- **L702X-Scoped `0x67` (`1030 mV`) Floor in `0010`**: `nvkm_pstate_new()` restricts the `0x67` (`1030 mV`) `0f` voltage floor strictly to the Dell XPS 17 L702X (`chipset == 0xc3 && NOUVEAU_QUIRK_DELL_SMM_THERMAL`) so all other Fermi cards follow their own factory VMAP curves cleanly without hitting `-EINVAL` on boards capped below `1030 mV` (e.g., `Sony GT 540M` `1000 mV` max).

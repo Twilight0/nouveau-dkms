@@ -4232,7 +4232,7 @@ diff -ruN a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ramgf100.c
 diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
 --- a/nvkm/subdev/clk/base.c	2026-11-24 15:10:31.226072031 +0000
 +++ b/nvkm/subdev/clk/base.c	2026-11-24 15:10:58.581284554 +0000
-@@ -451,9 +451,12 @@
+@@ -451,9 +451,13 @@
  	cstate->voltage = perfE.voltage;
  	/* Class A (universal boards): trust VBIOS voltage first. GF106M
  	 * L702X VBIOS undervolts 0f (862.5 mV vs factory 1.030 V VID 0x01),
@@ -4240,10 +4240,11 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
 -	 * (e.g. GF119M 410M) keep their own factory VID untouched. */
 -	if (pstate->pstate == 0x0f && perfE.voltage < 0x67)
 +	 * so raise to 0x67 only when VBIOS asks for less. The clamp is
-+	 * limited to GF106 (NVC3): other boards keep their own factory VID
-+	 * (e.g. GF119M 410M, or the GF108 Quadro 600 whose 0f asks for VID
-+	 * 0x63, which the ungated clamp would have raised). */
++	 * strictly scoped to Dell XPS 17 L702X (GF106M): other boards keep
++	 * their own factory VID/VMAP (e.g. GTS 450, GF119M 410M, Sony
++	 * GT 540M, or GF108 Quadro 600 whose 0f asks for VID 0x63). */
 +	if (clk->subdev.device->chipset == 0xc3 &&
++	    nvkm_has_quirk(clk->subdev.device, NOUVEAU_QUIRK_DELL_SMM_THERMAL) &&
 +	    pstate->pstate == 0x0f && perfE.voltage < 0x67)
  		cstate->voltage = 0x67;
  	cstate->domain[nv_clk_src_core] = perfE.core;
@@ -7403,7 +7404,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  
  /* VBlank-aligned memory reclock (Zero-Tear VBlank Onset Sync).
   * On NV50/GF100 display hardware (dispnv50/head.c, nouveau_display.c),
-@@ -234,55 +904,73 @@
+@@ -234,55 +904,88 @@
  	return vpos;
  }
  
@@ -7434,6 +7435,21 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +		*vtotal  = (nvkm_rd32(device, 0x610af8 + state_off) >> 16) & 0xffff;
 +		return *vtotal && *vblanks && *vblanks < *vtotal;
 +	}
++}
++
++static bool
++gf100_ram_has_active_head(struct nvkm_device *device)
++{
++	int head, max_heads = (device->chipset >= 0xd0) ? 4 : 2;
++	u32 vblanke, vblanks, vtotal;
++
++	if (!device->disp || nvkm_has_quirk(device, NOUVEAU_QUIRK_OPTIMUS_MUXLESS))
++		return false;
++	for (head = 0; head < max_heads; head++) {
++		if (gf100_ram_read_head_timing(device, head, &vblanke, &vblanks, &vtotal))
++			return true;
++	}
++	return false;
 +}
 +
  static int
@@ -7495,7 +7511,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  		if (out_head)
  			*out_head = head;
  
-@@ -292,22 +980,17 @@
+@@ -292,22 +995,17 @@
  			vpos = gf100_ram_calc_vpos(vblanks, vblanke, vtotal, vline,
  						   &vblank_lines, &vdisplay);
  
@@ -7523,7 +7539,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  						return vpos;
  					udelay(1);
  				}
-@@ -323,13 +1006,13 @@
+@@ -323,13 +1021,13 @@
  	return 0;
  }
  
@@ -7543,7 +7559,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  {
  	struct nvkm_subdev *subdev = &ram->base.fb->subdev;
  	struct nvkm_device *device = subdev->device;
-@@ -339,11 +1022,6 @@
+@@ -339,11 +1037,6 @@
  	ktime_t t_start;
  	s64 exec_us;
  
@@ -7555,7 +7571,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  	/* Check if resident executor is already running and ready in Falcon IMEM */
  	if (fexec_resident_running) {
  		u32 s0 = nvkm_rd32(device, 0x10a080);
-@@ -367,6 +1045,9 @@
+@@ -367,6 +1060,9 @@
  				  uc_ctrl, pc);
  		}
  
@@ -7565,7 +7581,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  		/* Wait for exact VBlank onset immediately before triggering Falcon.
  		 * Do NOT call printk/nvkm_info between vblank sync and 0x10a084 trigger! */
  		vpos_start = gf100_ram_wait_vblank(device, &sync_head);
-@@ -464,9 +1145,9 @@
+@@ -464,9 +1160,9 @@
  	}
  
  	/* Cold path: First transition after boot - reset PDAEMON and start resident executor */
@@ -7577,7 +7593,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  		nvkm_error(subdev, "DDR3: refusing cold-path PDAEMON reset while memory clock is %u kHz!\n", cur);
  		return -EBUSY;
  	}
-@@ -511,10 +1192,15 @@
+@@ -511,10 +1207,15 @@
  	nvkm_wr32(device, 0x10a014, 0xffffffff);
  	nvkm_wr32(device, 0x10a004, 0xffffffff);
  
@@ -7596,7 +7612,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  	(void)nvkm_rd32(device, 0x10a080);
  	(void)nvkm_rd32(device, 0x10a084);
  
-@@ -550,7 +1236,6 @@
+@@ -550,7 +1251,6 @@
  
  	if (done == 0xE1EC0001) {
  		fexec_resident_running = true;
@@ -7604,7 +7620,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  
  		/* Assert hardware PHY timing commit latch from host inside VBlank */
  		if (host_latch) {
-@@ -605,209 +1290,327 @@
+@@ -605,209 +1305,327 @@
  	return -ETIMEDOUT;
  }
  
@@ -7971,7 +7987,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +	in->freq = freq;
 +	in->cur = cur;
 +	in->from_cold_bypass = from_cold_bypass;
-+	in->has_disp = device->disp != NULL;
++	in->has_disp = gf100_ram_has_active_head(device);
 +	in->is_muxless = nvkm_has_quirk(device, NOUVEAU_QUIRK_OPTIMUS_MUXLESS);
 +	in->has_refpll = has_refpll;
 +	in->fbpa_mask = fbpa_mask;
@@ -8107,7 +8123,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  }
  
  static int
-@@ -815,62 +1618,77 @@
+@@ -815,62 +1633,77 @@
  {
  	struct nvkm_subdev *subdev = &ram->base.fb->subdev;
  	struct nvkm_device *device = subdev->device;
@@ -8223,7 +8239,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  }
  
  int
-@@ -1438,25 +2256,6 @@
+@@ -1438,25 +2271,6 @@
  		return ret;
  	}
  
