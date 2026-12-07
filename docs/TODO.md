@@ -10,6 +10,7 @@ This document tracks completed milestones, open engineering tasks, and the multi
 - **[`research/video-encoding-architecture.md`](research/video-encoding-architecture.md)**: Video encoding architecture (`x264` OpenCL, Hybrid Compute-Shader `VA-API` H.264 encoder, Kepler/Maxwell `MSENC`) & PureVideo HD (`VP4`) hardware decode.
 - **[`research/stereoscopic-3d-vision.md`](research/stereoscopic-3d-vision.md)**: Active-shutter stereoscopic 3D hardware reference and USB IR emitter protocol.
 - **[`research/WINDOWS_391_35_OEM_QUIRKS_AND_3DVISION.md`](research/WINDOWS_391_35_OEM_QUIRKS_AND_3DVISION.md)**: Cross-OEM Fermi/Kepler/Maxwell notebook RM quirks (`VarBusLinkWidth`, `DitherAlgo6`, `ModesetBlankDelay`, `RmCeElcgWar1895530`, `RMI2cRevalidateDdcPortWAR`, `RMEdpPowerOnToMLTimeMs`) and 3D Vision USB PIDs/FX2 `0xC2` firmware layout from Windows WHQL `391.35`.
+- **[`research/NVIDIA_470_256_KEPLER_MAXWELL1_FINDINGS.md`](research/NVIDIA_470_256_KEPLER_MAXWELL1_FINDINGS.md)**: Static binary findings from `NVIDIA-Linux-x86_64-470.256.02` (`flcnBootstrapOS_GK104` unsigned PMU through `GM107`/`GM108`, `acr*_GM200` ACR boundary, `750 us` `ISOHUB` MCLK FB-stop budget, `RMPcieGenSwitchOnPmu`, `RmMClkP5LinkTrainingWckStopClks`).
 - **[`CHANGELOG.md`](CHANGELOG.md)**: Release changelog and version history.
 
 ---
