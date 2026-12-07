@@ -701,6 +701,9 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
     wr(0x10f830, r830_tgt | 0x01000000)
     wr(0x10f830, r830_tgt)
 
+    if chipset >= 0xd0:
+        emit_phy(phy_tgt, pre=False)
+
     if chipset >= 0xd0 and is_high != from_high:
         wr(0x100750, live_regs.get(0x100750, 0) | 0x8)
         wr(0x100710, 0)
@@ -715,13 +718,15 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
 
     if is_high:
         wr(0x10f824, (cur_824 & 0xffff0000) | 0x1e67)
-        emit_phy(phy_tgt, pre=False)
+        if chipset < 0xd0:
+            emit_phy(phy_tgt, pre=False)
         wr(0x10f050, 0xff001050)
     else:
         wr(0x132018, 0x10001000)
         wr(0x10f824, (cur_824 & 0xffff0000) | 0x79e7)
         wr(0x10f808, new_808 & ~0x40000000)
-        emit_phy(phy_tgt, pre=False)
+        if chipset < 0xd0:
+            emit_phy(phy_tgt, pre=False)
         wr(0x10f050, 0xff000450)
     ops.append((FEXEC_OP_END,))
     return ops, actual

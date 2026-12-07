@@ -1065,7 +1065,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  	bool ddr3_skip_logged;
  };
  
-@@ -139,37 +131,716 @@
+@@ -139,37 +131,721 @@
  
  
  /******************************************************************************
@@ -1763,6 +1763,9 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +	fexec_wr32(s, 0x10f830, r830_tgt | 0x01000000U);
 +	fexec_wr32(s, 0x10f830, r830_tgt);
 +
++	if (in->chipset >= 0xd0)
++		fexec_emit_phy(s, &in->phy_tgt, in->emit_f440, false);
++
 +	if (in->chipset >= 0xd0 && is_high != from_high) {
 +		fexec_wr32(s, 0x100750, in->cur_750 | 0x00000008U);
 +		fexec_wr32(s, 0x100710, 0x00000000);
@@ -1781,13 +1784,15 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +
 +	if (is_high) {
 +		fexec_wr32(s, 0x10f824, (in->cur_824 & 0xffff0000U) | 0x1e67U);
-+		fexec_emit_phy(s, &in->phy_tgt, in->emit_f440, false);
++		if (in->chipset < 0xd0)
++			fexec_emit_phy(s, &in->phy_tgt, in->emit_f440, false);
 +		fexec_wr32(s, 0x10f050, 0xff001050);
 +	} else {
 +		fexec_wr32(s, 0x132018, 0x10001000);
 +		fexec_wr32(s, 0x10f824, (in->cur_824 & 0xffff0000U) | 0x79e7U);
 +		fexec_wr32(s, 0x10f808, new_808 & ~0x40000000U);
-+		fexec_emit_phy(s, &in->phy_tgt, in->emit_f440, false);
++		if (in->chipset < 0xd0)
++			fexec_emit_phy(s, &in->phy_tgt, in->emit_f440, false);
 +		fexec_wr32(s, 0x10f050, 0xff000450);
 +	}
 +	fexec_end(s);
