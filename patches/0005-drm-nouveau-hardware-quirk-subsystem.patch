@@ -255,3 +255,16 @@ diff -ruN a/nvkm/engine/device/pci.c b/nvkm/engine/device/pci.c
 +
  	return 0;
  }
+diff -ruN a/nvkm/subdev/pci/pcie.c b/nvkm/subdev/pci/pcie.c
+--- a/nvkm/subdev/pci/pcie.c
++++ b/nvkm/subdev/pci/pcie.c
+@@ -159,6 +159,9 @@
+ 	ret = pci->func->pcie.set_link(pci, speed, width);
+ 	if (ret < 0)
+ 		nvkm_error(subdev, "setting link failed: %i\n", ret);
++	else
++		pcie_capability_write_word(pci->pdev, PCI_EXP_DEVSTA,
++					   PCI_EXP_DEVSTA_CED);
+ 
+ 	return ret;
+ }

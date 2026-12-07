@@ -4,7 +4,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 
 ---
 
-## [3.1.0] - 2026-12-05 (through v3.1.0-rc11)
+## [3.1.0] - 2026-12-07 (through v3.1.0-rc12)
 
 ### Universal & General Nouveau Fixes (`0001`–`0009`)
 - **Modern Per-Process DRM Telemetry (`0006`, `0007`)**:
@@ -14,13 +14,20 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - Synchronizes `nouveau_sched_wait_idle(obj->chan->sched)` and `nouveau_channel_idle(obj->chan->chan)` in `nouveau_abi16_ioctl_del()` before `nvif_object_dtor(&obj->engobj)` to prevent Chromium/Electron `HUB`/`CTXCTL` `PAGE_NOT_PRESENT` faults at channel teardown.
 - **Thermal Fan PWM Readback Mask (`0009-drm-nouveau-therm-mask-pwm-update-bit.patch`)**:
   - Masks bit 31 (`& 0x7fffffff`) on `0x00e118` PWM duty reads in `nv50_fan_pwm_get()` and `gf119_fan_pwm_get()` so pending PWM updates no longer overflow duty calculations to `0%`.
-- **HDMI Graphics Content Type (`0003-drm-nouveau-display-120hz-and-backlight.patch`)**:
+- **HDMI Graphics Content Type & Plane Blend Mode (`0003-drm-nouveau-display-120hz-and-backlight.patch`)**:
   - Sets `infoframe.avi.itc = true` and `HDMI_CONTENT_TYPE_GRAPHICS` in `nv50_hdmi_enable()` so HDMI TVs/monitors avoid overscan/cinema post-processing.
+  - Registers `DRM_MODE_BLEND_PREMULTI` on `PRIMARY` and `CURSOR` planes in `dispnv50/wndw.c` (`rc12`) to eliminate `[PLANE:*] pixel format with alpha exposed but blend mode not setup` boot warnings.
+- **Linux 6.18+ Workqueue Compat Shim (`0004-drm-nouveau-compat-shims.patch`, `rc12`)**:
+  - Maps `system_unbound_wq` to `system_dfl_wq` on Linux `6.18+`, eliminating the `nv50_disp_atomic_commit_work` deprecated workqueue warning.
+- **PCIe `CorrErr` W1C Clear (`0005-drm-nouveau-hardware-quirk-subsystem.patch`, `rc12`)**:
+  - Clears `PCI_EXP_DEVSTA_CED` after `nvkm_pcie_set_link()` speed switches so `lspci` / AER logs no longer keep stale `CorrErr+` flags latched.
+- **`PPWR` 31-Bit Wrap & S3 Resume Hardening (`0006-drm-nouveau-pmu-hw-busy-sysfs.patch`, `rc12`)**:
+  - Hardens `nouveau_hw_busy_sample()` with a `5 s` `ktime_get_mono_fast_ns()` staleness re-prime and counter-reset anomaly guard against 31-bit counter wraps and S3 resume resets.
 
 ### Fermi Core, Shader, Display & Thermal Stabilization (`0010`, `0011`, `0019`)
 - **PTHERM DI/DT Slowdown Bracket & Mux Hardening (`0010`)**:
   - Wraps Fermi `GPC` (`0x137100`) and `SYS` (`0x137100`) mux switches in `PTHERM` FSRM slowdown (`0x020004 & ~0x1ff`, `0x020160/80/a0`) with deterministic `PTIMER` settle waits computed from VBIOS `0x020130`/`0x020144` (replacing `0x0201e0` polling races), saves/restores boot `PTHERM` state, adds `prog_1` mux timeout retries + `mux_stuck` abort guards, and enables `hubk07`, `hubk06`, and `hubk01` (skipping crystal-bound `LTC2CLK` on chips such as `GF119`) using BIT `'P'` v4.0 flags, largest-`M` `GPC` PLL solver, `±2%` ceiling, `GPC` main divider, and NVIDIA mux ordering.
-  - Fixes `read_div` for `doff == 7` (`0x1370e0` `SYS2CLK` PLL ref divider and `XBAR2CLK` sub-select `7`), drops `ENB_LCKDET` (`0x10`) in `prog_2`/`pll_keep`, adds Domain 7 `DISPCLK` (`0x00e9e0`), and wires `GF108` `HUB2CLK ← XBAR2CLK` (`0x137180 = 0x07000002`, verified with clock counter `0x1373b0`).
+  - Fixes `read_div` for `doff == 7` (`0x1370e0` `SYS2CLK` PLL ref divider and `XBAR2CLK` sub-select `7`), drops `ENB_LCKDET` (`0x10`) in `prog_2`/`pll_keep`, adds Domain 7 `DISPCLK` (`0x00e9e0`) with active pixel-clock floor (`nvkm_disp_max_pclk_khz()`, `rc12`), and wires `GF108` `HUB2CLK ← XBAR2CLK` (`0x137180 = 0x07000002`, verified with clock counter `0x1373b0`).
 - **Topology-Aware XBAR / MCLK Order, Voltage Timing & Cold-Chip VID (`0010`)**:
   - Orders memory before `XBAR` on rise and `XBAR` before memory on fall via `fermi_prog_mask` on `GF100..GF116` + `GF119` (while keeping `XBAR` outside memory on `GF108`/`GF117`), holds voltage if a mux/memory transition fails, adds a `195 us` VRM settle delay on `NV_C0` VID changes, and enforces BIT `'P'` v4.0 cold-chip voltage floors with `5 °C` thermal hysteresis (`nvkm_clk_vc_poll`).
   - Guards `nvkm_pstate_prog` against `pstate < 0` on AC/battery transitions (`rc2`) and matches `v7.3` clock API changes (`rc4`).
@@ -44,6 +51,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
     - Enabled all `64/129` mid-band (`451..750 MHz`) DDR3 VBIOSes: bidirectional `0x11x620`/`628`/`630` (`& ~0x22222222` `>750 MHz`, `| 0x22222222` `451..750 MHz`), `0x10f874[26]` and `0x132018[28]` at `<=750 MHz`, pre-retune `0x132018[14]` clear when leaving `from_high`, and `0x10f830` `500 MHz` threshold on `<0xd0`.
     - Added numeric-delay `0x10f668` programming (`0x80000000 | r09_f0<<20 | r03_0f<<16 | r09_0f`) and `boot_f658` refresh when `135 MHz` and low-band `324/405 MHz` `ramcfg` differ (`en_668`).
   - Added `testing/test_fermi_golden.py` and `testing/test_fermi_fexec_c.c`: bit-for-bit Quadro 600 golden block checks, compiled real-C emitter parity across `390` transitions, and full 3-way DDR3 simulation across `1221` Fermi VBIOSes (`129` multi-pstate DDR3 boards).
+  - Added `gf100_ram_has_active_head()` dynamic display-pause guard (`rc12`) for unquirked Optimus laptops, scoped `0x67` (`1030 mV`) `0f` voltage floor in `0013` strictly to Dell XPS L702X, and returned `config=NvFermiMemReclock=true` to opt-in in `nouveau.conf` (`rc12`).
 
 ### Tooling & Documentation
 - Added `-d|--desktop`, `--vt N`, `--modprobe-args`/`--`, and `-h|--help` to `tools/reload_nouveau.sh`.

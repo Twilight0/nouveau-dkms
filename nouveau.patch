@@ -118,6 +118,24 @@ diff -ruN a/nouveau_backlight.c b/nouveau_backlight.c
  
  	if (!nouveau_get_backlight_name(backlight_name, bl)) {
  		NV_ERROR(drm, "Failed to retrieve a unique name for the backlight interface\n");
+diff -ruN a/dispnv50/wndw.c b/dispnv50/wndw.c
+--- a/dispnv50/wndw.c
++++ b/dispnv50/wndw.c
+@@ -920,6 +920,14 @@
+ 				nv50_wndw_zpos_default(&wndw->plane));
+ 		if (ret)
+ 			return ret;
++
++		if (type == DRM_PLANE_TYPE_PRIMARY ||
++		    type == DRM_PLANE_TYPE_CURSOR) {
++			ret = drm_plane_create_blend_mode_property(&wndw->plane,
++					BIT(DRM_MODE_BLEND_PREMULTI));
++			if (ret)
++				return ret;
++		}
+ 	}
+ 
+ 	return 0;
 diff -ruN a/dispnv04/crtc.c b/dispnv04/crtc.c
 --- a/dispnv04/crtc.c	2026-06-12 01:03:26.000000000 +0300
 +++ b/dispnv04/crtc.c	2026-11-03 22:14:30.837703189 +0200
@@ -605,6 +623,19 @@ diff -ruN a/nvkm/engine/device/pci.c b/nvkm/engine/device/pci.c
 +
  	return 0;
  }
+diff -ruN a/nvkm/subdev/pci/pcie.c b/nvkm/subdev/pci/pcie.c
+--- a/nvkm/subdev/pci/pcie.c
++++ b/nvkm/subdev/pci/pcie.c
+@@ -159,6 +159,9 @@
+ 	ret = pci->func->pcie.set_link(pci, speed, width);
+ 	if (ret < 0)
+ 		nvkm_error(subdev, "setting link failed: %i\n", ret);
++	else
++		pcie_capability_write_word(pci->pdev, PCI_EXP_DEVSTA,
++					   PCI_EXP_DEVSTA_CED);
+ 
+ 	return ret;
+ }
 --- a/nouveau_drm.c	2026-11-29 18:50:25.482231728 +0200
 +++ b/nouveau_drm.c	2026-11-29 20:23:41.371489832 +0200
 @@ -31,6 +31,8 @@
@@ -631,7 +662,7 @@ diff -ruN a/nvkm/engine/device/pci.c b/nvkm/engine/device/pci.c
  
  #include <nvif/driver.h>
  #include <nvif/fifo.h>
-@@ -586,6 +591,210 @@
+@@ -586,6 +591,236 @@
  	.errorf = nouveau_drm_errorf,
  };
  
@@ -676,6 +707,7 @@ diff -ruN a/nvkm/engine/device/pci.c b/nvkm/engine/device/pci.c
 +	struct drm_device *dev = drm->dev;
 +	struct nvkm_device *device = nvxx_device(drm);
 +	unsigned long flags;
++	u64 now_ns;
 +	u32 ref, cnt[4], delta_ref;
 +	int i;
 +
@@ -694,14 +726,21 @@ diff -ruN a/nvkm/engine/device/pci.c b/nvkm/engine/device/pci.c
 +		return;
 +	}
 +
++	now_ns = ktime_get_mono_fast_ns();
 +	ref = nvkm_rd32(device, NOUVEAU_PPWR_IDLE_COUNT(0)) & 0x7fffffffU;
 +	for (i = 0; i < 4; i++)
 +		cnt[i] = nvkm_rd32(device, NOUVEAU_PPWR_IDLE_COUNT(i + 1)) & 0x7fffffffU;
 +
-+	if (!drm->hw_busy_primed) {
++	/* Re-prime on first sample or after >5 s idle / S3 resume so the 31-bit
++	 * PPWR counter (~10.6 s wrap @ 202.5 MHz, ~5.3 s @ 405 MHz) never aliases.
++	 */
++	if (!drm->hw_busy_primed ||
++	    (now_ns - drm->hw_busy_last_ns) > 5ULL * NSEC_PER_SEC) {
 +		drm->hw_busy_last_ref = ref;
++		drm->hw_busy_last_ns = now_ns;
 +		for (i = 0; i < 4; i++)
 +			drm->hw_busy_last_cnt[i] = cnt[i];
++		memset(drm->hw_busy_last_pct, 0, sizeof(drm->hw_busy_last_pct));
 +		drm->hw_busy_primed = true;
 +		spin_unlock_irqrestore(&drm->hw_busy_lock, flags);
 +		return;
@@ -709,13 +748,31 @@ diff -ruN a/nvkm/engine/device/pci.c b/nvkm/engine/device/pci.c
 +
 +	delta_ref = (ref - drm->hw_busy_last_ref) & 0x7fffffffU;
 +	if (delta_ref >= 50000U) {
++		bool reset = false;
++
 +		for (i = 0; i < 4; i++) {
 +			u32 delta_cnt = (cnt[i] - drm->hw_busy_last_cnt[i]) & 0x7fffffffU;
-+			u32 pct = (u32)div64_u64((u64)delta_cnt * 100ULL, delta_ref);
-+			drm->hw_busy_last_pct[i] = (u8)min_t(u32, 100U, pct);
-+			drm->hw_busy_last_cnt[i] = cnt[i];
++
++			if (delta_cnt > delta_ref + (delta_ref >> 4)) {
++				reset = true;
++				break;
++			}
++		}
++		if (reset) {
++			memset(drm->hw_busy_last_pct, 0, sizeof(drm->hw_busy_last_pct));
++			for (i = 0; i < 4; i++)
++				drm->hw_busy_last_cnt[i] = cnt[i];
++		} else {
++			for (i = 0; i < 4; i++) {
++				u32 delta_cnt = (cnt[i] - drm->hw_busy_last_cnt[i]) & 0x7fffffffU;
++				u32 pct = (u32)div64_u64((u64)delta_cnt * 100ULL, delta_ref);
++
++				drm->hw_busy_last_pct[i] = (u8)min_t(u32, 100U, pct);
++				drm->hw_busy_last_cnt[i] = cnt[i];
++			}
 +		}
 +		drm->hw_busy_last_ref = ref;
++		drm->hw_busy_last_ns = now_ns;
 +	}
 +	memcpy(out_pct, drm->hw_busy_last_pct, 4);
 +	spin_unlock_irqrestore(&drm->hw_busy_lock, flags);
@@ -842,7 +899,7 @@ diff -ruN a/nvkm/engine/device/pci.c b/nvkm/engine/device/pci.c
  static void
  nouveau_drm_device_fini(struct nouveau_drm *drm)
  {
-@@ -600,6 +809,7 @@
+@@ -600,6 +835,7 @@
  	nouveau_led_fini(dev);
  	nouveau_dmem_fini(drm);
  	nouveau_svm_fini(drm);
@@ -850,7 +907,7 @@ diff -ruN a/nvkm/engine/device/pci.c b/nvkm/engine/device/pci.c
  	nouveau_hwmon_fini(dev);
  	nouveau_debugfs_fini(drm);
  
-@@ -686,6 +896,7 @@
+@@ -686,6 +922,7 @@
  
  	nouveau_debugfs_init(drm);
  	nouveau_hwmon_init(dev);
@@ -860,13 +917,14 @@ diff -ruN a/nvkm/engine/device/pci.c b/nvkm/engine/device/pci.c
  	nouveau_led_init(dev);
 --- a/nouveau_drv.h	2026-11-29 18:50:25.482231728 +0200
 +++ b/nouveau_drv.h	2026-11-29 18:50:36.554312391 +0200
-@@ -293,6 +293,14 @@
+@@ -293,6 +293,15 @@
  	struct nouveau_hwmon *hwmon;
  	struct nouveau_debugfs *debugfs;
  
 +	/* hardware sysfs telemetry */
 +	bool sysfs_telemetry_registered;
 +	spinlock_t hw_busy_lock;
++	u64 hw_busy_last_ns;
 +	u32 hw_busy_last_ref;
 +	u32 hw_busy_last_cnt[4];
 +	u8 hw_busy_last_pct[4];
@@ -1582,11 +1640,12 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base
 diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/gf100.c b/nvkm/subdev/clk/gf100.c
 --- a/nvkm/subdev/clk/gf100.c	2026-06-12 01:03:26.000000000 +0300
 +++ b/nvkm/subdev/clk/gf100.c	2026-12-05 00:02:06.162155119 +0200
-@@ -25,9 +25,14 @@
+@@ -25,9 +25,15 @@
  #include "priv.h"
  #include "pll.h"
  
 +#include <core/pci.h>
++#include <engine/disp.h>
  #include <subdev/bios.h>
 +#include <subdev/bios/perf.h>
  #include <subdev/bios/pll.h>
@@ -2387,7 +2446,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/gf100.c b/nvkm/subdev/clk/gf1
  	struct {
  		void (*exec)(struct gf100_clk *, int);
  	} stage[] = {
-@@ -425,17 +953,46 @@
+@@ -425,17 +953,55 @@
  		{ gf100_clk_prog_3 }, /* (maybe) select pll mode */
  		{ gf100_clk_prog_4 }, /* final divider */
  	};
@@ -2427,8 +2486,17 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/gf100.c b/nvkm/subdev/clk/gf1
 +	if ((mask & BIT(7)) && clk->disp_khz &&
 +	    (nvkm_rd32(device, 0x00e9e0) & 0x80000000)) {
 +		u32 ref = nvkm_clk_read(&clk->base, nv_clk_src_sppll0);
++		u32 disp_khz = clk->disp_khz;
++		u32 pclk_khz = nvkm_disp_max_pclk_khz(device->disp);
++		bool clamped = false;
++
++		if (pclk_khz && disp_khz < pclk_khz) {
++			disp_khz = pclk_khz;
++			clamped = true;
++		}
 +		if (ref) {
-+			int a = (int)DIV_ROUND_CLOSEST(ref * 2, clk->disp_khz) - 2;
++			int a = clamped ? (int)((ref * 2) / disp_khz) - 2
++					: (int)DIV_ROUND_CLOSEST(ref * 2, disp_khz) - 2;
 +			nvkm_mask(device, 0x00e9e0, 0x3f, clamp(a, 0, 0x3f));
 +		}
 +	}
@@ -2490,6 +2558,41 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/volt/base.c b/nvkm/subdev/volt/ba
  	nvkm_debug(subdev, "set req %duv to %duv: %d\n", uv,
  		   volt->vid[best].uv, ret);
  	return ret;
+diff -ruN a/include/nvkm/engine/disp.h b/include/nvkm/engine/disp.h
+--- a/include/nvkm/engine/disp.h
++++ b/include/nvkm/engine/disp.h
+@@ -69,6 +69,8 @@
+ 	} client;
+ };
+ 
++u32 nvkm_disp_max_pclk_khz(struct nvkm_disp *);
++
+ int nv04_disp_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_disp **);
+ int nv50_disp_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_disp **);
+ int g84_disp_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_disp **);
+diff -ruN a/nvkm/engine/disp/base.c b/nvkm/engine/disp/base.c
+--- a/nvkm/engine/disp/base.c
++++ b/nvkm/engine/disp/base.c
+@@ -260,3 +260,19 @@
+ 	return nvkm_event_init(func->uevent, &disp->engine.subdev, 1, ARRAY_SIZE(disp->chan),
+ 			       &disp->uevent);
+ }
++
++u32
++nvkm_disp_max_pclk_khz(struct nvkm_disp *disp)
++{
++	struct nvkm_head *head;
++	u32 max_khz = 0;
++
++	if (!disp)
++		return 0;
++
++	list_for_each_entry(head, &disp->heads, head) {
++		if (head->arm.vtotal && head->arm.htotal && head->arm.hz)
++			max_khz = max(max_khz, head->arm.hz / 1000);
++	}
++	return max_khz;
++}
 diff -ruN a/nvkm/subdev/pmu/fuc/gf100.fuc3.h b/nvkm/subdev/pmu/fuc/gf100.fuc3.h
 --- a/nvkm/subdev/pmu/fuc/gf100.fuc3.h	2026-06-12 01:03:26.000000000 +0300
 +++ b/nvkm/subdev/pmu/fuc/gf100.fuc3.h	2026-11-03 22:14:55.749828392 +0200

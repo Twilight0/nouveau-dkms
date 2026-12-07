@@ -512,11 +512,12 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base
 diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/gf100.c b/nvkm/subdev/clk/gf100.c
 --- a/nvkm/subdev/clk/gf100.c	2026-06-12 01:03:26.000000000 +0300
 +++ b/nvkm/subdev/clk/gf100.c	2026-12-05 00:02:06.162155119 +0200
-@@ -25,9 +25,14 @@
+@@ -25,9 +25,15 @@
  #include "priv.h"
  #include "pll.h"
  
 +#include <core/pci.h>
++#include <engine/disp.h>
  #include <subdev/bios.h>
 +#include <subdev/bios/perf.h>
  #include <subdev/bios/pll.h>
@@ -1317,7 +1318,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/gf100.c b/nvkm/subdev/clk/gf1
  	struct {
  		void (*exec)(struct gf100_clk *, int);
  	} stage[] = {
-@@ -425,17 +953,46 @@
+@@ -425,17 +953,55 @@
  		{ gf100_clk_prog_3 }, /* (maybe) select pll mode */
  		{ gf100_clk_prog_4 }, /* final divider */
  	};
@@ -1357,8 +1358,17 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/gf100.c b/nvkm/subdev/clk/gf1
 +	if ((mask & BIT(7)) && clk->disp_khz &&
 +	    (nvkm_rd32(device, 0x00e9e0) & 0x80000000)) {
 +		u32 ref = nvkm_clk_read(&clk->base, nv_clk_src_sppll0);
++		u32 disp_khz = clk->disp_khz;
++		u32 pclk_khz = nvkm_disp_max_pclk_khz(device->disp);
++		bool clamped = false;
++
++		if (pclk_khz && disp_khz < pclk_khz) {
++			disp_khz = pclk_khz;
++			clamped = true;
++		}
 +		if (ref) {
-+			int a = (int)DIV_ROUND_CLOSEST(ref * 2, clk->disp_khz) - 2;
++			int a = clamped ? (int)((ref * 2) / disp_khz) - 2
++					: (int)DIV_ROUND_CLOSEST(ref * 2, disp_khz) - 2;
 +			nvkm_mask(device, 0x00e9e0, 0x3f, clamp(a, 0, 0x3f));
 +		}
 +	}
@@ -1420,3 +1430,38 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/volt/base.c b/nvkm/subdev/volt/ba
  	nvkm_debug(subdev, "set req %duv to %duv: %d\n", uv,
  		   volt->vid[best].uv, ret);
  	return ret;
+diff -ruN a/include/nvkm/engine/disp.h b/include/nvkm/engine/disp.h
+--- a/include/nvkm/engine/disp.h
++++ b/include/nvkm/engine/disp.h
+@@ -69,6 +69,8 @@
+ 	} client;
+ };
+ 
++u32 nvkm_disp_max_pclk_khz(struct nvkm_disp *);
++
+ int nv04_disp_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_disp **);
+ int nv50_disp_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_disp **);
+ int g84_disp_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_disp **);
+diff -ruN a/nvkm/engine/disp/base.c b/nvkm/engine/disp/base.c
+--- a/nvkm/engine/disp/base.c
++++ b/nvkm/engine/disp/base.c
+@@ -260,3 +260,19 @@
+ 	return nvkm_event_init(func->uevent, &disp->engine.subdev, 1, ARRAY_SIZE(disp->chan),
+ 			       &disp->uevent);
+ }
++
++u32
++nvkm_disp_max_pclk_khz(struct nvkm_disp *disp)
++{
++	struct nvkm_head *head;
++	u32 max_khz = 0;
++
++	if (!disp)
++		return 0;
++
++	list_for_each_entry(head, &disp->heads, head) {
++		if (head->arm.vtotal && head->arm.htotal && head->arm.hz)
++			max_khz = max(max_khz, head->arm.hz / 1000);
++	}
++	return max_khz;
++}

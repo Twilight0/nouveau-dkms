@@ -22,7 +22,9 @@ trap 'rm -rf "${WORK_DIR}"' EXIT
 UPSTREAM_TAGS=("v6.18" "v6.19" "v7.0" "v7.1" "v7.2" "v7.3")
 UPSTREAM_FILES=(
     "dispnv50/disp.c"
+    "dispnv50/wndw.c"
     "include/nvkm/core/device.h"
+    "include/nvkm/engine/disp.h"
     "include/nvkm/subdev/clk.h"
     "nouveau_abi16.c"
     "nouveau_backlight.c"
@@ -35,6 +37,7 @@ UPSTREAM_FILES=(
     "nouveau_sched.c"
     "nouveau_sched.h"
     "nvkm/engine/device/pci.c"
+    "nvkm/engine/disp/base.c"
     "nvkm/engine/disp/gf119.c"
     "nvkm/engine/fifo/chan.c"
     "nvkm/engine/fifo/runl.c"
@@ -45,6 +48,7 @@ UPSTREAM_FILES=(
     "nvkm/subdev/fb/ramfuc.h"
     "nvkm/subdev/fb/ramgf100.c"
     "nvkm/subdev/fb/sddr3.c"
+    "nvkm/subdev/pci/pcie.c"
     "nvkm/subdev/pmu/fuc/gf100.fuc3.h"
     "nvkm/subdev/pmu/gt215.c"
     "nvkm/subdev/pmu/memx.c"

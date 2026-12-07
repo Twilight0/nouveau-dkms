@@ -57,3 +57,21 @@ diff -ruN a/nouveau_backlight.c b/nouveau_backlight.c
  
  	if (!nouveau_get_backlight_name(backlight_name, bl)) {
  		NV_ERROR(drm, "Failed to retrieve a unique name for the backlight interface\n");
+diff -ruN a/dispnv50/wndw.c b/dispnv50/wndw.c
+--- a/dispnv50/wndw.c
++++ b/dispnv50/wndw.c
+@@ -920,6 +920,14 @@
+ 				nv50_wndw_zpos_default(&wndw->plane));
+ 		if (ret)
+ 			return ret;
++
++		if (type == DRM_PLANE_TYPE_PRIMARY ||
++		    type == DRM_PLANE_TYPE_CURSOR) {
++			ret = drm_plane_create_blend_mode_property(&wndw->plane,
++					BIT(DRM_MODE_BLEND_PREMULTI));
++			if (ret)
++				return ret;
++		}
+ 	}
+ 
+ 	return 0;
