@@ -11,6 +11,7 @@ This document tracks completed milestones, open engineering tasks, and the multi
 - **[`research/stereoscopic-3d-vision.md`](research/stereoscopic-3d-vision.md)**: Active-shutter stereoscopic 3D hardware reference and USB IR emitter protocol.
 - **[`research/WINDOWS_391_35_OEM_QUIRKS_AND_3DVISION.md`](research/WINDOWS_391_35_OEM_QUIRKS_AND_3DVISION.md)**: Cross-OEM Fermi/Kepler/Maxwell notebook RM quirks (`VarBusLinkWidth`, `DitherAlgo6`, `ModesetBlankDelay`, `RmCeElcgWar1895530`, `RMI2cRevalidateDdcPortWAR`, `RMEdpPowerOnToMLTimeMs`) and 3D Vision USB PIDs/FX2 `0xC2` firmware layout from Windows WHQL `391.35`.
 - **[`research/NVIDIA_470_256_KEPLER_MAXWELL1_FINDINGS.md`](research/NVIDIA_470_256_KEPLER_MAXWELL1_FINDINGS.md)**: Static binary findings from `NVIDIA-Linux-x86_64-470.256.02` (`flcnBootstrapOS_GK104` unsigned PMU through `GM107`/`GM108`, `acr*_GM200` ACR boundary, `750 us` `ISOHUB` MCLK FB-stop budget, `RMPcieGenSwitchOnPmu`, `RmMClkP5LinkTrainingWckStopClks`).
+- **[`research/NVIDIA_340_108_TESLA_FERMI_FINDINGS.md`](research/NVIDIA_340_108_TESLA_FERMI_FINDINGS.md)**: Static binary findings from `NVIDIA-Linux-x86_64-340.108` (Tesla `GT212`/`GT21x` `OBJSEQ` `0x14` & `0x2d` VBlank opcodes, `750 us` / `1.2 ms` `ISOHUB` FB-stop ceiling, `GT21x` SDDR3 shmoo registers `0x100720`/`0x1111e0`/`0x111400`, `RMFBTrainingCMOS`/`CML`, and HWSQ `RmUnrollBurstForFbstop`).
 - **[`CHANGELOG.md`](CHANGELOG.md)**: Release changelog and version history.
 
 ---
