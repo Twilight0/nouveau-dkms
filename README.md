@@ -126,17 +126,20 @@ nouveau.modeset=1 acpi_backlight=native video.allow_duplicates=1
 `NvFermiVblankSync` and `NvFermiMemReclock` are `config=` sub-options (do **not** pass `NvFermiVblankSync=1` as a standalone module parameter, or the kernel will log `unknown parameter 'NvFermiVblankSync' ignored`). See [`docs/MODULE_OPTIONS.md`](docs/MODULE_OPTIONS.md) for the complete reference.
 
 ```text
-# Default configuration (DDR3 memory reclocking enabled; NvFermiVblankSync defaults to true)
-options nouveau modeset=1 vblank_continuous=1 config=NvFermiMemReclock=true
+# Default configuration (Core/shader/voltage reclocking enabled; DDR3 memory reclocking opt-in)
+options nouveau modeset=1 vblank_continuous=1
 
-# Optional: Enable board-verified synthetic P-States (0a intermediate + 10 OC on matched boards)
+# Opt-in: Enable Fermi DDR3 memory reclocking (NvFermiVblankSync defaults to true)
+# options nouveau modeset=1 vblank_continuous=1 config=NvFermiMemReclock=true
+
+# Optional: Also enable board-verified synthetic P-States (0a intermediate + 10 OC on matched boards)
 # options nouveau modeset=1 vblank_continuous=1 config=NvFermiMemReclock=true,NvFermiSynthClocks=true
 ```
 
 | Parameter / Option | Default | Description |
 | :--- | :---: | :--- |
 | `vblank_continuous` | `0` (`1` in default conf) | Keeps hardware VBlank interrupts active for display pacing. |
-| `config=NvFermiMemReclock=true` | `false` (`true` in conf) | Enables generic VBIOS-driven Fermi DDR3 memory reclocking (`GF100`–`GF119`, excluding `GF117`) via resident Falcon interpreter. |
+| `config=NvFermiMemReclock=true` | `false` (opt-in) | Enables generic VBIOS-driven Fermi DDR3 memory reclocking (`GF100`–`GF119`, excluding `GF117`) via resident Falcon interpreter. |
 | `config=NvFermiVblankSync=true` | `true` | Aligns memory transitions with CRTC vertical blanking onset (`0x616340`). |
 | `config=NvFermiSynthClocks=true` | `false` | Enables board-verified synthetic P-states (`0a` `405/810/650 MHz @ 0.920 V` and `10` `700/1400/900 MHz @ 1.030 V` on matched boards). |
 | `config=NvFermiMemStep1Only=true` | `false` | Diagnostic toggle: stops after Step 1 cold-bypass to low MPLL warm-up. |

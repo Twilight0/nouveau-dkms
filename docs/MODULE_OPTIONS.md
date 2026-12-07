@@ -9,13 +9,14 @@ Complete reference of kernel module parameters (`module_param`) and core driver 
 Installed to `/usr/lib/modprobe.d/nouveau.conf` (or `/etc/modprobe.d/nouveau.conf`):
 
 ```ini
-options nouveau modeset=1 vblank_continuous=1 config=NvFermiMemReclock=true
+options nouveau modeset=1 vblank_continuous=1
 ```
 
-Multiple `config=` options are comma-separated, e.g.:
+Opt-in Fermi DDR3 memory reclocking (and multiple comma-separated `config=` options):
 
 ```ini
-options nouveau modeset=1 vblank_continuous=1 config=NvFermiMemReclock=true,NvFermiSynthClocks=true
+options nouveau modeset=1 vblank_continuous=1 config=NvFermiMemReclock=true
+# options nouveau modeset=1 vblank_continuous=1 config=NvFermiMemReclock=true,NvFermiSynthClocks=true
 ```
 
 ---
@@ -32,7 +33,7 @@ options nouveau modeset=1 vblank_continuous=1 config=NvFermiMemReclock=true,NvFe
 
 | Option | Type | Code Default | `nouveau.conf` Default | Patch | Description |
 |---|---|---|---|---|---|
-| `NvFermiMemReclock` | `bool` | `false` | **`true`** | [`0010`](../patches/0010-drm-nouveau-fermi-core-shader-pstates.patch), [`0018`](../patches/0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch) | Enable generic VBIOS-driven Fermi DDR3 memory reclocking (`GF100..GF119`, excluding `GF117` `.pmu = NULL`) via the universal resident PDAEMON Falcon DMEM bytecode interpreter (`fexec_interp.inc`). |
+| `NvFermiMemReclock` | `bool` | `false` | `false` (opt-in) | [`0010`](../patches/0010-drm-nouveau-fermi-core-shader-pstates.patch), [`0018`](../patches/0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch) | Enable generic VBIOS-driven Fermi DDR3 memory reclocking (`GF100..GF119`, excluding `GF117` `.pmu = NULL`) via the universal resident PDAEMON Falcon DMEM bytecode interpreter (`fexec_interp.inc`). |
 | `NvFermiMemStep1Only` | `bool` | `false` | `false` | [`0018`](../patches/0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch) | Diagnostic switch: stop after Step 1 cold-bypass -> low MPLL warm-up before attempting a high DLL-ON transition. |
 | `NvFermiSynthClocks` | `bool` | `false` | `false` | [`0005`](../patches/0005-drm-nouveau-hardware-quirk-subsystem.patch), [`0010`](../patches/0010-drm-nouveau-fermi-core-shader-pstates.patch) | Expose board-verified synthetic P-states defined in `quirks.h`/`pci.c` (e.g. `0a` intermediate `405/810/650 MHz @ 0.920 V` and `10` OC `700/1400/900 MHz @ 1.030 V` on Dell XPS L702X). Unmatched GPUs expose strictly VBIOS P-states. |
 | `NvFermiVblankSync` | `bool` | `true` | `true` | [`0012`](../patches/0012-drm-nouveau-fermi-resident-falcon-ddr3-vblank.patch) | Synchronize Fermi DDR3 memory reclocking to the VBlank window (`gf100_ram_wait_vblank`). |
@@ -109,7 +110,7 @@ options nouveau modeset=1 vblank_continuous=1 config=NvFermiMemReclock=true,NvFe
 
 These options directly affect or complement **`nouveau-dynclockd`**, **`nouveau-ctrl`**, and **`nouveau-tui`**:
 
-1. **`config=NvFermiMemReclock=true`** *(already enabled in `nouveau.conf`)*
+1. **`config=NvFermiMemReclock=true`** *(opt-in)*
    - Required for `nouveau-dynclockd` / `nouveau-ctrl` pstate transitions to also reclock DDR3 VRAM on supported Fermi boards instead of keeping boot memory clocks.
 2. **`config=NvFermiSynthClocks=true`**
    - Exposes board-verified synthetic P-states (`0a` intermediate and `10` OC, when defined in `quirks.h`) in `/sys/kernel/debug/dri/*/pstate` so `nouveau-dynclockd` and `nouveau-tui` can select them.

@@ -116,10 +116,10 @@ graph TD
 - [x] **Pre-Warm Falcon Executor at Boot/Resume & Decouple PCIe Retraining**:
   - Pre-warms the resident Falcon executor at initial 324 MHz boot (`gf100_ram_calc_ddr3()`) so runtime P-state changes execute on the sub-millisecond resident fast-path without cold PDAEMON resets. PCIe link retraining ordering is preserved before `calc`.
 - [ ] **DRM / `dispnv50` Kernel Warning Cleanliness (`blend mode` & `workqueue`)**:
-  - Fix `[PLANE:*] pixel format with alpha exposed but blend mode not setup` in `dispnv50/base*.c` / `curs*.c`.
-  - Migrate `nv50_disp_atomic_commit_work` away from the deprecated system workqueue (`system_percpu_wq` / `system_dfl_wq`).
-- [ ] **Optimus Runtime PM (`D3cold`) `fexec` State Reset**:
-  - Explicitly reset `fexec_resident_running = false` in `fini()` / runtime-suspend hooks so Optimus `D3cold` cycles (which wipe Falcon IMEM/DMEM just like S3) never assume resident state across runtime PM transitions.
+  - [ ] Fix `[PLANE:*] pixel format with alpha exposed but blend mode not setup` in `dispnv50/base*.c` / `curs*.c`.
+  - [x] Migrated `nv50_disp_atomic_commit_work` away from deprecated `system_unbound_wq` to `system_dfl_wq` on Linux `6.18+` (`0004-drm-nouveau-compat-shims.patch`).
+- [x] **Optimus Runtime PM (`D3cold`) `fexec` State Reset**:
+  - `gf100_ram_init()` resets `fexec_resident_running = false` on every subdev reinit/resume/D3cold wake-up (verified on Optimus `GF108M` `D3cold` wake-ups).
 - [ ] **Dynamic PCIe Link Scaling, `CorrErr` W1C Clear & Battery `07` Cap for Kepler / Maxwell 1**:
   - Extend the Fermi AC/DC PCIe Gen1/Gen2 scaling, battery `07` cap (`0010`), and `pstate < 0` `kworker` guard to Kepler (`GK104`–`GK208`) and Maxwell 1 (`GM107`–`GM108`).
   - **Clear `PCIe DevSta` `CorrErr` (`0x088080` bit 0 W1C, `nouveau-fix` `coverage.md`):** Upstream leaves `CorrErr+` latched in `lspci` after Gen1 ↔ Gen2 transitions; write NVIDIA's `0x00012910` (W1C bit 0) after speed changes, and evaluate `0x022680` (`0x80000000 | perf_byte_0x0c`, fixed `0x80000000` on `GF117`/Kepler, omitted on `GF110`).

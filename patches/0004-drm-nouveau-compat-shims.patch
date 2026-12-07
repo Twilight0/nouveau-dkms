@@ -42,7 +42,7 @@ diff -ruN a/nouveau_bo.h b/nouveau_bo.h
 diff -ruN a/nouveau_compat.h b/nouveau_compat.h
 --- a/nouveau_compat.h	1970-01-01 02:00:00.000000000 +0200
 +++ b/nouveau_compat.h	2026-11-03 22:14:30.839060973 +0200
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,89 @@
 +/* SPDX-License-Identifier: MIT */
 +#ifndef __NOUVEAU_COMPAT_H__
 +#define __NOUVEAU_COMPAT_H__
@@ -51,6 +51,7 @@ diff -ruN a/nouveau_compat.h b/nouveau_compat.h
 +#include <linux/mm.h>
 +#include <linux/memremap.h>
 +#include <linux/dma-fence.h>
++#include <linux/workqueue.h>
 +
 +#include <drm/drm_print.h>
 +#include <drm/drm_drv.h>
@@ -63,6 +64,13 @@ diff -ruN a/nouveau_compat.h b/nouveau_compat.h
 +#include <drm/gpu_scheduler.h>
 +#include <drm/ttm/ttm_bo.h>
 +#include <drm/ttm/ttm_device.h>
++
++/*
++ * Linux 6.18+ workqueue deprecation shim (system_unbound_wq -> system_dfl_wq)
++ */
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 18, 0)
++#define system_unbound_wq system_dfl_wq
++#endif
 +
 +/*
 + * Linux 6.18.55+ / 6.19+ compatibility shims
