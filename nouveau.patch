@@ -6794,7 +6794,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  	bool ddr3_skip_logged;
  };
  
-@@ -139,37 +131,736 @@
+@@ -139,37 +131,741 @@
  
  
  /******************************************************************************
@@ -7132,8 +7132,9 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +	new_614 = in->ramcfg_10_02_01 ? (in->cur_614 | 0x00000100U) : (in->cur_614 & ~0x00000100U);
 +	new_610 = in->ramcfg_10_02_02 ? (in->cur_610 | 0x00000100U) : (in->cur_610 & ~0x00000100U);
 +	old_c00 = gf119_disp ? in->cur_61c140 : in->cur_c00;
++	/* RMW only: NVIDIA 390.157 on GF106M writes 0x100c00 = 0x04000124 on
++	 * 324 -> 900 (0x90000 is NOT forced; GF108 boards already carry it). */
 +	new_c00 = (old_c00 & ~0x08000000U) |
-+		  ((in->chipset < 0xd0) ? 0x00090000U : 0x00000000U) |
 +		  (in->ramcfg_10_02_01 ? 0x08000000U : 0x00000000U);
 +	if (in->ramcfg_timing != 0xff && in->timing_10_24 != 0xff) {
 +		u32 t24 = in->timing_10_24 & 0x07U;
@@ -7240,7 +7241,8 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +				   ((u32)in->ramcfg_10_09_f0 << 20) |
 +				   ((u32)in->ramcfg_10_03_0f << 16) |
 +				   (u32)in->ramcfg_10_09_0f;
-+			fexec_wr32(s, 0x10f668, r668);
++			if (r668 != in->cur_668)
++				fexec_wr32(s, 0x10f668, r668);
 +		}
 +		fexec_wr32(s, 0x10f824, (in->cur_824 & 0xffff0000U) | 0x79e7U);
 +		fexec_nsec(s, 13520);
@@ -7357,7 +7359,9 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +		fexec_wr32(s, 0x10f910, 0x00002000);
 +		fexec_wr32(s, 0x10f914, 0x00002000);
 +		fexec_wr32(s, 0x10f658, 0x00000000);
-+		if (in->en_668)
++		/* NVIDIA 390.157 never clears 0x10f668[31] on GF106 (L702X trace);
++		 * keep the GF119 mid-band behaviour only. */
++		if (in->en_668 && in->chipset >= 0xd0)
 +			fexec_wr32(s, 0x10f668, in->cur_668 & ~0x80000000U);
 +		/* Clear bit 1 of every nibble (0x22222222) in per-partition FBPA
 +		 * line registers 0x11x620/628/630 above 750 MHz, and set it for
@@ -7402,7 +7406,8 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +				   ((u32)in->ramcfg_10_09_f0 << 20) |
 +				   ((u32)in->ramcfg_10_03_0f << 16) |
 +				   (u32)in->ramcfg_10_09_0f;
-+			fexec_wr32(s, 0x10f668, r668);
++			if (r668 != in->cur_668)
++				fexec_wr32(s, 0x10f668, r668);
 +		}
 +		fexec_wr32(s, 0x10f910, 0x00000000);
 +		fexec_wr32(s, 0x10f914, 0x00000000);
@@ -7557,7 +7562,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  
  
  static void fexec_upload(struct nvkm_device *device, const u32 *code, int nwords)
-@@ -194,7 +865,6 @@
+@@ -194,7 +890,6 @@
  }
  
  static bool fexec_resident_running = false;
@@ -7565,7 +7570,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  
  /* VBlank-aligned memory reclock (Zero-Tear VBlank Onset Sync).
   * On NV50/GF100 display hardware (dispnv50/head.c, nouveau_display.c),
-@@ -234,55 +904,88 @@
+@@ -234,55 +929,88 @@
  	return vpos;
  }
  
@@ -7672,7 +7677,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  		if (out_head)
  			*out_head = head;
  
-@@ -292,22 +995,17 @@
+@@ -292,22 +1020,17 @@
  			vpos = gf100_ram_calc_vpos(vblanks, vblanke, vtotal, vline,
  						   &vblank_lines, &vdisplay);
  
@@ -7700,7 +7705,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  						return vpos;
  					udelay(1);
  				}
-@@ -323,13 +1021,13 @@
+@@ -323,13 +1046,13 @@
  	return 0;
  }
  
@@ -7720,7 +7725,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  {
  	struct nvkm_subdev *subdev = &ram->base.fb->subdev;
  	struct nvkm_device *device = subdev->device;
-@@ -339,11 +1037,6 @@
+@@ -339,11 +1062,6 @@
  	ktime_t t_start;
  	s64 exec_us;
  
@@ -7732,7 +7737,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  	/* Check if resident executor is already running and ready in Falcon IMEM */
  	if (fexec_resident_running) {
  		u32 s0 = nvkm_rd32(device, 0x10a080);
-@@ -367,6 +1060,9 @@
+@@ -367,6 +1085,9 @@
  				  uc_ctrl, pc);
  		}
  
@@ -7742,7 +7747,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  		/* Wait for exact VBlank onset immediately before triggering Falcon.
  		 * Do NOT call printk/nvkm_info between vblank sync and 0x10a084 trigger! */
  		vpos_start = gf100_ram_wait_vblank(device, &sync_head);
-@@ -464,9 +1160,9 @@
+@@ -464,9 +1185,9 @@
  	}
  
  	/* Cold path: First transition after boot - reset PDAEMON and start resident executor */
@@ -7754,7 +7759,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  		nvkm_error(subdev, "DDR3: refusing cold-path PDAEMON reset while memory clock is %u kHz!\n", cur);
  		return -EBUSY;
  	}
-@@ -511,10 +1207,15 @@
+@@ -511,10 +1232,15 @@
  	nvkm_wr32(device, 0x10a014, 0xffffffff);
  	nvkm_wr32(device, 0x10a004, 0xffffffff);
  
@@ -7773,7 +7778,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  	(void)nvkm_rd32(device, 0x10a080);
  	(void)nvkm_rd32(device, 0x10a084);
  
-@@ -550,7 +1251,6 @@
+@@ -550,7 +1276,6 @@
  
  	if (done == 0xE1EC0001) {
  		fexec_resident_running = true;
@@ -7781,7 +7786,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  
  		/* Assert hardware PHY timing commit latch from host inside VBlank */
  		if (host_latch) {
-@@ -605,209 +1305,331 @@
+@@ -605,209 +1330,332 @@
  	return -ETIMEDOUT;
  }
  
@@ -7844,6 +7849,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +static bool fexec_boot_phy_valid;
 +static struct gf100_ddr3_phy fexec_boot_phy;
 +static u32 fexec_boot_f658;
++static u32 fexec_boot_668;
  
  static void
 -gf100_ram_q600_dump(struct nvkm_subdev *subdev, const char *why)
@@ -8221,7 +8227,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +	in->cur_610 = nvkm_rd32(device, fbpa_base + 0x610);
 +	in->cur_614 = nvkm_rd32(device, fbpa_base + 0x614);
 +	in->cur_668 = nvkm_rd32(device, fbpa_base + 0x668);
-+	in->en_668 = ((in->cur_668 & 0x80000000U) != 0) ||
++	in->en_668 = ((fexec_boot_668 & 0x80000000U) != 0) ||
 +		     (lo135_09 != lo_09) || (lo135_b3 != lo_b3);
 +	in->cur_808 = nvkm_rd32(device, fbpa_base + 0x808);
 +	in->cur_824 = nvkm_rd32(device, fbpa_base + 0x824);
@@ -8288,7 +8294,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  }
  
  static int
-@@ -815,62 +1633,77 @@
+@@ -815,62 +1663,78 @@
  {
  	struct nvkm_subdev *subdev = &ram->base.fb->subdev;
  	struct nvkm_device *device = subdev->device;
@@ -8349,6 +8355,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +		fexec_boot_phy.r440 = nvkm_rd32(device, fbpa_base + 0x440);
 +		fexec_boot_phy.r444 = nvkm_rd32(device, fbpa_base + 0x444);
 +		fexec_boot_f658     = nvkm_rd32(device, fbpa_base + 0x658);
++		fexec_boot_668      = nvkm_rd32(device, fbpa_base + 0x668);
 +		fexec_boot_phy_valid = true;
  	}
  
@@ -8404,7 +8411,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  }
  
  int
-@@ -1438,25 +2271,6 @@
+@@ -1438,25 +2302,6 @@
  		return ret;
  	}
  

@@ -4,7 +4,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 
 ---
 
-## [3.1.0] - 2026-12-08 (through v3.1.0-rc15)
+## [3.1.0] - 2026-12-08
 
 ### Universal & General Nouveau Fixes (`0001`–`0009`)
 - **Modern Per-Process DRM Telemetry (`0006`, `0007`)**:
@@ -37,7 +37,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - **`0011`**: Replaces polling with `wait_event_timeout(..., msecs_to_jiffies(1000))` on non-Fermi `gt215_pmu_send()` while keeping the bounded `100 ms` Fermi `gt215_pmu_recv()` loop and waiting for IMEM/DMEM scrubbers on PDAEMON reset (`rc4`).
   - **`0019`**: Replaces spurious `WARN_ON(1)` in `gf119_head_state()` on uninitialized Optimus muxless heads with `nvkm_debug()`.
 
-### Fermi DDR3 `fexec` Memory Reclocking (`0014`–`0018`, `rc3`–`rc10`)
+### Fermi DDR3 `fexec` Memory Reclocking (`0014`–`0018`)
 - **Standalone `fuc3`/`fuc4` Resident Interpreter (`0016`, `0018`, `rc3`–`rc8`)**:
   - Assembled standalone `envyas` `fexec` firmware supporting unshifted `GF119` (`fuc4`) I/O alongside `GF100..GF116` (`fuc3`), moved `WAIT_VBLANK` inside `fexec`, added `SCRATCH3` DMEM-offset diagnostics and bounded `MMIO_CTRL` waits, cleared `SCRATCH3` on error, programmed `GF119` `0x132020` `REFPLL`, and gated `0x100b0c` to `chipset < 0xd0`.
 - **NVIDIA `390.157` Ground-Truth DDR3 Alignment (`0018`, `rc9`)**:
@@ -55,6 +55,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - RMW-preserved `0x62c000[7:0]` (`NVD0` Display ISO Pause/Unpause) and matched `_nv015937rm` `GF119` active-display `0x100c00`/`0x61c140` arbiter handling (`t24 << 22`, written post-`FBIO` calibration) (`rc14`).
   - Fixed `rc14` `0x100c00` clobbering on active-display `GF119` (`0018`, `rc15`): write **only** `0x61c140` (never `0x100c00`) when `gf119_disp` is active, matching `_nv015937rm` (`0x2f993c` vs `0x2f9a63`) verified via full Ghidra analysis of `390.157`.
   - Guarded `nvkm_pstate_work()` and `gf100_clk_prog*()` (`0010`, `rc15`) against Optimus runtime-suspend (`D3cold`) races (`pm_runtime_get_if_in_use()` + early `0xffffffff` bailout on `0x137100` / `0x137250+idx*4`).
+  - Fixed `GF106` / pre-`0xd0` `0x10f668[31]` numeric DQS delay loss across `DDR3` upclock/downclock round trips (`0018`, final `3.1.0`): stopped clearing `0x10f668[31]` on `chipset < 0xd0`, latched the boot-time `0x10f668` state via `fexec_boot_668`, only emitted `DLL-OFF` `0x10f668` writes on change, and removed the forced `0x00090000` bits in `0x100c00` on `< 0xd0` (matching NVIDIA `390.157` `0x04000124` on `GF106M`), backed by the live-boot `Dell XPS L702X` `324 -> 900 -> 324` round-trip regression test (`test_gf106m_l702x_roundtrip_324_900_324_live_boot`) in `testing/test_fermi_golden.py`.
 
 ### Tooling & Documentation
 - Added `-d|--desktop`, `--vt N`, `--modprobe-args`/`--`, and `-h|--help` to `tools/reload_nouveau.sh`.

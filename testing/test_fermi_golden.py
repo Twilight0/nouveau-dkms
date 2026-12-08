@@ -343,7 +343,8 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
     else:
         lo135_09 = lo_09
         lo135_b3 = lo_b3
-    en_668 = live_regs.get("en_668", ((cur_668 & 0x80000000) != 0) or (lo135_09 != lo_09) or (lo135_b3 != lo_b3))
+    boot_668 = live_regs.get("boot_668", cur_668)
+    en_668 = live_regs.get("en_668", ((boot_668 & 0x80000000) != 0) or (lo135_09 != lo_09) or (lo135_b3 != lo_b3))
 
     is_high = (not cfg["ramcfg_10_02_01"]) and (not (cfg["ramcfg_10_05"] or cfg["ramcfg_10_06"]))
     from_high = cur > 450000
@@ -370,7 +371,7 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
     new_60c = (cur_60c & ~0x10000000) | (0x10000000 if f60c_28 else 0)
     new_614 = (cur_614 | 0x100) if cfg["ramcfg_10_02_01"] else (cur_614 & ~0x100)
     new_610 = (cur_610 | 0x100) if cfg["ramcfg_10_02_02"] else (cur_610 & ~0x100)
-    new_c00 = (old_c00 & ~0x08000000) | (0x00090000 if chipset < 0xd0 else 0) | (0x08000000 if cfg["ramcfg_10_02_01"] else 0)
+    new_c00 = (old_c00 & ~0x08000000) | (0x08000000 if cfg["ramcfg_10_02_01"] else 0)
     if cfg["ramcfg_timing"] != 0xff and cfg.get("timing_10_24", 0xff) != 0xff:
         t24 = cfg["timing_10_24"] & 0x7
         new_614 = (new_614 & ~0x70000000) | (t24 << 28)
@@ -510,7 +511,8 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
                 (cfg["ramcfg_10_03_0f"] << 16) |
                 cfg.get("ramcfg_10_09_0f", 0)
             )
-            wr(0x10f668, r668)
+            if r668 != cur_668:
+                wr(0x10f668, r668)
         wr(0x10f824, (cur_824 & 0xffff0000) | 0x79e7)
         nsec(13520)
         wr(0x137370, fbpa_mask)
@@ -606,7 +608,7 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
         wr(0x10f910, 0x2000)
         wr(0x10f914, 0x2000)
         wr(0x10f658, 0)
-        if en_668:
+        if en_668 and chipset >= 0xd0:
             wr(0x10f668, cur_668 & ~0x80000000)
         for i in range(16):
             if not (fbpa_mask & (1 << i)):
@@ -636,7 +638,8 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
                 (cfg["ramcfg_10_03_0f"] << 16) |
                 cfg.get("ramcfg_10_09_0f", 0)
             )
-            wr(0x10f668, r668)
+            if r668 != cur_668:
+                wr(0x10f668, r668)
         wr(0x10f910, 0)
         wr(0x10f914, 0)
         wr(0x10f824, (cur_824 & 0xffff0000) | 0x7867)
@@ -950,6 +953,64 @@ class TestFermiGoldenScripts(unittest.TestCase):
         self.assertIsNotNone(sol_lo)
         self.assertEqual((sol_hi[3] << 16) | (sol_hi[1] << 8) | sol_hi[2], 0x0002230b)
         self.assertEqual(sol_lo[4], 324000)
+
+    def test_gf106m_l702x_roundtrip_324_900_324_live_boot(self):
+        """Dell XPS L702X 324 -> 900 -> 324 round trip from the live untouched boot MMIO
+        (NvFermiMemReclock=false, 2026-12-08).  Regression for the black-screen fence hang:
+        rc11..rc15 cleared 0x10f668[31] on the upclock and never restored it, leaving
+        324 MHz DLL-OFF without numeric DQS delay (NVIDIA 390.157 never touches 0x10f668
+        on GF106M and writes 0x100c00 = 0x04000124 on 324 -> 900)."""
+        info = self._load_rom("testing/Dell_XPS_L702X_GF106M_70.06.32.00.03_live.rom")
+        d, rp, tp = info["data"], info["rammap_ptr"], info["timing_ptr"]
+        c135 = parse_ramcfg_and_timing(d, rp, tp, 135, 6)
+        c324 = parse_ramcfg_and_timing(d, rp, tp, 324, 6)
+        c900 = parse_ramcfg_and_timing(d, rp, tp, 900, 6)
+        self.assertIsNotNone(c324)
+        self.assertIsNotNone(c900)
+        boot = {
+            "cur_khz": 324000, "fbpa_mask": 0x7, "boot_f658": 0x00918989,
+            0x100c00: 0x0c000124, 0x100b0c: 0x00080028, 0x10f200: 0x00028800,
+            0x10f604: 0xf0000000, 0x10f60c: 0x30000000, 0x10f610: 0x40044f77,
+            0x10f614: 0x40044f77, 0x10f618: 0x00000000, 0x10f658: 0x00918989,
+            0x10f660: 0x00001010, 0x10f668: 0x80000003, 0x10f808: 0x18020024,
+            0x10f824: 0x000219e7, 0x10f830: 0x00000017, 0x10f870: 0xaaaaaaaa,
+            0x10f874: 0x04000000, 0x132000: 0x18010002, 0x132018: 0x00008000,
+            0x137310: 0x81200808, 0x137360: 0x00000003, 0x1373ec: 0x00000909,
+            0x1373f8: 0x00002055,
+            0x110620: 0x33333333, 0x111620: 0x33333333, 0x112620: 0x33333333,
+        }
+        # Step 0: cold bypass -> 324 MHz MPLL (pre-warm); must not rewrite the boot 0x10f668.
+        ops0, _ = simulate_ddr3_step(0xc3, info["plls"], c324, 324000, boot, from_cold_bypass=True,
+                                     cfg_lo=c324, cfg_hi=c900, cfg_boot=c135)
+        w0 = ops_wr_map(ops0)
+        self.assertNotIn(0x10f668, w0)
+        state = dict(boot)
+        for op in ops0:
+            if op[0] == FEXEC_OP_WR32:
+                state[op[1]] = op[2]
+        # Step 1: 324 -> 900 (matches NVIDIA 390.157 L702X trace: 0x100c00 = 0x04000124).
+        state["cur_khz"] = 324000
+        ops_up, _ = simulate_ddr3_step(0xc3, info["plls"], c900, 900000, state, cfg_lo=c324,
+                                       cfg_hi=c900, cfg_boot=c135)
+        w_up = ops_wr_map(ops_up)
+        self.assertNotIn(0x10f668, w_up, "GF106M must keep 0x10f668[31] across the upclock")
+        self.assertEqual(w_up[0x100c00][-1], 0x04000124)
+        self.assertEqual(w_up[0x10f808][-1], 0x56920000)
+        for op in ops_up:
+            if op[0] == FEXEC_OP_WR32:
+                state[op[1]] = op[2]
+        state["cur_khz"] = 902045
+        # Step 2: 900 -> 324 (the transition that preceded the wedge).
+        ops_dn, _ = simulate_ddr3_step(0xc3, info["plls"], c324, 324000, state, cfg_lo=c324,
+                                       cfg_hi=c900, cfg_boot=c135)
+        w_dn = ops_wr_map(ops_dn)
+        self.assertNotIn(0x10f668, w_dn)
+        for op in ops_dn:
+            if op[0] == FEXEC_OP_WR32:
+                state[op[1]] = op[2]
+        self.assertEqual(state[0x10f668], 0x80000003, "numeric DQS delay must survive the round trip")
+        self.assertEqual(state[0x100c00], 0x0c000124)
+        self.assertEqual(state[0x10f808], 0x08020004, "same 324 MHz value NVIDIA 390.157 reads")
 
     def test_gf119_vpceh18fa_two_step_and_forbidden_regs(self):
         """GF119 cold-bypass two-step (405 bypass -> 405 MPLL -> 800 MPLL) + no 0x100b0c."""
@@ -1306,7 +1367,8 @@ class TestFermiGoldenScripts(unittest.TestCase):
             else:
                 lo135_09 = lo_09
                 lo135_b3 = cfg_lo["ramcfg_10_03_0f"]
-            en_668 = live_regs.get("en_668", ((cur_668 & 0x80000000) != 0) or (lo135_09 != lo_09) or (lo135_b3 != cfg_lo["ramcfg_10_03_0f"]))
+            boot_668 = live_regs.get("boot_668", cur_668)
+            en_668 = live_regs.get("en_668", ((boot_668 & 0x80000000) != 0) or (lo135_09 != lo_09) or (lo135_b3 != cfg_lo["ramcfg_10_03_0f"]))
             mr0 = live_regs.get(0x10f300, 0x00001420)
             mr1 = live_regs.get(0x10f304, 0x00000000)
             mr2 = live_regs.get(0x10f320, 0x00200080)

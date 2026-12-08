@@ -59,6 +59,12 @@ fi
 %{_prefix}/lib/modules-load.d/nouveau.conf
 
 %changelog
+* Tue Dec 08 2026 Twilight0 <twilight0@vivaldi.net> - 3.1.0-1
+- Release v3.1.0: PTHERM slowdown & topology-aware XBAR/MCLK order (0010), ABI16/PWM/HDMI/Blend/CorrErr/PPWR/compat fixes (0003..0009), Optimus D3cold RPM guards (0010), generic GF100..GF119 VBIOS-driven DDR3 fexec with NVD0 0x62c000/0x61c140 & GF106 0x10f668[31]/0x100c00 round-trip fixes (0018), and 1221-ROM golden test suite.
+
+* Sun Nov 29 2026 Twilight0 <twilight0@vivaldi.net> - 3.0.0-1
+- Release v3.0.0: Generic VBIOS-driven DDR3 fexec reclocking (0018) and unprivileged hardware PPWR sysfs telemetry (0019).
+
 * Wed Nov 25 2026 Twilight0 <twilight0@vivaldi.net> - 2.4.2-1
 - Release v2.4.2: Honor drm.edid_firmware / debugfs edid_override in nouveau_connector_detect() (0017) for displays with missing/broken EDID.
 

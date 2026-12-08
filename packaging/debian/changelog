@@ -1,12 +1,25 @@
 nouveau-dkms (3.1.0-1) unstable; urgency=medium
 
   * Release v3.1.0:
-    - Modern DRM per-process fdinfo telemetry (0007) and PMU sysfs (0006).
-    - AC/DC PCIe Gen1/Gen2 scaling & battery 07 P-state cap (0010).
-    - GF119 Optimus cold-boot WARN_ON fix (0019) and Phase 2 GF119
-      DDR3 MCLK reclocking under NvFermiMemReclock=true (0018).
+    - Universal fixes: DRM per-process fdinfo telemetry (0007), PMU PPWR
+      sysfs busyness with 5 s wrap/S3 re-prime (0006), idle channel before
+      ENGOBJ destroy in abi16 (0008), fan PWM readback bit-31 mask (0009),
+      HDMI AVI ITC=1 & primary/cursor blend_mode property (0003), Linux
+      6.18+ workqueue shim (0004), and PCIe CorrErr W1C clear (0005).
+    - Fermi PTHERM/CLK/PMU/Disp stabilization (0010, 0011, 0013, 0019):
+      FSRM slowdown brackets with VBIOS PTIMER settle waits, topology-aware
+      XBAR/MCLK order, DISPCLK active pclk floor, AC/DC PCIe Gen1/Gen2 +
+      battery P-state 07 cap, Optimus D3cold RPM/0xffffffff guards in
+      nvkm_pstate_work()/gf100_clk_prog*(), non-Fermi wait_event_timeout,
+      and L702X-scoped 0f VID floor (0013).
+    - Generic VBIOS-driven DDR3 fexec reclocking (0018, GF100..GF116, GF108,
+      & GF119 NVD0 under opt-in NvFermiMemReclock=true): standalone fuc3/fuc4
+      interpreter, mid-band 451..750 MHz DDR3 support, GF119 REFPLL mux /
+      0x62c000 RMW / 0x61c140-only arbiter, GF106/pre-0xd0 0x10f668[31]
+      numeric DQS delay & 0x100c00 RMW preservation across downclock round
+      trips, and the 1,221-ROM / 390-transition C-vs-Python golden test suite.
 
- -- Twilight0 <twilight0@vivaldi.net>  Wed, 02 Dec 2026 19:16:00 +0200
+ -- Twilight0 <twilight0@vivaldi.net>  Tue, 08 Dec 2026 16:00:00 +0200
 
 nouveau-dkms (3.0.0-1) unstable; urgency=medium
 
