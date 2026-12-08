@@ -1,4 +1,4 @@
-# nouveau-dkms (`v3.1.0`)
+# nouveau-dkms (`v3.1.1`)
 
 Out-of-tree **Nouveau DKMS kernel module** providing core, shader, voltage, PCIe link, and generic VBIOS-driven Fermi DDR3 memory reclocking (`GF100`–`GF119`), S3 suspend/resume recovery, live TTM/sysfs telemetry, vertical blanking synchronization, and multi-kernel support across Linux 6.18 through 7.3.
 

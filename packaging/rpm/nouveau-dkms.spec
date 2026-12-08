@@ -1,5 +1,5 @@
 Name:           nouveau-dkms
-Version:        3.1.0
+Version:        3.1.1
 Release:        1%{?dist}
 Summary:        Nouveau out-of-tree module with dynamic Fermi reclocking (DKMS)
 License:        GPL-2.0-only
@@ -59,6 +59,9 @@ fi
 %{_prefix}/lib/modules-load.d/nouveau.conf
 
 %changelog
+* Tue Dec 08 2026 Twilight0 <twilight0@vivaldi.net> - 3.1.1-1
+- Restore 0x02000000 (READINC) on 0x10a1c0 in gt215_pmu_recv() (0011) to fix Kepler (GK104) MEMX PMU reply timeouts (-110).
+
 * Tue Dec 08 2026 Twilight0 <twilight0@vivaldi.net> - 3.1.0-1
 - Release v3.1.0: PTHERM slowdown & topology-aware XBAR/MCLK order (0010), ABI16/PWM/HDMI/Blend/CorrErr/PPWR/compat fixes (0003..0009), Optimus D3cold RPM guards (0010), generic GF100..GF119 VBIOS-driven DDR3 fexec with NVD0 0x62c000/0x61c140 & GF106 0x10f668[31]/0x100c00 round-trip fixes (0018), and 1221-ROM golden test suite.
 

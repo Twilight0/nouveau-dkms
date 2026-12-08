@@ -185,8 +185,7 @@ diff -ruN a/nvkm/subdev/pmu/gt215.c b/nvkm/subdev/pmu/gt215.c
 +	}
  
  	/* read the packet */
--	nvkm_wr32(device, 0x10a1c0, 0x02000000 | (((addr & 0x07) << 4) +
-+	nvkm_wr32(device, 0x10a1c0, 0x01000000 | (((addr & 0x07) << 4) +
+ 	nvkm_wr32(device, 0x10a1c0, 0x02000000 | (((addr & 0x07) << 4) +
  				pmu->recv.base));
  	process = nvkm_rd32(device, 0x10a1c4);
  	message = nvkm_rd32(device, 0x10a1c4);

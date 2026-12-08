@@ -1,3 +1,13 @@
+nouveau-dkms (3.1.1-1) unstable; urgency=medium
+
+  * Release v3.1.1-rc1:
+    - Restore 0x02000000 (READINC) on 0x10a1c0 in gt215_pmu_recv() (0011) so
+      Kepler (GK104) and other MEMX-based GPUs auto-increment across 4-word PMU
+      reply reads instead of reading "MEMX" (0x584d454d) four times and timing
+      out (-110).
+
+ -- Twilight0 <twilight0@vivaldi.net>  Tue, 08 Dec 2026 19:01:00 +0200
+
 nouveau-dkms (3.1.0-1) unstable; urgency=medium
 
   * Release v3.1.0:

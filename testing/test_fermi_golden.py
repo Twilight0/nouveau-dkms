@@ -846,6 +846,15 @@ class TestFermiGoldenScripts(unittest.TestCase):
         self.assertIn("0x612004", added)
         self.assertIn("0x10f60c, new_60c", added)
 
+    def test_0011_gt215_pmu_recv_readinc_preserved(self):
+        """gt215_pmu_recv must keep 0x02000000 READINC on 0x10a1c0 so Kepler/Tesla MEMX replies auto-increment."""
+        patch_path = os.path.join(REPO_ROOT, "patches/0011-drm-nouveau-fermi-pdaemon-fuc3-bootstrap.patch")
+        with open(patch_path, "r") as f:
+            p0011 = f.read()
+        self.assertNotIn("-	nvkm_wr32(device, 0x10a1c0, 0x02000000", p0011)
+        self.assertIn(" 	nvkm_wr32(device, 0x10a1c0, 0x02000000 | (((addr & 0x07) << 4) +", p0011)
+        self.assertIn("+	if (device->card_type < NV_C0) {", p0011)
+
     def test_gf108_quadro600_exact_diff_vs_nvidia_390_157(self):
         """Bit-for-bit verification of blocks 20, 28, 54 vs captured NVIDIA 390.157 trace."""
         if not os.path.exists(Q600_TRACE):

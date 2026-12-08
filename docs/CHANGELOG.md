@@ -4,6 +4,16 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 
 ---
 
+## [3.1.1] - 2026-12-08 (through v3.1.1-rc1)
+
+### Fixes
+- **Restore `0x02000000` (`READINC`) in `gt215_pmu_recv()` (`0011`)**:
+  - Reverted an unintentional change in `patches/0011-drm-nouveau-fermi-pdaemon-fuc3-bootstrap.patch` (`nvkm/subdev/pmu/gt215.c`) that wrote `0x01000000` (`WRITEINC`) instead of `0x02000000` (`READINC`) to `0x10a1c0` before reading 4-word `MEMX` reply packets from `0x10a1c4`.
+  - Verified against NVIDIA proprietary `NVE4` (`GK104` `10de:11b6`) hardware `mmiotrace`, where every PMU DMEM read uses `0x0200xxxx` and `0x10a580` is unused; fixes `pmu: MEMX 584d454d 584d454d 584d454d 584d454d` / `pmu reply timeout` (`-110`) regressions on Kepler (`GK104` GDDR5) and other non-Fermi GPUs using `PROC_MEMX`.
+  - Added `test_0011_gt215_pmu_recv_readinc_preserved` to `testing/test_fermi_golden.py`.
+
+---
+
 ## [3.1.0] - 2026-12-08
 
 ### Universal & General Nouveau Fixes (`0001`–`0009`)
