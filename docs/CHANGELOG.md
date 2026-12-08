@@ -4,7 +4,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 
 ---
 
-## [3.1.0] - 2026-12-07 (through v3.1.0-rc14)
+## [3.1.0] - 2026-12-08 (through v3.1.0-rc15)
 
 ### Universal & General Nouveau Fixes (`0001`–`0009`)
 - **Modern Per-Process DRM Telemetry (`0006`, `0007`)**:
@@ -53,6 +53,8 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - Added `testing/test_fermi_golden.py` and `testing/test_fermi_fexec_c.c`: bit-for-bit Quadro 600 golden block checks, compiled real-C emitter parity across `390` transitions, and full 3-way DDR3 simulation across `1221` Fermi VBIOSes (`129` multi-pstate DDR3 boards).
   - Added `gf100_ram_has_active_head()` dynamic display-pause guard (`rc12`) for unquirked Optimus laptops, scoped `0x67` (`1030 mV`) `0f` voltage floor in `0013` strictly to Dell XPS L702X, returned `config=NvFermiMemReclock=true` to opt-in in `nouveau.conf` (`rc12`), and moved `GF119` (`chipset >= 0xd0`) `phy_tgt` emission before `0x100750`/`0x100710` `FBIO` calibration and `fexec_unblock()` (`rc13`).
   - RMW-preserved `0x62c000[7:0]` (`NVD0` Display ISO Pause/Unpause) and matched `_nv015937rm` `GF119` active-display `0x100c00`/`0x61c140` arbiter handling (`t24 << 22`, written post-`FBIO` calibration) (`rc14`).
+  - Fixed `rc14` `0x100c00` clobbering on active-display `GF119` (`0018`, `rc15`): write **only** `0x61c140` (never `0x100c00`) when `gf119_disp` is active, matching `_nv015937rm` (`0x2f993c` vs `0x2f9a63`) verified via full Ghidra analysis of `390.157`.
+  - Guarded `nvkm_pstate_work()` and `gf100_clk_prog*()` (`0010`, `rc15`) against Optimus runtime-suspend (`D3cold`) races (`pm_runtime_get_if_in_use()` + early `0xffffffff` bailout on `0x137100` / `0x137250+idx*4`).
 
 ### Tooling & Documentation
 - Added `-d|--desktop`, `--vt N`, `--modprobe-args`/`--`, and `-h|--help` to `tools/reload_nouveau.sh`.

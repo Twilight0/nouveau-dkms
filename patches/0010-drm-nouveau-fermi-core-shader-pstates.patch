@@ -14,10 +14,11 @@ diff -ruN -x '*.rej' -x '*.orig' a/include/nvkm/subdev/clk.h b/include/nvkm/subd
 diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
 --- a/nvkm/subdev/clk/base.c	2026-06-12 01:03:26.000000000 +0300
 +++ b/nvkm/subdev/clk/base.c	2026-12-05 00:02:16.216111925 +0200
-@@ -29,6 +29,7 @@
+@@ -29,6 +29,8 @@
  #include <subdev/bios/perf.h>
  #include <subdev/bios/vpstate.h>
  #include <subdev/fb.h>
++#include <linux/pm_runtime.h>
 +#include <subdev/pci.h>
  #include <subdev/therm.h>
  #include <subdev/volt.h>
@@ -323,15 +324,26 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base
  	}
  
  	return nvkm_cstate_prog(clk, pstate, NVKM_CLK_CSTATE_HIGHEST);
-@@ -301,6 +565,7 @@
+@@ -301,10 +566,17 @@
  {
  	struct nvkm_clk *clk = container_of(work, typeof(*clk), work);
  	struct nvkm_subdev *subdev = &clk->subdev;
++	struct device *dev = subdev->device->dev;
 +	int prev_pwrsrc = clk->pwrsrc;
- 	int pstate;
+-	int pstate;
++	int pstate, rpm;
  
  	if (!atomic_xchg(&clk->waiting, 0))
-@@ -316,17 +581,32 @@
+ 		return;
++	rpm = dev ? pm_runtime_get_if_in_use(dev) : -EINVAL;
++	if (rpm == 0) {
++		wake_up_all(&clk->wait);
++		return;
++	}
+ 	clk->pwrsrc = power_supply_is_system_supplied();
+ 
+ 	nvkm_trace(subdev, "P %d PWR %d U(AC) %d U(DC) %d A %d T %d°C D %d\n",
+@@ -316,18 +590,37 @@
  		pstate = (pstate < 0) ? clk->astate : pstate;
  		pstate = min(pstate, clk->state_nr - 1);
  		pstate = max(pstate, clk->dstate);
@@ -363,8 +375,13 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base
 +	} else {
 +		nvkm_clk_vc_poll(clk);
  	}
++	if (rpm > 0) {
++		pm_runtime_mark_last_busy(dev);
++		pm_runtime_put_autosuspend(dev);
++	}
  
  	wake_up_all(&clk->wait);
+ }
 @@ -428,6 +708,12 @@
  	pstate->pcie_width = perfE.pcie_width;
  	cstate = &pstate->base;
@@ -1183,12 +1200,19 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/gf100.c b/nvkm/subdev/clk/gf1
  static void
  gf100_clk_prog_0(struct gf100_clk *clk, int idx)
  {
-@@ -355,11 +833,36 @@
+@@ -355,11 +833,43 @@
  gf100_clk_prog_1(struct gf100_clk *clk, int idx)
  {
  	struct nvkm_device *device = clk->base.subdev.device;
 +	struct gf100_therm_save th = { .on = false };
-+	bool chg = !!(nvkm_rd32(device, 0x137100) & (1 << idx));
++	u32 mux = nvkm_rd32(device, 0x137100);
++	bool chg;
++
++	if (mux == 0xffffffff) {
++		clk->mux_stuck |= BIT(idx);
++		return;
++	}
++	chg = !!(mux & (1 << idx));
 +
 +	if (chg)
 +		gf100_therm_enter(clk, idx, &th);
@@ -1292,13 +1316,15 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/gf100.c b/nvkm/subdev/clk/gf1
  	}
  }
  
-@@ -409,13 +925,25 @@
+@@ -409,13 +931,27 @@
  {
  	struct gf100_clk_info *info = &clk->eng[idx];
  	struct nvkm_device *device = clk->base.subdev.device;
 +	struct gf100_therm_save th = { .on = false };
 +	u32 cur = nvkm_rd32(device, 0x137250 + (idx * 0x04));
 +
++	if (cur == 0xffffffff)
++		return;
 +	if ((idx == 0 || idx == 7) &&
 +	    (cur & 0x00003f3f) != (info->mdiv & 0x00003f3f))
 +		gf100_therm_enter(clk, idx, &th);
@@ -1318,7 +1344,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/gf100.c b/nvkm/subdev/clk/gf1
  	struct {
  		void (*exec)(struct gf100_clk *, int);
  	} stage[] = {
-@@ -425,17 +953,55 @@
+@@ -425,17 +961,59 @@
  		{ gf100_clk_prog_3 }, /* (maybe) select pll mode */
  		{ gf100_clk_prog_4 }, /* final divider */
  	};
@@ -1328,6 +1354,8 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/gf100.c b/nvkm/subdev/clk/gf1
 +	bool hf_dn = clk->hub01_alt_on && (!clk->eng[8].freq || !clk->hub01_alt_want);
  	int i, j;
  
++	if (nvkm_rd32(device, 0x137100) == 0xffffffff)
++		return -ENODEV;
 +	clk->mux_stuck = 0;
 +	if (hf_dn && (mask & BIT(2)) && !(mask & BIT(8)))
 +		gf100_hub01_alt_leave(clk);
@@ -1349,6 +1377,8 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/gf100.c b/nvkm/subdev/clk/gf1
 +			if (i == 4 && e == 8 && clk->hub01_alt_on)
 +				continue;
 +			stage[i].exec(clk, e);
++			if (clk->mux_stuck && nvkm_rd32(device, 0x137100) == 0xffffffff)
++				return -ENODEV;
 +			if (hf_up && i == 3 && e == 2)
 +				gf100_hub01_alt_apply(clk);
  		}

@@ -1065,7 +1065,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  	bool ddr3_skip_logged;
  };
  
-@@ -139,37 +131,738 @@
+@@ -139,37 +131,736 @@
  
  
  /******************************************************************************
@@ -1784,10 +1784,8 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +		fexec_wait(s, 0x100710, 0x80000000, 0x80000000);
 +	}
 +
-+	if (gf119_disp && new_c00 != old_c00) {
-+		fexec_wr32(s, 0x100c00, new_c00);
++	if (gf119_disp && new_c00 != old_c00)
 +		fexec_wr32(s, 0x61c140, new_c00);
-+	}
 +
 +	fexec_unblock(s);
 +	fexec_nsec(s, 13520);

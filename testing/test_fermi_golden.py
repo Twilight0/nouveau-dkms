@@ -718,7 +718,6 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
         wait(0x100710, 0x80000000, 0x80000000)
 
     if gf119_disp and new_c00 != old_c00:
-        wr(0x100c00, new_c00)
         wr(0x61c140, new_c00)
 
     ops.append((FEXEC_OP_UNBLOCK,))
@@ -1002,7 +1001,7 @@ class TestFermiGoldenScripts(unittest.TestCase):
         # Must set 0x10f60c[28]=1 on upper range even when boot cur_60c=0x20000040, AND keep 0x1373f8[2]=1
         self.assertEqual(w2[0x10f60c][-1], 0x30000040)
         self.assertEqual(w2[0x1373f8][-1] & 0x5, 0x4)
-        self.assertEqual(w2[0x100c00][-1], 0x05000124)
+        self.assertNotIn(0x100c00, w2)
         self.assertEqual(w2[0x61c140][-1], 0x05000124)
         # VBIOS rammap[+0x0b] 0x04 -> 0x4f MUST update 0x10f440, rammap[+0x0a] updates 0x10f444
         self.assertEqual(w2[0x10f440][0], 0x22f80410)
