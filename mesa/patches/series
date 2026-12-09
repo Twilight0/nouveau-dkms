@@ -1,0 +1,10 @@
+# mesa-aliveos patch series
+#
+# One file name per line, applied in order with -p1 --fuzz=0 by:
+#   make -C mesa check
+#
+# Naming: NNNN-subsystem-short-description.patch
+# Keep the queue small and every patch upstreamable.
+#
+# Example:
+# 0001-nvc0-restore-zbuffer-compression.patch

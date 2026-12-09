@@ -1,0 +1,55 @@
+# Maintainer: iamdevpaul <iamdevpaul@outlook.com>
+pkgname=mesa-aliveos
+pkgver=26.3.1
+pkgrel=1
+pkgdesc='Mesa with the nouveau-dkms patch queue (nvc0/NVK/Zink focus)'
+arch=('x86_64')
+url='https://github.com/paulthedev/nouveau-dkms'
+license=('MIT')
+depends=(
+  'libdrm' 'libglvnd' 'libx11' 'libxext' 'libxdamage' 'libxfixes'
+  'libxxf86vm' 'libxcb' 'libxshmfence' 'libelf' 'llvm-libs' 'lm_sensors'
+  'zstd' 'expat' 'zlib' 'wayland'
+)
+makedepends=(
+  'meson' 'ninja' 'python-mako' 'python-yaml' 'glslang'
+  'wayland-protocols' 'libxrandr'
+)
+provides=('mesa' 'vulkan-intel' 'vulkan-nouveau' 'opengl-driver')
+conflicts=('mesa' 'vulkan-intel' 'vulkan-nouveau')
+options=('!strip')
+source=("https://archive.mesa3d.org/mesa-$pkgver.tar.xz")
+sha256sums=('4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961')
+
+prepare() {
+  cd "$srcdir"
+  local p
+  if [[ -s "$startdir/patches/series" ]]; then
+    while IFS= read -r p; do
+      p="${p%%#*}"
+      p="${p//[[:space:]]/}"
+      [[ -z "$p" ]] && continue
+      patch --fuzz=0 -Np1 -d "mesa-$pkgver" -i "$startdir/patches/$p"
+    done < "$startdir/patches/series"
+  fi
+}
+
+build() {
+  meson setup build "$srcdir/mesa-$pkgver" \
+    --prefix=/usr \
+    --buildtype=release \
+    -Dplatforms=x11,wayland \
+    -Dgallium-drivers=nouveau,iris,zink,llvmpipe \
+    -Dvulkan-drivers=nouveau,intel \
+    -Dglx=dri \
+    -Degl=enabled \
+    -Dgles2=enabled \
+    -Dgles1=disabled \
+    -Dllvm=enabled \
+    -Dshared-glapi=enabled
+  ninja -C build
+}
+
+package() {
+  DESTDIR="$pkgdir" meson install -C build
+}

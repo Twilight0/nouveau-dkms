@@ -12,6 +12,8 @@ all:
 	@echo "  make test-compile - Compile nouveau.ko against installed kernel headers"
 	@echo "  make install      - Install module sources, binaries, and configs to DESTDIR"
 	@echo "  make dkms-install - Install sources/configs and build+install via DKMS (root)"
+	@echo "  make mesa-check   - Apply mesa/patches/series to the pinned Mesa tarball"
+	@echo "  make mesa-build   - Build the patched Mesa tree"
 	@echo "  make clean        - Clean build artifacts"
 
 src-prep:
@@ -69,7 +71,13 @@ dkms-install: install
 	dkms build $(PKGNAME)/$(VERSION) --force
 	dkms install $(PKGNAME)/$(VERSION) --force
 
+mesa-check:
+	$(MAKE) -C mesa check
+
+mesa-build:
+	$(MAKE) -C mesa build
+
 clean:
 	rm -rf build/ *.pkg.tar.zst *.deb *.rpm
 
-.PHONY: all src-prep regen-patch check test-compile install dkms-install clean
+.PHONY: all src-prep regen-patch check test-compile install dkms-install mesa-check mesa-build clean
