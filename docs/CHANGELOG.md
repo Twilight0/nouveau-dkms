@@ -4,6 +4,28 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 
 ---
 
+## [Unreleased] — Fermi/Maxwell 1 dynamic reclocking (2026-12-09)
+
+### In-Kernel Dynamic Clock Governor (universal `0006`, replaces the Fermi-only userspace daemon)
+- **Policy moved into the driver** (`nouveau_drm.c`, `nouveau_drv.h`, folded into the universal PPWR telemetry patch):
+  - The kernel now scales pstates from the hardware PPWR busy counters (`GR`/`CE`), with an idle hold-down, thermal hysteresis and a runtime-resume self-heal. This replaces `nouveau-dynclockd.py`, which was the only out-of-kernel governor (Fermi).
+  - Scope is explicit: **Fermi (`NV_C0`) and Maxwell 1 (`GM10x`, chipset `0x110..0x11f`)**. Kepler (`NV_E0`) is left for its generation module; Maxwell 2 (`GM100`, chipset `>= 0x120`) and newer load signed ACR/PMU images and are deliberately excluded.
+  - Pstates are selected generically from the VBIOS table by `(memory, core)` order (lowest / highest / one-step floor), not hardcoded IDs; the Fermi `0x10` overclock state is never a default target.
+  - High-refresh display floor: when a CRTC runs `> 135 MHz` pixel clock or `>= 100 Hz`, idle holds the first state above the lowest (Fermi laptops drive the panel themselves; muxless parts have no CRTCs).
+  - Tunable at runtime: `config=NvDynClkGovUpBusy=`, `NvDynClkGovIdleMs=`, `NvDynClkGovPollMs=` (default 250 ms), `NvDynClkGovTempC=`; disabled with `NvDynClkGov=false`.
+  - A runtime-resume wake is treated as client activity: the governor requests the top state immediately and holds a 2 s boost window, so the first frames after idle are not clock-starved (~0.1 s instead of the previous ~2–3 s ramp).
+- **Resume-safe pstate restore** (same patch):
+  - `nvkm_pstate_work()` returns early when `pm_runtime_get_if_in_use() == 0`, which is true for the whole `->runtime_resume()` callback. The debugfs `pstate` node kept showing the requested state as selected while the hardware stayed at the boot clock (`405 MHz` core / `810 MHz` memory instead of `0f`).
+  - A delayed work takes a usage reference and re-issues `nvkm_clk_pwrsrc()` 100 ms after runtime/S3 resume, and restarts the governor; both are cancelled on suspend/unload.
+
+### Maxwell 1 (`GM107`/`GM108`) Generation Module (`0030`)
+- **GM108 PTherm fallback (`0030`)**:
+  - `g84_temp_get()` only reports a temperature when fuse strap `0x1a8` reads `1`. On GM108 (`10de:1347` / Lenovo `17aa:504d`) the strap reads `0` although the PTherm sensor is present: BAR0 `0x20400` reports 42–43 °C at idle.
+  - `gm107_temp_get()` keeps the fuse path, then falls back to a sanity-checked `0x20400` read (`0`, `0xffffffff`, `0 °C` and `>150 °C` rejected, so a chip without a sensor still returns `-ENODEV`). This un-hides hwmon `temp1_input` and gives nvkm a real `clk->temp` instead of the `90 °C` default.
+  - Verified: governor reports `state=0f measured_core=1063 measured_mem=2002` under load.
+
+---
+
 ## [3.1.1] - 2026-12-08 (through v3.1.1-rc1)
 
 ### Fixes
@@ -19,7 +41,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 ### Universal & General Nouveau Fixes (`0001`–`0009`)
 - **Modern Per-Process DRM Telemetry (`0006`, `0007`)**:
   - Wired `drm_show_fdinfo` into `nouveau_driver_fops` (`nouveau_drm.c`), exposing `drm-total-vram`, `drm-shared-vram`, `drm-active-vram`, `drm-resident-vram`, and `drm-total-gtt` in `/proc/<pid>/fdinfo/*` for `nvtop` / `nouveau-ctrl`.
-  - Moved `pmu-hw-busy-sysfs` to universal slot `0006` with an explicit `device->pmu != NULL` guard (`GF117` has `.pmu = NULL`) and kept `0x10a504..0x10a54c` busyness counters conflict-free across non-Fermi PMU paths.
+  - Moved the `PPWR` busy telemetry to universal slot `0006` with an explicit `device->pmu != NULL` guard (`GF117` has `.pmu = NULL`) and kept `0x10a504..0x10a54c` busyness counters conflict-free across non-Fermi PMU paths.
 - **Idle Channel Before ENGOBJ Destruction (`0008-drm-nouveau-abi16-idle-channel-before-engobj-del.patch`)**:
   - Synchronizes `nouveau_sched_wait_idle(obj->chan->sched)` and `nouveau_channel_idle(obj->chan->chan)` in `nouveau_abi16_ioctl_del()` before `nvif_object_dtor(&obj->engobj)` to prevent Chromium/Electron `HUB`/`CTXCTL` `PAGE_NOT_PRESENT` faults at channel teardown.
 - **Thermal Fan PWM Readback Mask (`0009-drm-nouveau-therm-mask-pwm-update-bit.patch`)**:
@@ -31,7 +53,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - Maps `system_unbound_wq` to `system_dfl_wq` on Linux `6.18+`, eliminating the `nv50_disp_atomic_commit_work` deprecated workqueue warning.
 - **PCIe `CorrErr` W1C Clear (`0005-drm-nouveau-hardware-quirk-subsystem.patch`, `rc12`)**:
   - Clears `PCI_EXP_DEVSTA_CED` after `nvkm_pcie_set_link()` speed switches so `lspci` / AER logs no longer keep stale `CorrErr+` flags latched.
-- **`PPWR` 31-Bit Wrap & S3 Resume Hardening (`0006-drm-nouveau-pmu-hw-busy-sysfs.patch`, `rc12`)**:
+- **`PPWR` 31-Bit Wrap & S3 Resume Hardening (`0006-drm-nouveau-pmu-busy-telemetry-and-governor.patch`, `rc12`)**:
   - Hardens `nouveau_hw_busy_sample()` with a `5 s` `ktime_get_mono_fast_ns()` staleness re-prime and counter-reset anomaly guard against 31-bit counter wraps and S3 resume resets.
 
 ### Fermi Core, Shader, Display & Thermal Stabilization (`0010`, `0011`, `0019`)

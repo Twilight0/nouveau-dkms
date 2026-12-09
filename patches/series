@@ -1,10 +1,9 @@
-# nouveau-dkms modular patch series
 0001-drm-nouveau-bo-enforce-256b-alignment.patch
 0002-drm-nouveau-ttm-vram-accounting-debugfs.patch
 0003-drm-nouveau-display-120hz-and-backlight.patch
 0004-drm-nouveau-compat-shims.patch
 0005-drm-nouveau-hardware-quirk-subsystem.patch
-0006-drm-nouveau-pmu-hw-busy-sysfs.patch
+0006-drm-nouveau-pmu-busy-telemetry-and-governor.patch
 0007-drm-nouveau-drm-show-fdinfo.patch
 0008-drm-nouveau-abi16-idle-channel-before-engobj-del.patch
 0009-drm-nouveau-therm-mask-pwm-update-bit.patch
@@ -18,3 +17,4 @@
 0017-drm-nouveau-disp-detect-edid-override-fallback.patch
 0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch
 0019-drm-nouveau-gf119-optimus-head-fix.patch
+0030-drm-nouveau-maxwell1-therm-fuse-fallback.patch

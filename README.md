@@ -12,7 +12,7 @@ Out-of-tree **Nouveau DKMS kernel module** providing core, shader, voltage, PCIe
 
 - **Multi-Kernel Support (Linux 6.18 through 7.3) & Modular Patch Queue**:
   - Centralized multi-kernel compatibility layer (`nouveau_compat.h`) providing version-gated shims for Linux DRM, TTM, MM, and DMA-fence API shifts across Linux 6.18 LTS through 7.3.
-  - Numbered patch queue (`patches/series` and `patches/0001`..`0019`) isolating universal driver improvements from architecture-specific reclocking logic.
+  - Numbered patch queue (`patches/series`, `patches/0001`..`0019` and `0030`) isolating universal driver improvements from architecture-specific reclocking logic.
   - Automated GitHub Actions multi-kernel CI matrix with verified builds for Arch Linux (`.pkg.tar.zst`), Debian/Ubuntu (`.deb`), and Fedora/RHEL (`.rpm`).
   - Early module loading integration via `/usr/lib/modules-load.d/nouveau.conf` to guarantee initialization prior to display manager handoff.
 
@@ -38,10 +38,12 @@ Out-of-tree **Nouveau DKMS kernel module** providing core, shader, voltage, PCIe
 - **Dynamic PCIe Link Scaling**:
   - Scales the x16 PCIe link between Gen1 (2.5 GT/s in P-states `03`/`07`) for reduced idle power and Gen2 (5.0 GT/s in `0f`/`10`) for maximum transfer rates.
 
-- **Two-Stage Dynamic Governor (`nouveau-dynclockd`)**:
-  - Desktop state: scales core and shader clocks between `03` (50 MHz) and `07` (202 MHz) while maintaining memory at 324 MHz for flicker-free desktop operation.
-  - Performance state: scales to `0f` (590/1180/900 MHz @ 1.030 V) when 3D or compute workloads are active.
-  - Thermal and battery management: limits maximum clock state to `07` on battery power and applies thermal throttling at 80 deg C (configurable via `/etc/nouveau-dynclockd.conf`).
+- **In-Kernel Dynamic Governor (`NvDynClkGov`, universal `0006`)**:
+  - Scales between the lowest and highest VBIOS P-State from the hardware `PPWR` `GR`/`CE` busy counters, with a configurable idle hold-down (`NvDynClkGovIdleMs`, default 6 s) and thermal hysteresis (`NvDynClkGovTempC`, default 92 deg C).
+  - Applies to Fermi (`NV_C0`) and Maxwell 1 (`GM107`/`GM108`, chipset `0x110..0x11f`). Maxwell 2+ loads signed ACR/PMU firmware and is intentionally not driven from the host; Kepler is left to its generation module.
+  - P-States are picked from the board's own VBIOS table by `(memory, core)` order (no hardcoded IDs), with the Fermi `0x10` overclock state never targeted by default.
+  - Re-issues the selected P-State after runtime/S3 resume, where `nvkm_pstate_work()` otherwise drops the request while the device is still `RPM_RESUMING`.
+  - The old userspace `nouveau-dynclockd` governor is retired; `nouveau-utils` is now telemetry/control only.
 
 - **Live TTM VRAM & Engine Telemetry (`nouveau-ctrl` & `nouveau-tui`)**:
   - Kernel-level TTM VRAM accounting and `PPWR` engine utilization counters (`sysfs` `gpu_busy_percent`, `gpu_busy_detail`, `mem_info_vram_total`, `mem_info_vram_used`, `drm_show_fdinfo`, plus `VRAM:` in debugfs `pstate`), paired with fan RPM, link status, and temperature monitoring.
@@ -98,15 +100,16 @@ sudo dkms autoinstall
 
 ## Userspace Utilities (`nouveau-utils`)
 
-The userspace governor daemon (`nouveau-dynclockd`), control CLI (`nouveau-ctrl`), and interactive dashboard (`nouveau-tui`) are maintained in the companion repository:
+The control CLI (`nouveau-ctrl`) and interactive dashboard (`nouveau-tui`) are maintained in the companion repository:
 [github.com/Twilight0/nouveau-utils](https://github.com/Twilight0/nouveau-utils)
 
-```bash
-# Enable the clock management daemon
-sudo systemctl enable --now nouveau-dynclockd.service
+Dynamic clock scaling now lives in the kernel (`NvDynClkGov`), so no daemon is required. The companion tools are used for telemetry and manual overrides:
 
+```bash
 # Query clock telemetry via CLI
 nouveau-ctrl status
+
+# Diagnostics / manual override (set NvDynClkGov=false first for a manual lock)
 nouveau-ctrl set auto
 
 # Launch the terminal interface

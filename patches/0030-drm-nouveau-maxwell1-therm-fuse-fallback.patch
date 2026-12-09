@@ -1,0 +1,56 @@
+# Maxwell 1: GM108 PTherm fallback when fuse strap 0x1a8 is clear
+--- a/nvkm/subdev/therm/gm107.c	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/subdev/therm/gm107.c	2026-12-09 19:39:40.973836204 +0530
+@@ -23,6 +23,8 @@
+  */
+ #include "priv.h"
+ 
++#include <subdev/fuse.h>
++
+ static int
+ gm107_fan_pwm_ctrl(struct nvkm_therm *therm, int line, bool enable)
+ {
+@@ -54,6 +56,34 @@
+ 	return therm->subdev.device->crystal * 1000;
+ }
+ 
++static int
++gm107_temp_get(struct nvkm_therm *therm)
++{
++	struct nvkm_device *device = therm->subdev.device;
++	u32 fuse, val;
++
++	/* g84_temp_get() only reports a temperature when fuse strap 0x1a8
++	 * reads 1.  On GM108 that strap reads 0 (verified on a Lenovo 940M,
++	 * 10de:1347 / 17aa:504d) even though the on-die PTherm sensor is
++	 * present: 0x20400 reports a plausible 42-43 C at idle.  Without a
++	 * real temperature nvkm keeps clk->temp at its 90 C default and the
++	 * hwmon temp1 channel is hidden entirely, which also starves the
++	 * userspace governor.
++	 *
++	 * Fall back to a sanity-checked sensor read when the strap does not
++	 * advertise the sensor, so boards with the strap cleared still get
++	 * temperature telemetry; a chip without a sensor reads 0/0xff and
++	 * still reports -ENODEV.
++	 */
++	fuse = nvkm_fuse_read(device->fuse, 0x1a8);
++	val = nvkm_rd32(device, 0x20400);
++	if (fuse == 1)
++		return val;
++	if (val == 0 || val == 0xffffffff || (val & 0xff) == 0 || (val & 0xff) > 150)
++		return -ENODEV;
++	return val;
++}
++
+ static const struct nvkm_therm_func
+ gm107_therm = {
+ 	.init = gf119_therm_init,
+@@ -62,7 +92,7 @@
+ 	.pwm_get = gm107_fan_pwm_get,
+ 	.pwm_set = gm107_fan_pwm_set,
+ 	.pwm_clock = gm107_fan_pwm_clock,
+-	.temp_get = g84_temp_get,
++	.temp_get = gm107_temp_get,
+ 	.fan_sense = gt215_therm_fan_sense,
+ 	.program_alarms = nvkm_therm_program_alarms_polling,
+ };

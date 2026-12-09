@@ -8,16 +8,16 @@ pre-Nova chip generations:
   - Tesla     (0040..0049): GT215..GT218 PDAEMON / host clk reclocking
   - Fermi     (0010..0019): GF100..GF119 core/shader/voltage, resident Falcon DDR3, vblank
   - Kepler    (0020..0029): GK104..GK208 pstates, boost curves, mobile RAM timings
-  - Maxwell 1 (0030..0039): GM107..GM108 unsigned Falcon PMU & PLL reclocking
+  - Maxwell 1 (0030..0039): GM107..GM108 PTherm fuse fallback; governor/resume in universal 0006
   - All / Unified: Consolidated multi-architecture production driver
 
 Usage:
-    python3 tools/nouveau-matrix-builder.py --list
-    python3 tools/nouveau-matrix-builder.py --check-isolation
-    python3 tools/nouveau-matrix-builder.py --build-tree fermi --out /tmp/tree-fermi
-    python3 tools/nouveau-matrix-builder.py --build-patch fermi --out /tmp/nouveau-fermi.patch
-    python3 tools/nouveau-matrix-builder.py --test-generation fermi
-    python3 tools/nouveau-matrix-builder.py --test-matrix
+    python3 tools/nouveau-matrix-builder.py list
+    python3 tools/nouveau-matrix-builder.py check-isolation
+    python3 tools/nouveau-matrix-builder.py build-tree fermi --out /tmp/tree-fermi
+    python3 tools/nouveau-matrix-builder.py build-patch fermi --out /tmp/nouveau-fermi.patch
+    python3 tools/nouveau-matrix-builder.py test-generation fermi
+    python3 tools/nouveau-matrix-builder.py test-matrix
 """
 
 import argparse
@@ -41,7 +41,7 @@ SOURCE_TAR = REPO_ROOT / "nouveau-source.tar.gz"
 GENERATIONS = {
     "universal": {
         "name": "Universal Subsystems",
-        "description": "Common core enhancements, 256b alignment, TTM VRAM telemetry, 120Hz display & compat shims",
+        "description": "Common core enhancements, 256b alignment, TTM VRAM & PMU busy telemetry, in-kernel dynclk governor, 120Hz display & compat shims",
         "chips": "All Pre-Nova Architectures (NV50..NV138)",
         "patch_range": (1, 9),
         "status": "production",
@@ -100,15 +100,16 @@ GENERATIONS = {
     },
     "maxwell1": {
         "name": "Maxwell 1 (NV117 / NV118)",
-        "description": "First-gen Maxwell unsigned Falcon PMU, PLL reclocking & memory training",
+        "description": "Maxwell 1 (GM107/GM108): PTherm fuse fallback; governor and resume restore live in universal 0006",
         "chips": "GeForce GTX 750 / 750 Ti, GTX 850M..960M, MX110 / MX130 (GM107, GM108)",
         "patch_range": (30, 39),
-        "status": "staged",
+        "status": "active",
         "always_include": False,
         "subdev_targets": [
             "nvkm/subdev/pmu/gm107.c",
             "nvkm/subdev/clk/gm107.c",
             "nvkm/subdev/fb/ramgm107.c",
+            "nvkm/subdev/therm/gm107.c",
         ],
     },
     "tesla": {

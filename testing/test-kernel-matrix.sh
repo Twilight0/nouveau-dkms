@@ -53,6 +53,7 @@ UPSTREAM_FILES=(
     "nvkm/subdev/pmu/gt215.c"
     "nvkm/subdev/pmu/memx.c"
     "nvkm/subdev/therm/gf119.c"
+    "nvkm/subdev/therm/gm107.c"
     "nvkm/subdev/therm/nv50.c"
     "nvkm/subdev/volt/base.c"
 )

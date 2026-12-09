@@ -125,7 +125,8 @@ graph TD
   - `gf100_ram_init()` resets `fexec_resident_running = false` on every subdev reinit/resume/D3cold wake-up (verified on Optimus `GF108M` `D3cold` wake-ups).
 - [ ] **Dynamic PCIe Link Scaling, `VarBusLinkWidth = 0` Parity, `CorrErr` W1C Clear & Kepler / Maxwell 1 Support (`v3.2.0`)**:
   - **Prevent PCIe lane-width narrowing (`VarBusLinkWidth = 0`, 526x OEM notebook INFs in `391.35`):** Keep full physical link width instead of passing narrower `03` VBIOS `pstate->pcie_width` values to `nvkm_pcie_set_link()` (`0010`), ensuring speed-only `Gen1 <-> Gen2/Gen3` scaling with zero width-retrain stalls on laptops.
-  - **Extend AC/DC PCIe pin, LIFO order & battery `07` cap to Kepler (`NV_E0`) and Maxwell 1 (`NV_110`):** Generalize `0010`'s `card_type == NV_C0` gate so Kepler (`GK104`–`GK208`) and Maxwell 1 (`GM107`–`GM108`) stay pinned at Gen2/Gen3 across active P-states on AC, scale LIFO outside memory reclocks, and inherit the battery `07` cap and `pstate < 0` `kworker` guard.
+  - **Extend AC/DC PCIe pin, LIFO order & battery `07` cap to Kepler (`NV_E0`):** Generalize `0010`'s `card_type == NV_C0` gate so Kepler (`GK104`–`GK208`) stays pinned at Gen2/Gen3 across active P-states on AC, scales LIFO outside memory reclocks, and inherits the `pstate < 0` `kworker` guard. **Maxwell 1 is chipset `0x110..0x11f` (`card_type == GM100`), not `NV_110`.**
+  - [x] **Maxwell 1 (`GM107`/`GM108`) link-speed pin (`0006`):** The in-kernel `NvDynClkGov` governor pins every governed state's `pcie_speed` to `NVKM_PCIE_SPEED_8_0` on AC; `nvkm_pcie_set_link()` clamps it to the card/bus maximum, so `07 <-> 0f` no longer retrains `Gen1 <-> Gen3`. `gk104_pcie_set_link()` changes speed only, so lane width is never narrowed. Applied on AC and battery alike: the 940M VBIOS keeps Gen3 at its top state on DC, and the link powers down with the GPU when it runtime-suspends. Kepler, LIFO ordering and PMU-offloaded switching remain open.
   - [x] **Clear `PCIe DevSta` `CorrErr` (`PCI_EXP_DEVSTA_CED`, W1C) after speed changes (`0005`):** Clears `CorrErr+` via `pcie_capability_write_word(pci->pdev, PCI_EXP_DEVSTA, PCI_EXP_DEVSTA_CED)` in `nvkm_pcie_set_link()` across Tesla/Fermi/Kepler/Maxwell.
   - **PMU-offloaded PCIe Gen switching (`RMPcieGenSwitchOnPmu`, `470.256.02` `.text+0xa25a2`):** When porting the resident Falcon executor to Kepler/Maxwell 1, evaluate offloading `Gen1 <-> Gen2 <-> Gen3` link retraining to the PMU Falcon to eliminate host CPU wait stalls.
 - [ ] **Desktop PWM Fan Control & Hardware Power Sensors (`hwmon`)**:
@@ -159,7 +160,7 @@ graph TD
 - [ ] **Extract & Program Fermi BLCG / SLCG Clock-Gating Tables**:
   - Extract the static per-chip Block-Level and Second-Level Clock Gating tables from `.rodata` in `nv-kernel.o_binary` for `GF100`–`GF119` and program them during `gr`, `fb`, `copy`, and `therm` init to cut idle power by `2–4 W`. (`nouveau-fix` `gf114-state-diff.md` also catalogs ~18 clock-gating register diffs, e.g. `0x42/0x44` vs `0x00f00000`, and `node-atlas.md` notes `CLK26/27` `0x1371c8`/`0x1371cc = 0x30000` at NVIDIA driver init.)
 - [x] **Hardware GPU Engine Utilization Counters (`0x10a504..0x10a54c`, `PPWR_IDLE_MASK/COUNT/CTRL`)**:
-  - Disassembled `_nv028626rm` (`0x49c450`), `_nv028221rm` (`0x49c830`), and `_nv028219rm` (`0x49c920`) in `390.157` (`0x10a600..0x10a610` are `MEMIF.PORT[0..4]`; the real idle counters are at `0x10a504 + i*0x10`). Configured Slot 0 (`ALWAYS` ref clock), Slot 1 (`0x1` GR), Slot 2 (`0x80` FB), Slot 3 (`0x70` VDEC), and Slot 4 (`0x180000` CE) in `0019-drm-nouveau-pmu-hw-busy-sysfs.patch` and exposed `gpu_busy_percent` / `gpu_busy_detail` via sysfs.
+  - Disassembled `_nv028626rm` (`0x49c450`), `_nv028221rm` (`0x49c830`), and `_nv028219rm` (`0x49c920`) in `390.157` (`0x10a600..0x10a610` are `MEMIF.PORT[0..4]`; the real idle counters are at `0x10a504 + i*0x10`). Configured Slot 0 (`ALWAYS` ref clock), Slot 1 (`0x1` GR), Slot 2 (`0x80` FB), Slot 3 (`0x70` VDEC), and Slot 4 (`0x180000` CE) in `0006-drm-nouveau-pmu-busy-telemetry-and-governor.patch` and exposed `gpu_busy_percent` / `gpu_busy_detail` via sysfs; the same counters now drive the in-kernel `NvDynClkGov` governor.
   - [x] **31-Bit Wrap & S3 Reset Hardening (`0006`):** Hardened `nouveau_hw_busy_sample()` with a `5 s` `ktime_get_mono_fast_ns()` staleness re-prime (before 31-bit wrap even at 405 MHz) and counter-reset anomaly guard (`delta_cnt > delta_ref + (delta_ref >> 4)`).
 
 ### 5. Closing the Performance Parity Gap & Core/Voltage/Ordering Stability with NVIDIA 390.157
@@ -195,6 +196,28 @@ graph TD
   - *1080p `GF106M` (`0f`, `590/1181/902 MHz`) benchmark signal:* `terrain` (`60 FPS`), `refract` (`124 FPS`), and `effect2d` (`941 FPS`) saturate the GPU at `95%` HW busy (`60 °C`, `20 °C` below throttle limit) on `43.2 GB/s` DDR3 — hardware Z-Cull + tile compression is the highest-impact remaining kernel-side GPU-bound win (~20–40% DDR3 traffic reduction).
 - [ ] **Fine-Grained BLCG / SLCG Hardware Clock Gating (`0x00020xxx`)**:
   - Extract `.rodata` tables from `nv-kernel.o_binary` and program them during `gr`/`fb`/`therm` init, cutting idle leakage by `2–4 W` and providing dynamic power/thermal headroom so the core maintains maximum boost frequency without thermal throttling.
+
+#### Compression & Clock-Gating Applicability (evidence, per technique)
+
+| Technique | Hardware | Kernel (`nvkm`) today | Userspace | GM108 (Maxwell 1) verdict |
+|---|---|---|---|---|
+| Texture format compression (BC1–7/RGTC) | All | n/a (format) | Mesa advertises `GL_EXT_texture_compression_*` | Works, same hardware for both drivers |
+| ZBC (compressed clears, color/depth/stencil) | Fermi+ | Implemented: `gm107_ltc` `zbc_color = 16`, `zbc_depth = 16`, `gf100_gr_zbc` | Mesa programs the clear entries | Available; nothing left to add in-kernel |
+| Framebuffer/display compression (FBC) + block-linear `Compression` modifiers | Kepler+ | `dispnv50` format modifiers | Wayland/compositor | Irrelevant: muxless, dGPU never scans out |
+| Delta Color Compression (DCC) | Fermi+ (2nd gen); Maxwell 2+ (3rd gen) | Compression-tag/PTE support **exists**: `NVKM_VMM_PAGE_COMP`, `nvkm_memory_tags`, `gf100_vmm_valid()`; GM107/GM108 page entries are `xVxC` (VRAM+compressed) | `NVIF_MEM_COMP` can request compressible memory, but the UVMM uAPI carries no comp/kind flag; **`nvkm_uvmm_mthd_raw_map()` hardcodes `.no_comp = true`** | Hardware and MMU support are real, but the modern UVMM path disables compression because surface layout is userspace-owned |
+| Lossless memory compression | Turing+ | n/a | n/a | Not present |
+| Tiling/swizzling (page kinds) | Fermi+ | Layout modifiers exposed | Mesa chooses layouts | Userspace decision |
+| `TAGRAM`/Z-Cull + tile depth compression | Fermi+ | **Not allocated** (TODO item above) | Mesa must bind the tags | Blocked on RM disassembly **and** Mesa changes |
+| BLCG/SLCG clock gating | Fermi–Maxwell 1 | Not programmed | n/a | Power-only; needs per-chip tables from the proprietary RM. Not in this distro's packages (only GSP `.bin` firmware ships), so it requires binary RE. At `43 °C` idle it would not raise the `1063 MHz` V/F cap anyway |
+
+**Bottom line:** GM108 has delta color compression (NVIDIA: "starting in
+Fermi"; third generation arrives with GM20x) and the MMU/`nvkm` already carry
+the compression-tag plumbing. The blocker is the UVMM path, which maps
+everything with `no_comp = true` because the DRM uAPI doesn't tell the kernel
+whether the userspace surface layout is compression-compatible. `TAGRAM`
+Z-Cull likewise requires Mesa tag binding. BLCG/SLCG is a power optimization
+that needs vendor-binary table extraction, not a source-level table we can
+write.
 
 ### 6. Hardware Quirk & Device Profile Database (`quirks.h`)
 - [x] **Unified `quirks.h` Subsystem Table (`include/nvkm/core/quirks.h` & `0005` patch)**:
@@ -246,6 +269,12 @@ graph TD
 ---
 
 ## Dynamic Governor Modernization
+
+> **Superseded:** dynamic scaling now runs in-kernel (`NvDynClkGov`, universal
+> `0006`). The items below describe the retired `nouveau-dynclockd` prototype
+> and are kept for historical context; `nouveau-utils` is telemetry/control
+> only. The kernel governor covers Fermi (`NV_C0`) and Maxwell 1
+> (chipset `0x110..0x11f`); signed-Falcon Maxwell 2+ is excluded.
 
 - [x] **Replace `/proc` CPU-Tick Scanning with Hardware GPU Load Counters (`0x10a504..0x10a54c`)**:
   - Replaced `get_monitored_app_ticks()` `/proc` scanning with a single `< 0.05 ms` read of hardware `GR %`, `FB %`, `VDEC %`, and `CE %` utilization counters via `/sys/class/drm/card*/device/gpu_busy_detail` (with automatic fallback to `/proc` on pre-3.0.0 kernels).
@@ -360,7 +389,10 @@ Because upstream Linux's new Rust driver (`Nova`) exclusively supports Turing (`
       - `0020-drm-nouveau-kepler-pstate-tables.patch` (`clk/gk104.c`, `clk/gk20a.c`)
       - `0021-drm-nouveau-kepler-ram-timings.patch` (`fb/ramgk104.c` mobile `GK107M`/`GK208M` DDR3 fix bypassing GDDR5 link training)
     - **`0030`–`0039` — Maxwell 1 (`GM107`–`GM108`) Reclocking (Unsigned PMU)**:
-      - `0030-drm-nouveau-maxwell1-pmu-falcon.patch` (`pmu/gm107.c`, `clk/gm107.c`, `fb/ramgm107.c`)
+      - `0030-drm-nouveau-maxwell1-therm-fuse-fallback.patch` (`therm/gm107.c` PTherm read when fuse strap `0x1a8` is clear; exposes `temp1` + real `clk->temp`)
+      - Dynamic scaling lives in the universal in-kernel governor (`0006`): Fermi `NV_C0` + Maxwell 1 chipset `0x110..0x11f`, signed-Falcon Maxwell 2+ excluded. The old `nouveau-dynclockd.py` userspace governor is retired.
+      - Planned: `pmu/gm107.c`, `clk/gm107.c`, `fb/ramgm107.c` pstate/DDR3 coordination (upstream `gk104_ram_calc_sddr3` already drives DDR3, verified on GM108)
+      - **`0f` top clock finding (offline VBIOS parse):** the GM108 V/F ladder tops out at cstep 54 (`2352 MHz` internal, displayed `1176`) using vmap id `64`, whose clamp ceiling is `1.30625 V`; the board PWM ceiling is `1200000 uV`. `nvkm_cstate_valid()` therefore rejects it and picks the highest entry at/below `1.2 V` (~cstep 50, displayed `1124`). The `1063` seen in debugfs is the known coarse `read_pll` readback (~5 % low), not a second cap. Reaching 1176 requires either writing above the VBIOS voltage ceiling (rejected: overvolt past the PWM max) or a correct RM-compatible vmap interpretation; do not bypass blindly.
     - **`0040`–`0049` — Tesla (`GT215`–`GT218`) PDAEMON Reclocking**:
       - `0040-drm-nouveau-gt215-pdaemon-clk.patch` (`clk/gt215.c`, `fb/ramgt215.c`)
   - **Generation Isolation & Portability**:
@@ -372,7 +404,7 @@ Because upstream Linux's new Rust driver (`Nova`) exclusively supports Turing (`
   - Allows the same unified driver tree to compile out-of-tree without modifications across `6.18 LTS`, `7.2` Arch, and `7.3` CachyOS Clang.
 - [x] **Multi-Generation Chip Matrix Builder (`tools/nouveau-matrix-builder.py` & `testing/test-kernel-matrix.sh`)**:
   - Automated builder supporting generation profiling (`universal`, `fermi`, `kepler`, `maxwell1`, `tesla`, `all`).
-  - Implements `--check-isolation`, standalone monolithic patch synthesis (`--build-patch <gen>`), independent tree construction (`--build-tree <gen>`), and 2D compilation testing against installed kernels.
+  - Implements `check-isolation`, standalone monolithic patch synthesis (`build-patch <gen>`), independent tree construction (`build-tree <gen>`), and 2D compilation testing against installed kernels (`test-generation`/`test-matrix`).
   - Accommodates Kepler and Maxwell 1 "hybrid" V/F Boost reclocking curves and mobile DDR3 bypass (detailed in `RECLOCKING_NOTES.md` §11).
 - [ ] **Upstream Ingestion & Dual-Branch Tracking Workflow (Transition to Owned C Source Tree)**:
   - Move from the `nouveau-source.tar.gz` + `patches/` + `nouveau.patch` patch-stack model to an owned, git-tracked C source tree under `src/`:
@@ -418,9 +450,9 @@ User-space tools are decoupled into [Twilight0/nouveau-utils](https://github.com
 - [x] `nouveau-dynclockd.py` 2.4.0 (hysteresis hold timers, 120 Hz display floor, `/run/nouveau/mode` zero-sudo coordination, `/etc/nouveau-dynclockd.d/*.conf` per-app profiles, hardware `PPWR` sysfs utilization scaling, `/run/nouveau/` telemetry snapshots).
 - [x] `nouveau-ctrl`, `nouveau-tui`, and `tools/nouveau-fermi-diag.py`.
 - [x] Expose `BUSY_HIGH_THRESHOLD` / `BUSY_LOW_THRESHOLD` / `LOAD_2D_STATE` configuration in `nouveau-ctrl` and `nouveau-tui` (`nouveau-utils 2.4.1`, updating `/etc/nouveau-dynclockd.conf`, matching `set_throttle_temp`).
-- [ ] 5-tier ladder completion with synthetic P3 state `0a` (and verify Fermi `FB` `IDLE_MASK` bit).
+- [ ] 5-tier ladder completion with synthetic P3 state `0a` (and verify Fermi `FB` `IDLE_MASK` bit). The in-kernel governor uses lowest/top with a one-step high-refresh floor; a mid-state ladder would need per-generation validation (on Maxwell the mid state still reclocks DDR3).
 - [x] Real-time ASCII sparkline activity history, $P_{est}$, per-client `fdinfo` VRAM/GTT, and battery `07` cap alignment in `nouveau-tui` and `nouveau-ctrl` (`nouveau-utils 2.5.0`).
-- [ ] Multi-GPU / dynamic PCI BDF & DRM card discovery (`card0`/`card1`/`dri/128`) in `nouveau-ctrl`, `nouveau-tui`, and `nouveau-dynclockd.py` for Optimus and multi-GPU systems.
+- [ ] Multi-GPU / dynamic PCI BDF & DRM card discovery (`card0`/`card1`/`dri/128`) in `nouveau-ctrl` and `nouveau-tui` for Optimus and multi-GPU systems.
 - [ ] `nv3dvision-ir` USB emitter synchronization daemon (`0955:0007`) and `nouveau-extract-fw` PureVideo HD / MSENC firmware extractor.
 
 ### Upstream User-Space Strategy (`Twilight0/mesa-aliveos`)

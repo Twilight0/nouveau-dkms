@@ -10,7 +10,7 @@ For years, the consensus on pre-Turing NVIDIA GPUs (Tesla, Fermi, Kepler, Maxwel
 1. **The Proprietary Driver (NVIDIA 390.157 / 470.xx)**: High performance, but abandoned upstream, incompatible with modern Linux kernels (`6.x+` / `7.x`), broken on modern Wayland compositors, stuck on legacy X11, and reliant on fragile third-party patches to compile.
 2. **Stock In-Tree Nouveau**: Standard modern kernel integration and native Wayland desktop compatibility, but crippled by **boot-state clock locking** (running at ~200 MHz core / 324–405 MHz memory, or ~20–30% of hardware potential) with severe 3D performance bottlenecks, root-only debugfs telemetry, and no dynamic clock governor.
 
-**`nouveau-dkms` + [`nouveau-utils`](https://github.com/Twilight0/nouveau-utils) changes this reality.** By combining a VBIOS-driven resident Falcon memory reclocking interpreter, VBlank-synchronized transitions, hardware `PPWR` utilization telemetry (`sysfs` + `drm_show_fdinfo`), and an automatic userspace frequency governor (`nouveau-dynclockd`), users get **the best of both worlds**: native modern kernel and Wayland support paired with full hardware performance.
+**`nouveau-dkms` + [`nouveau-utils`](https://github.com/Twilight0/nouveau-utils) changes this reality.** By combining a VBIOS-driven resident Falcon memory reclocking interpreter, VBlank-synchronized transitions, hardware `PPWR` utilization telemetry (`sysfs` + `drm_show_fdinfo`), and an in-kernel dynamic frequency governor (`NvDynClkGov`), users get **the best of both worlds**: native modern kernel and Wayland support paired with full hardware performance.
 
 ---
 
@@ -25,7 +25,7 @@ For years, the consensus on pre-Turing NVIDIA GPUs (Tesla, Fermi, Kepler, Maxwel
 | **PCIe Link Scaling** | Gen1 `2.5 GT/s` <-> Gen2 `5.0 GT/s` | Gen1 <-> Gen3 | Stalled or manual | **Dynamic Gen1 (`2.5 GT/s`) <-> Gen2 (`5.0 GT/s`)** |
 | **Memory Bandwidth** | Full physical DDR3/GDDR5 | Up to `200+ GB/s` (GDDR5) | Boot-clock limited (~35–50%) | **Full physical DDR3 bandwidth (`43.2 GB/s` on 192-bit `GF106`; `25.9 GB/s` on 128-bit `GF108`)** |
 | **Screen Flash / Optimus Guard** | Synchronized | Synchronized | Screen flash, blanking, or timeouts | **In-Falcon `FEXEC_OP_WAIT_VBLANK` (`~142–511 us`) + dynamic `gf100_ram_has_active_head()` Optimus guard** |
-| **Dynamic Frequency Governor** | PowerMizer | PowerMizer | None (static clock state) | **[`nouveau-utils`](https://github.com/Twilight0/nouveau-utils) `nouveau-dynclockd` (hysteresis, app profiles, battery `07` cap)** |
+| **Dynamic Frequency Governor** | PowerMizer | PowerMizer | None (static clock state) | **In-kernel `NvDynClkGov` (PPWR GR/CE counters, idle/thermal hysteresis, resume boost)** |
 | **Wayland Support (KMS / GBM)** | Unsupported (EGLStreams only) | Partial (lacks explicit sync) | Native | **Native (Qtile, Plasma 6, GNOME 46+, Sway, Hyprland)** |
 | **Wayland Explicit Sync (`syncobj`)** | None | None | Linux 6.8+ syncobj | **Full `linux-drm-syncobj-v1` support** |
 | **Browser / Electron Stability** | Native | Native | Occasional freezes on context teardown | **ABI16 channel-idle teardown fix (eliminates Chromium/Electron hangs)** |
@@ -55,9 +55,9 @@ For years, the consensus on pre-Turing NVIDIA GPUs (Tesla, Fermi, Kepler, Maxwel
   - **`GF108` Desktop (GT 630/730, 128-bit DDR3, `405 <-> 810 MHz`)**: Community-verified `glmark2 --fullscreen` score nearly doubles from **470** (`07` / `405 MHz`) to **936** (`0f` / `810 MHz`) with zero faults across repeated transitions (`383–472 us`).
   - **`GF108M` Optimus Laptops (GT 540M / GT 630M, `324/405 <-> 800/900 MHz`)**: Community-verified Minecraft frame rates jump from **~15 FPS to 80–100 FPS**, with clean Optimus `D3cold` and dynamic display-head detection.
 
-### 4. Automatic Dynamic Reclocking & Native Linux Telemetry (`nouveau-utils`)
-- The kernel driver stays strictly focused on MMIO, Falcon microcode, and DRM hooks, while [**`nouveau-utils`**](https://github.com/Twilight0/nouveau-utils) provides the companion userspace daemon and tools:
-  - **`nouveau-dynclockd`**: Polls hardware `PPWR` engine busyness (`0x10a504..0x10a54c`) exposed via unprivileged `sysfs` (`gpu_busy_percent`, `gpu_busy_detail`, `mem_info_vram_*`) to scale P-States automatically with configurable hysteresis, per-application profiles, 120 Hz eDP display floors, and battery `07` power caps.
+### 4. Automatic Dynamic Reclocking & Native Linux Telemetry (`NvDynClkGov` + `nouveau-utils`)
+- The kernel owns the clock decision (universal `0006`) and [**`nouveau-utils`**](https://github.com/Twilight0/nouveau-utils) provides the companion telemetry/control tools:
+  - **`NvDynClkGov`**: In-kernel governor reading the hardware `PPWR` GR/CE busy counters (`0x10a504..0x10a54c`), with idle/thermal hysteresis, a 2 s boost on runtime resume, a high-refresh display floor and optional `config=NvDynClkGov*` tunables. Fermi (`NV_C0`) and Maxwell 1 (chipset `0x110..0x11f`) only.
   - **`nouveau-ctrl` & `nouveau-tui`**: Unprivileged CLI and TUI monitors with real-time ASCII sparklines, estimated power draw ($P_{est}$), and live P-State/thermal inspection.
   - **Standard Ecosystem Tools**: Because `nouveau-dkms` implements `drm_show_fdinfo` (`0007`) and standard `sysfs` attributes (`0006`), third-party monitors like **`nvtop`**, **`btop`**, and **`MangoHud`** work out of the box without root privileges.
 
@@ -84,7 +84,7 @@ With the universal VBIOS-driven Falcon DMEM bytecode interpreter (`0018`) proven
  │ • GF106 DDR3 Done │                │ • G84 / GT21x     │               │ • GM107 / GM108   │
  │ • GF108 DDR3 Done │                │ • GK104 / GK107   │               │ • GTX 750 / 750Ti │
  │ • GF119 DDR3 WIP  │                │ • GK208 / Mobile  │               │ • Unsigned PMU    │
- │ • GDDR5 (v3.2.0)  │                │ • dynclockd + PM  │               │ • High-Value      │
+ │ • GDDR5 (v3.2.0)  │                │ • NvDynClkGov+PM │               │ • High-Value      │
  └───────────────────┘                └───────────────────┘               └───────────────────┘
 ```
 
