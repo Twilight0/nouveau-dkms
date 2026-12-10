@@ -9947,7 +9947,7 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/engine/gr/gf100.c b/nvkm/engine/gr/gf100
  /*******************************************************************************
   * Zero Bandwidth Clear
   ******************************************************************************/
-@@ -1828,6 +1830,41 @@
+@@ -1828,6 +1830,44 @@
  	return 0;
  }
  
@@ -9967,7 +9967,10 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/engine/gr/gf100.c b/nvkm/engine/gr/gf100
 +	 */
 +	enable = nvkm_boolopt(device->cfgopt, "NvZcullInfo",
 +			      device->chipset >= 0x110 && device->chipset <= 0x11f);
-+	if (!enable || !gr->size_zcull || !gr->tpc_total)
++	nvkm_info(&gr->base.engine.subdev,
++		  "ZCULL probe: chipset=%03x tpc=%u size=%u enable=%d\n",
++		  device->chipset, gr->tpc_total, gr->size_zcull, enable);
++	if (!enable || !gr->tpc_total)
 +		return;
 +
 +	z->width_align_pixels = width_align;
@@ -9980,7 +9983,7 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/engine/gr/gf100.c b/nvkm/engine/gr/gf100
 +	z->subregion_count = 16;
 +	z->subregion_width_align_pixels = width_align;
 +	z->subregion_height_align_pixels = 64;
-+	z->ctxsw_size = 0;
++	z->ctxsw_size = gr->size_zcull;
 +	z->ctxsw_align = 0;
 +
 +	gr->base.has_zcull_info = true;
@@ -9989,7 +9992,7 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/engine/gr/gf100.c b/nvkm/engine/gr/gf100
  static int
  gf100_gr_init_ctxctl_int(struct gf100_gr *gr)
  {
-@@ -1888,8 +1925,11 @@
+@@ -1888,8 +1928,11 @@
  		ret = gf100_gr_init_ctxctl_ext(gr);
  	else
  		ret = gf100_gr_init_ctxctl_int(gr);
