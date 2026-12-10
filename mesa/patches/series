@@ -7,7 +7,7 @@
 # Keep the queue small and every patch upstreamable.
 #
 # Example:
-# 0001-nvc0-restore-zbuffer-compression.patch
+# 0001-nvk-enable-maxwell-compression.patch
 
 # Enable NVK/NIL image compression on Maxwell 1.  The kernel advertises
 # UVMM compression through the local NOUVEAU_GETPARAM_NVK_COMPRESSION
