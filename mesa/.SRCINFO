@@ -12,6 +12,7 @@ pkgbase = mesa-aliveos
 	makedepends = glslang
 	makedepends = wayland-protocols
 	makedepends = libxrandr
+	makedepends = rust
 	depends = libdrm
 	depends = libglvnd
 	depends = libx11

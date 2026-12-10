@@ -13,7 +13,7 @@ depends=(
 )
 makedepends=(
   'meson' 'ninja' 'python-mako' 'python-yaml' 'glslang'
-  'wayland-protocols' 'libxrandr'
+  'wayland-protocols' 'libxrandr' 'rust'
 )
 provides=('mesa' 'vulkan-intel' 'vulkan-nouveau' 'opengl-driver')
 conflicts=('mesa' 'vulkan-intel' 'vulkan-nouveau')

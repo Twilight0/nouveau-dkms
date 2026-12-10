@@ -74,6 +74,57 @@ Defined in `MESON_FLAGS` in the `Makefile` and mirrored in `PKGBUILD`:
 `iris`/`intel` are included so a hybrid laptop keeps iGPU acceleration when the
 package replaces the distro Mesa. Adjust the lists if you only target the dGPU.
 
+## NVK image compression on Maxwell 1
+
+The queue is now NVK/Vulkan-only. The nvc0 Gallium 32bpp compression patch was
+retired. NVK/NIL already knows the nvc0 compressed PTE kinds
+(`nvc0_choose_pte_kind`: `C32_2C=0xd8`, `C64_2C=0xe6`, `C128_2C=0xf4`, plus
+depth/stencil kinds), but `nvk_image_can_compress()` was gated to Turing+.
+
+`0001-nvk-enable-maxwell-compression.patch` adds the Maxwell gate. It reads the
+kernel's local `NOUVEAU_GETPARAM_NVK_COMPRESSION` (0x1000) capability and only
+enables compression when the kernel advertises it.
+
+The kernel side is `0033-drm-nouveau-nvk-maxwell-compression.patch`:
+
+- `nvkm_uvmm_mthd_raw_map()` no longer forces `no_comp = true`; a compressible
+  PTE kind now allocates tags from the framebuffer pool.
+- `nouveau_bo_alloc()` selects a comp-capable page for UVMM buffers instead of
+  the smallest 4K page. A compressed kind mapped through a 4K page fails with
+  `-EINVAL` in `gf100_vmm_valid()`.
+- `NOUVEAU_GETPARAM_NVK_COMPRESSION` is a local getparam extension, not part of
+  the upstream UAPI, so an unpatched kernel leaves NVK compression off.
+
+Set `NVK_DEBUG=no_compression` to force the uncompressed path for A/B testing.
+
+### Build and test without replacing the system Mesa
+
+NVK needs a Rust toolchain (`rustc`/Cargo) at build time:
+
+```bash
+meson setup mesa/build/build-26.3.1 mesa/build/mesa-26.3.1 \
+  --prefix=/usr --buildtype=release \
+  -Dplatforms=x11,wayland \
+  -Dgallium-drivers=nouveau,iris \
+  -Dvulkan-drivers=nouveau,intel
+ninja -C mesa/build/build-26.3.1
+DESTDIR=$PWD/scratch/mesa-install ninja -C mesa/build/build-26.3.1 install
+```
+
+Then run the A/B with the staged NVK ICD:
+
+```bash
+export LD_LIBRARY_PATH=$PWD/scratch/mesa-install/usr/lib
+export VK_DRIVER_FILES=$PWD/scratch/mesa-install/usr/share/vulkan/icd.d/nouveau_icd.x86_64.json
+export DRI_PRIME=1
+
+vkmark -b texture -s 1920x1080 --present-mode immediate
+NVK_DEBUG=no_compression vkmark -b texture -s 1920x1080 --present-mode immediate
+```
+
+`mesa/tools/ab-compression.sh` automates two runs per mode with `vkmark` and
+prints the mean delta.
+
 ## Caveats
 
 - Mesa has no stable ABI for drivers. Install as a package that
