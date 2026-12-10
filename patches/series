@@ -22,3 +22,8 @@
 0032-drm-nouveau-maxwell1-blcg-masks-fb-ce.patch
 0033-drm-nouveau-nvk-maxwell-compression.patch
 0034-drm-nouveau-uvmm-page-shift.patch
+
+# ZCULL info ioctl + non-GSP GF100..GM2xx geometry, GSP RM (r535/r570)
+# backport.  NVK 26.3.1 consumes the info; NvZcullInfo gates the
+# non-GSP fallback (default on Maxwell 1, opt-in elsewhere).
+0035-drm-nouveau-zcull-info.patch
