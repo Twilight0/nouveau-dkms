@@ -243,7 +243,8 @@ graph TD
   - `0040` kicks the governor from `DRM_NOUVEAU_EXEC` before the first push and holds the top state for `400 ms`, removing the cold-start poll latency.
   - `0041` transfers the `vmemdup_user()` push/sync buffers to the exec/bind job instead of `kmemdup()`-ing them; `0042` allocates all VM_BIND ops as one array. Together they drop the duplicate push/sync copies and replace N per-op allocations per VM_BIND with one.
   - Hardware A/B against stock is pending a module reload; all five apply with `--fuzz=0` and compile against 7.3.8.
-  - [ ] Batched PTE updates: `nouveau_uvmm_vmm_map()` still issues one `nvif_vmm_raw_map()` per GPUVA. Merging those into one MMU request needs a new `nvif` batch API and should be measured with `ftrace` on GM108 first.
+  - [x] Batched PTE updates: profiled on GM108 with `ftrace` (8 s NVK `vkmark` cube): 5,128 `DRM_NOUVEAU_EXEC` ioctls but only 61 `DRM_NOUVEAU_VM_BIND` ioctls, and `nvif_vmm_raw_map()`/`nouveau_uvmm_vmm_map()` did not reach the top 40. Keep one map per GPUVA; a batch API is not justified.
+  - [x] Submit profile: `nouveau_exec_ioctl_exec` averages `26.3 us` (5,128 calls), with `nouveau_job_submit` at `20.7 us`, `drm_gpuvm_exec_lock` `4.1 us`, `nouveau_dynclk_kick` `1.9 us`. At 641 exec/s that is about 1.7% of one CPU; the dominant measured time is blocking `drm_syncobj_array_wait_timeout`/`drm_syncobj_timeline_wait_ioctl`, not CPU. `0041`/`0042` are sufficient for the kernel side; the next useful target is the NVK/WSI syncobj churn (16.8k create + 16.8k destroy + 11.2k handle-to-fd ioctls in the same 8 s).
 
 - [ ] **GM108 NVDEC/NVENC**:
   - NVIDIA documents GM108 as the Maxwell 1 exception without any video encode/decode hardware (NVENC/NVDEC matrix: "Except GM108"). There is nothing to bind; `.nvdec`/`.nvenc` stay absent from `nv118_chipset`, and video stays on the iGPU.
