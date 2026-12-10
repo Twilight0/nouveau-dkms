@@ -99,7 +99,8 @@ Set `NVK_DEBUG=no_compression` to force the uncompressed path for A/B testing.
 
 ### Build and test without replacing the system Mesa
 
-NVK needs a Rust toolchain (`rustc`/Cargo) at build time:
+NVK needs a Rust toolchain (`rustc`/Cargo), `bindgen`, `cbindgen`, and the CLC
+dependencies (`spirv-llvm-translator`, `spirv-tools`) at build time:
 
 ```bash
 meson setup mesa/build/build-26.3.1 mesa/build/mesa-26.3.1 \
