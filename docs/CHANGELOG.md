@@ -37,6 +37,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - NVK/NIL already carries the nvc0 compressed PTE kinds (`C32_2C`, `C64_2C`, `C128_2C`, and the depth/stencil kinds), but `nvk_image_can_compress()` was gated to Turing+.
   - Kernel `0033` adds the local `NOUVEAU_GETPARAM_NVK_COMPRESSION` (0x1000) capability, removes the UVMM `.no_comp = true` hardcode, and makes `nouveau_bo_alloc()` select a comp-capable page for UVMM buffers. A compressible kind mapped through a 4K page previously failed with `-EINVAL` in `gf100_vmm_valid()`.
   - Mesa `0001-nvk-enable-maxwell-compression.patch` reads the capability and enables the Maxwell gate. The nvc0 GL 32bpp compression patch was retired; the queue is NVK/Vulkan-only.
+  - `0034` ports the upstream UVMM `select_page_shift()` logic: the 1.4.0 code mapped every UVMM op with `PAGE_SHIFT` (4K), but compressed GM107/GM108 buffers use a 128K comp-capable page. The compressed kind was therefore mapped through a 4K page (or the bind failed), and NVK render-target writes faulted with `reason 02 [PTE]`. The `nouveau_uvma` now stores the selected shift and passes it through `nvif_vmm_raw_get/put/map/unmap`.
   - A/B with `NVK_DEBUG=no_compression` and `vkmark` (two runs per mode; see `mesa/tools/ab-compression.sh`).
 
 ---

@@ -9,7 +9,7 @@ Quick technical index for navigating, modifying, building, and verifying the `no
 Do **not** edit files in `src/` or `build/` directly expecting changes to persist in git:
 
 1. **Upstream Base Tarball**: [`nouveau-source.tar.gz`](nouveau-source.tar.gz) contains the unpatched upstream `drivers/gpu/drm/nouveau` tree.
-2. **Modular Patch Queue (Source of Truth)**: All driver changes live in [`patches/`](patches/) and are applied in exact order via [`patches/series`](patches/series) (`0001`..`0019`, `0030`..`0033`).
+2. **Modular Patch Queue (Source of Truth)**: All driver changes live in [`patches/`](patches/) and are applied in exact order via [`patches/series`](patches/series) (`0001`..`0019`, `0030`..`0034`).
 3. **Monolithic Artifact**: [`nouveau.patch`](nouveau.patch) is **generated** from `patches/series` via `make regen-patch` (consumed by [`PKGBUILD`](PKGBUILD), [`packaging/debian/rules`](packaging/debian/rules), and [`packaging/rpm/nouveau-dkms.spec`](packaging/rpm/nouveau-dkms.spec)). Always edit the numbered `patches/*.patch` file and run `make regen-patch`.
 4. **Gitignored Local Directories**: `build/`, `src/`, `pkg/`, `binary_driver/`, `vbios_database/`, `scratch/`, `tmp/` (plus `nouveau_fermi_diag_report.md`, `fermi_memory_reclock_report.md`, and local root helper [`dev-reload.sh`](dev-reload.sh)).
 
@@ -20,7 +20,7 @@ Do **not** edit files in `src/` or `build/` directly expecting changes to persis
 | Path | Purpose | Key Files |
 | :--- | :--- | :--- |
 | Root | Build, DKMS, modprobe, Arch packaging | [`Makefile`](Makefile), [`dkms.conf`](dkms.conf), [`nouveau.conf`](nouveau.conf), [`nouveau-load.conf`](nouveau-load.conf), [`PKGBUILD`](PKGBUILD), [`.SRCINFO`](.SRCINFO), [`README.md`](README.md) |
-| `patches/` | Modular `--fuzz=0` patch queue | [`patches/series`](patches/series), `0001`..`0009` (Universal), `0010`..`0019` (Fermi), `0030`..`0033` (Maxwell 1) |
+| `patches/` | Modular `--fuzz=0` patch queue | [`patches/series`](patches/series), `0001`..`0009` (Universal), `0010`..`0019` (Fermi), `0030`..`0034` (Maxwell 1) |
 | `tools/` | Microcode generators, matrix builder, diags | [`nouveau-matrix-builder.py`](tools/nouveau-matrix-builder.py), [`build-fexec-interp.py`](tools/build-fexec-interp.py), [`nouveau-fermi-diag.py`](tools/nouveau-fermi-diag.py), [`reload_nouveau.sh`](tools/reload_nouveau.sh) |
 | `testing/` | C/Python DDR3 tests, CI kernel matrix, traces | [`test_fermi_golden.py`](testing/test_fermi_golden.py), [`test_fermi_fexec_c.c`](testing/test_fermi_fexec_c.c), [`test-kernel-matrix.sh`](testing/test-kernel-matrix.sh), [`testing/README.md`](testing/README.md) |
 | `docs/` | Architecture specs, options, changelog, TODO | [`MEMORY_RECLOCK_TRIAGE.md`](docs/MEMORY_RECLOCK_TRIAGE.md), [`RECLOCKING_NOTES.md`](docs/RECLOCKING_NOTES.md), [`MODULE_OPTIONS.md`](docs/MODULE_OPTIONS.md), [`TODO.md`](docs/TODO.md), [`CHANGELOG.md`](docs/CHANGELOG.md), [`CONTRIBUTING.md`](docs/CONTRIBUTING.md) |
@@ -32,7 +32,7 @@ Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/no
 - `0001`..`0009`: `universal` (active)
 - `0010`..`0019`: `fermi` (active)
 - `0020`..`0029`: `kepler` (staged)
-- `0030`..`0039`: `maxwell1` (active: `0030`..`0033`)
+- `0030`..`0039`: `maxwell1` (active: `0030`..`0034`)
 - `0040`..`0049`: `tesla` (staged)
 
 ---
@@ -64,6 +64,7 @@ Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/no
 | `0031` | [`0031-drm-nouveau-maxwell1-blcg-slcg.patch`](patches/0031-drm-nouveau-maxwell1-blcg-slcg.patch) | `nvkm/engine/gr/gm107.c`, `nvkm/subdev/therm/gm107.c` | RM-derived GM107/GM108 BLCG `{reg,value}` pack plus `gm107_clkgate_enable()`/`fini()` (`ENG_CLK` AUTO on GR/CE0/CE1, `0x20200`/`0x20210`/`0x20214`), gated by `NvPmEnableGating` (default false). |
 | `0032` | [`0032-drm-nouveau-maxwell1-blcg-masks-fb-ce.patch`](patches/0032-drm-nouveau-maxwell1-blcg-masks-fb-ce.patch) | `include/nvkm/subdev/therm.h`, `nvkm/subdev/therm/gm107.c`, `nvkm/engine/gr/gm107.c`, `nvkm/subdev/fb/gm107.c` | Adds the RM `{mask,reg+4,value}` half (`mask` field in `nvkm_therm_clkgate_init`, `gm107_clkgate_init()`), the GR mask table, the FB/LTC pack (`0x100d10..`/`0x17e030..`), and the CE/PMU pack (`0x08e000`/`0x0884e8`/`0x10aa70`). |
 | `0033` | [`0033-drm-nouveau-nvk-maxwell-compression.patch`](patches/0033-drm-nouveau-nvk-maxwell-compression.patch) | `nouveau_abi16.c`, `nouveau_bo.c`, `nvkm/subdev/mmu/uvmm.c` | Local `NOUVEAU_GETPARAM_NVK_COMPRESSION` capability, UVMM `no_comp=false`, and comp-capable page selection in `nouveau_bo_alloc()` so NVK/NIL can use the nvc0 compressed PTE kinds on Maxwell 1. |
+| `0034` | [`0034-drm-nouveau-uvmm-page-shift.patch`](patches/0034-drm-nouveau-uvmm-page-shift.patch) | `nouveau_uvmm.c`, `nouveau_uvmm.h` | Ports upstream `select_page_shift()` so UVMM maps a compressed BO with its 128K comp-capable page instead of `PAGE_SHIFT` (4K); without it a compressed kind maps through a 4K page and the GPU faults with `reason 02 [PTE]`. |
 
 ---
 
