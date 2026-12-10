@@ -27,3 +27,10 @@
 # backport.  NVK 26.3.1 consumes the info; NvZcullInfo gates the
 # non-GSP fallback (default on Maxwell 1, opt-in elsewhere).
 0035-drm-nouveau-zcull-info.patch
+
+# Reject a compressed UVMM kind when the selected page is not comp-capable;
+# otherwise gf100_vmm_valid() fails after the GPUVA has been registered.
+0036-drm-nouveau-uvmm-comp-page.patch
+# Do not select a compressed page larger than the BO; clear compression
+# and map the uncompressed kind through a page that fits.
+0037-drm-nouveau-bo-small-comp.patch

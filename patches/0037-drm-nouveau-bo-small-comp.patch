@@ -1,0 +1,31 @@
+# Universal: do not select a compressed page larger than the BO
+--- a/nouveau_bo.c
++++ b/nouveau_bo.c
+@@ -284,6 +284,13 @@
+ 			    (!vmm->page[i].host || vmm->page[i].shift > PAGE_SHIFT))
+ 				continue;
+ 
++			/* A compressed BO must be at least as large as the
++			 * compressed page; otherwise the VMM cannot map it.
++			 */
++			if (vmm->page[i].comp &&
++			    *size < (1ULL << vmm->page[i].shift))
++				continue;
++
+ 			/* Select this page size if it's the first that supports
+ 			 * the potential memory domains, or when it's compatible
+ 			 * with the requested compression settings.
+@@ -324,6 +331,13 @@
+ 			    (!vmm->page[i].host || vmm->page[i].shift > PAGE_SHIFT))
+ 				continue;
+ 
++			/* A compressed BO must be at least as large as the
++			 * compressed page; otherwise the VMM cannot map it.
++			 */
++			if (vmm->page[i].comp &&
++			    *size < (1ULL << vmm->page[i].shift))
++				continue;
++
+ 			/* Select this page size if it's the first that supports
+ 			 * the potential memory domains, or when it's compatible
+ 			 * with the requested compression settings.

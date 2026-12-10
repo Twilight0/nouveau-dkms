@@ -10231,3 +10231,80 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gs
  }
  
  const struct nvkm_rm_api_gr
+--- a/nouveau_uvmm.c
++++ b/nouveau_uvmm.c
+@@ -625,12 +625,24 @@
+ 	return PAGE_SHIFT;
+ }
+ 
++static bool
++nouveau_uvmm_page_is_comp(struct nvif_vmm *vmm, u8 shift)
++{
++	int i;
++
++	for (i = 0; i < vmm->page_nr; i++)
++		if (vmm->page[i].shift == shift)
++			return vmm->page[i].comp;
++	return false;
++}
++
+ static int
+ op_map_prepare(struct nouveau_uvmm *uvmm,
+ 	       struct nouveau_uvma **puvma,
+ 	       struct drm_gpuva_op_map *op,
+ 	       struct uvmm_map_args *args)
+ {
++	struct nvif_mmu *mmu = uvmm->vmm.cli ? &uvmm->vmm.cli->mmu : NULL;
+ 	struct nouveau_uvma *uvma;
+ 	int ret;
+ 
+@@ -643,6 +655,19 @@
+ 	uvma->page_shift = args->page_shift ? args->page_shift :
+ 		select_page_shift(uvmm, op);
+ 
++	/* A compressed kind can only be mapped through a comp-capable page.
++	 * select_page_shift() falls back to a smaller page for misaligned
++	 * VA/offsets; reject that instead of letting gf100_vmm_valid() fail
++	 * the map after the GPUVA has been registered.
++	 */
++	if (mmu && args->kind && args->kind < mmu->kind_nr &&
++	    mmu->kind[args->kind] != mmu->kind_inv &&
++	    mmu->kind[args->kind] != args->kind &&
++	    !nouveau_uvmm_page_is_comp(&uvmm->vmm.vmm, uvma->page_shift)) {
++		nouveau_uvma_free(uvma);
++		return -EINVAL;
++	}
++
+ 	drm_gpuva_map(&uvmm->base, &uvma->va, op);
+ 
+ 	/* Keep a reference until this uvma is destroyed. */
+--- a/nouveau_bo.c
++++ b/nouveau_bo.c
+@@ -284,6 +284,13 @@
+ 			    (!vmm->page[i].host || vmm->page[i].shift > PAGE_SHIFT))
+ 				continue;
+ 
++			/* A compressed BO must be at least as large as the
++			 * compressed page; otherwise the VMM cannot map it.
++			 */
++			if (vmm->page[i].comp &&
++			    *size < (1ULL << vmm->page[i].shift))
++				continue;
++
+ 			/* Select this page size if it's the first that supports
+ 			 * the potential memory domains, or when it's compatible
+ 			 * with the requested compression settings.
+@@ -324,6 +331,13 @@
+ 			    (!vmm->page[i].host || vmm->page[i].shift > PAGE_SHIFT))
+ 				continue;
+ 
++			/* A compressed BO must be at least as large as the
++			 * compressed page; otherwise the VMM cannot map it.
++			 */
++			if (vmm->page[i].comp &&
++			    *size < (1ULL << vmm->page[i].shift))
++				continue;
++
+ 			/* Select this page size if it's the first that supports
+ 			 * the potential memory domains, or when it's compatible
+ 			 * with the requested compression settings.
