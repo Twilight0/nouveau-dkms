@@ -9,7 +9,7 @@ Quick technical index for navigating, modifying, building, and verifying the `no
 Do **not** edit files in `src/` or `build/` directly expecting changes to persist in git:
 
 1. **Upstream Base Tarball**: [`nouveau-source.tar.gz`](nouveau-source.tar.gz) contains the unpatched upstream `drivers/gpu/drm/nouveau` tree.
-2. **Modular Patch Queue (Source of Truth)**: All driver changes live in [`patches/`](patches/) and are applied in exact order via [`patches/series`](patches/series) (`0001`..`0019`, `0030`..`0031`).
+2. **Modular Patch Queue (Source of Truth)**: All driver changes live in [`patches/`](patches/) and are applied in exact order via [`patches/series`](patches/series) (`0001`..`0019`, `0030`..`0032`).
 3. **Monolithic Artifact**: [`nouveau.patch`](nouveau.patch) is **generated** from `patches/series` via `make regen-patch` (consumed by [`PKGBUILD`](PKGBUILD), [`packaging/debian/rules`](packaging/debian/rules), and [`packaging/rpm/nouveau-dkms.spec`](packaging/rpm/nouveau-dkms.spec)). Always edit the numbered `patches/*.patch` file and run `make regen-patch`.
 4. **Gitignored Local Directories**: `build/`, `src/`, `pkg/`, `binary_driver/`, `vbios_database/`, `scratch/`, `tmp/` (plus `nouveau_fermi_diag_report.md`, `fermi_memory_reclock_report.md`, and local root helper [`dev-reload.sh`](dev-reload.sh)).
 
@@ -20,7 +20,7 @@ Do **not** edit files in `src/` or `build/` directly expecting changes to persis
 | Path | Purpose | Key Files |
 | :--- | :--- | :--- |
 | Root | Build, DKMS, modprobe, Arch packaging | [`Makefile`](Makefile), [`dkms.conf`](dkms.conf), [`nouveau.conf`](nouveau.conf), [`nouveau-load.conf`](nouveau-load.conf), [`PKGBUILD`](PKGBUILD), [`.SRCINFO`](.SRCINFO), [`README.md`](README.md) |
-| `patches/` | Modular `--fuzz=0` patch queue | [`patches/series`](patches/series), `0001`..`0009` (Universal), `0010`..`0019` (Fermi), `0030`..`0031` (Maxwell 1) |
+| `patches/` | Modular `--fuzz=0` patch queue | [`patches/series`](patches/series), `0001`..`0009` (Universal), `0010`..`0019` (Fermi), `0030`..`0032` (Maxwell 1) |
 | `tools/` | Microcode generators, matrix builder, diags | [`nouveau-matrix-builder.py`](tools/nouveau-matrix-builder.py), [`build-fexec-interp.py`](tools/build-fexec-interp.py), [`nouveau-fermi-diag.py`](tools/nouveau-fermi-diag.py), [`reload_nouveau.sh`](tools/reload_nouveau.sh) |
 | `testing/` | C/Python DDR3 tests, CI kernel matrix, traces | [`test_fermi_golden.py`](testing/test_fermi_golden.py), [`test_fermi_fexec_c.c`](testing/test_fermi_fexec_c.c), [`test-kernel-matrix.sh`](testing/test-kernel-matrix.sh), [`testing/README.md`](testing/README.md) |
 | `docs/` | Architecture specs, options, changelog, TODO | [`MEMORY_RECLOCK_TRIAGE.md`](docs/MEMORY_RECLOCK_TRIAGE.md), [`RECLOCKING_NOTES.md`](docs/RECLOCKING_NOTES.md), [`MODULE_OPTIONS.md`](docs/MODULE_OPTIONS.md), [`TODO.md`](docs/TODO.md), [`CHANGELOG.md`](docs/CHANGELOG.md), [`CONTRIBUTING.md`](docs/CONTRIBUTING.md) |
@@ -32,7 +32,7 @@ Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/no
 - `0001`..`0009`: `universal` (active)
 - `0010`..`0019`: `fermi` (active)
 - `0020`..`0029`: `kepler` (staged)
-- `0030`..`0039`: `maxwell1` (active: `0030`..`0031`)
+- `0030`..`0039`: `maxwell1` (active: `0030`..`0032`)
 - `0040`..`0049`: `tesla` (staged)
 
 ---
@@ -62,6 +62,7 @@ Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/no
 | `0019` | [`0019-drm-nouveau-gf119-optimus-head-fix.patch`](patches/0019-drm-nouveau-gf119-optimus-head-fix.patch) | `nvkm/engine/disp/gf119.c` | Replaces `WARN_ON(1)` with `nvkm_debug()` in `gf119_head_state` when `or.depth` is unknown on cold Optimus boot. |
 | `0030` | [`0030-drm-nouveau-maxwell1-therm-fuse-fallback.patch`](patches/0030-drm-nouveau-maxwell1-therm-fuse-fallback.patch) | `nvkm/subdev/therm/gm107.c` | `gm107_temp_get()` falls back to a sanity-checked `0x20400` PTherm read when fuse strap `0x1a8` is clear (GM108 Lenovo 940M), un-hiding hwmon `temp1` and giving `clk->temp` a real value. |
 | `0031` | [`0031-drm-nouveau-maxwell1-blcg-slcg.patch`](patches/0031-drm-nouveau-maxwell1-blcg-slcg.patch) | `nvkm/engine/gr/gm107.c`, `nvkm/subdev/therm/gm107.c` | RM-derived GM107/GM108 BLCG `{reg,value}` pack plus `gm107_clkgate_enable()`/`fini()` (`ENG_CLK` AUTO on GR/CE0/CE1, `0x20200`/`0x20210`/`0x20214`), gated by `NvPmEnableGating` (default false). |
+| `0032` | [`0032-drm-nouveau-maxwell1-blcg-masks-fb-ce.patch`](patches/0032-drm-nouveau-maxwell1-blcg-masks-fb-ce.patch) | `include/nvkm/subdev/therm.h`, `nvkm/subdev/therm/gm107.c`, `nvkm/engine/gr/gm107.c`, `nvkm/subdev/fb/gm107.c` | Adds the RM `{mask,reg+4,value}` half (`mask` field in `nvkm_therm_clkgate_init`, `gm107_clkgate_init()`), the GR mask table, the FB/LTC pack (`0x100d10..`/`0x17e030..`), and the CE/PMU pack (`0x08e000`/`0x0884e8`/`0x10aa70`). |
 
 ---
 
@@ -75,7 +76,7 @@ Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/no
 - **Module options & `config=` flags**: Documented in [`docs/MODULE_OPTIONS.md`](docs/MODULE_OPTIONS.md) and [`nouveau.conf`](nouveau.conf):
   - Shipped default: `options nouveau modeset=1 vblank_continuous=1 config=NvFermiMemReclock=true`
   - Custom `module_param`: `vblank_continuous` (`0003`)
-  - Custom `config=` (`nvkm_boolopt`/`nvkm_longopt`): `NvDynClkGov` (in-kernel governor, default `true`), `NvDynClkGovUpBusy`, `NvDynClkGovIdleMs`, `NvDynClkGovPollMs`, `NvDynClkGovTempC` (`0006`), `NvFermiMemReclock` (`0010`/`0018`), `NvFermiSynthClocks` (`0010`), `NvFermiVblankSync` (`0012`/`0018`), `NvFermiDiag` (`0011`), `NvFermiMemStep1Only` (`0018` debug flag), `NvPmEnableGating` (upstream, Maxwell 1 BLCG/SLCG in `0031`, default `false`)
+  - Custom `config=` (`nvkm_boolopt`/`nvkm_longopt`): `NvDynClkGov` (in-kernel governor, default `true`), `NvDynClkGovUpBusy`, `NvDynClkGovIdleMs`, `NvDynClkGovPollMs`, `NvDynClkGovTempC` (`0006`), `NvFermiMemReclock` (`0010`/`0018`), `NvFermiSynthClocks` (`0010`), `NvFermiVblankSync` (`0012`/`0018`), `NvFermiDiag` (`0011`), `NvFermiMemStep1Only` (`0018` debug flag), `NvPmEnableGating` (upstream, Maxwell 1 BLCG/SLCG in `0031`/`0032`, default `false`)
 - **Sysfs / Debugfs / fdinfo telemetry**:
   - `/sys/class/drm/card*/device/{gpu_busy_percent,gpu_busy_detail,mem_info_vram_total,mem_info_vram_used}`: [`0006`](patches/0006-drm-nouveau-pmu-busy-telemetry-and-governor.patch)
   - `/sys/kernel/debug/dri/*/pstate` (`VRAM:` line): [`0002`](patches/0002-drm-nouveau-ttm-vram-accounting-debugfs.patch)

@@ -100,15 +100,17 @@ GENERATIONS = {
     },
     "maxwell1": {
         "name": "Maxwell 1 (NV117 / NV118)",
-        "description": "Maxwell 1 (GM107/GM108): PTherm fuse fallback, RM-derived BLCG/SLCG clock gating; governor and resume restore live in universal 0006",
+        "description": "Maxwell 1 (GM107/GM108): PTherm fuse fallback, RM-derived BLCG/SLCG with masks and FB/LTC/CE gating; governor and resume restore live in universal 0006",
         "chips": "GeForce GTX 750 / 750 Ti, GTX 850M..960M, MX110 / MX130 (GM107, GM108)",
         "patch_range": (30, 39),
         "status": "active",
         "always_include": False,
         "subdev_targets": [
+            "include/nvkm/subdev/therm.h",
             "nvkm/engine/gr/gm107.c",
             "nvkm/subdev/pmu/gm107.c",
             "nvkm/subdev/clk/gm107.c",
+            "nvkm/subdev/fb/gm107.c",
             "nvkm/subdev/fb/ramgm107.c",
             "nvkm/subdev/therm/gm107.c",
         ],

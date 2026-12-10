@@ -9301,3 +9301,215 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/sddr3.c b/nvkm/subdev/fb/sddr3
  };
  
  int
+--- a/include/nvkm/subdev/therm.h
++++ b/include/nvkm/subdev/therm.h
+@@ -50,6 +50,7 @@
+ 	u32 addr;
+ 	u8  count;
+ 	u32 data;
++	u32 mask;
+ };
+ 
+ struct nvkm_therm_clkgate_pack {
+--- a/nvkm/subdev/therm/gm107.c
++++ b/nvkm/subdev/therm/gm107.c
+@@ -87,6 +87,58 @@
+ }
+ 
+ /*
++ * GM107/GM108 mask-aware BLCG iterator.
++ *
++ * The RM writes a value to a clock-gating register and a mask to the next
++ * word; mask 0 means a full write.  Reuse the shared {addr,count,data,mask}
++ * tuple so the GM107 GR/FB packs can carry both halves without changing the
++ * Fermi-era gf100_clkgate_init().
++ */
++static void
++gm107_clkgate_init(struct nvkm_therm *therm,
++		   const struct nvkm_therm_clkgate_pack *p)
++{
++	struct nvkm_device *device = therm->subdev.device;
++	const struct nvkm_therm_clkgate_pack *pack;
++	const struct nvkm_therm_clkgate_init *init;
++	u32 next, addr;
++
++	for (pack = p; pack && pack->init; pack++) {
++		for (init = pack->init; init && init->count; init++) {
++			next = init->addr + init->count * 8;
++			addr = init->addr;
++			while (addr < next) {
++				if (init->mask)
++					nvkm_mask(device, addr, init->mask, init->data);
++				else
++					nvkm_wr32(device, addr, init->data);
++				addr += 8;
++			}
++		}
++	}
++}
++
++/*
++ * GM107/GM108 CE/PMU clock gating.  The RM writes these at t=13.514
++ * (0x0884e8/0x08e000) and t=13.472 (0x10aa70); the CE engine has no
++ * clkgate hook, so apply the pack from the therm enable path instead of
++ * touching gf100_ce.c.
++ */
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_ce_0[] = {
++	{ 0x08e000, 1, 0x0000004f },
++	{ 0x0884e8, 1, 0x00000044 },
++	{ 0x10aa70, 1, 0x00000002 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_pack
++gm107_clkgate_ce_pack[] = {
++	{ gm107_clkgate_ce_0 },
++	{}
++};
++
++/*
+  * GM107/GM108 engine-level clock gating (SLCG).
+  *
+  * The RM leaves the ENG_MANT/ENG_FILTER byte alone and only moves ENG_CLK to
+@@ -110,6 +162,8 @@
+ 	const struct gk104_clkgate_engine_info *order = gm107_clkgate_engine_info;
+ 	int i;
+ 
++	nvkm_therm_clkgate_init(therm, gm107_clkgate_ce_pack);
++
+ 	for (i = 0; order[i].type != NVKM_SUBDEV_NR; i++) {
+ 		if (!nvkm_device_subdev(device, order[i].type, order[i].inst))
+ 			continue;
+@@ -142,7 +196,7 @@
+ 	.temp_get = gm107_temp_get,
+ 	.fan_sense = gt215_therm_fan_sense,
+ 	.program_alarms = nvkm_therm_program_alarms_polling,
+-	.clkgate_init = gf100_clkgate_init,
++	.clkgate_init = gm107_clkgate_init,
+ 	.clkgate_enable = gm107_clkgate_enable,
+ 	.clkgate_fini = gm107_clkgate_fini,
+ };
+--- a/nvkm/engine/gr/gm107.c
++++ b/nvkm/engine/gr/gm107.c
+@@ -581,6 +581,49 @@
+ 	{}
+ };
+ 
++/*
++ * GM107/GM108 BLCG mask half.  The RM writes a value at reg and then a
++ * mask at reg+4; the mask selects which bits the value is allowed to
++ * change, with mask 0 meaning a full 32-bit write.  gf100_clkgate_init()
++ * only writes the value half, so gm107_clkgate_init() handles both.
++ * Values/order are from the 580.196.07 RM mask table and match the
++ * GM108 trace (0x4078c4, 0x41871c, 0x41986c, 0x41be2c, ...).
++ */
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_mask_0[] = {
++	{ 0x41871c, 1, 0x00000000, 0x0000001e },
++	{ 0x418388, 1, 0x00000000, 0x0000003e },
++	{ 0x41882c, 1, 0x00000000, 0x00000001 },
++	{ 0x418bc0, 1, 0x00000004, 0x0001fffe },
++	{ 0x418974, 1, 0x00000028, 0x000001fe },
++	{ 0x418d74, 1, 0xffffffe0, 0x0001fffe },
++	{ 0x418f10, 1, 0xffffffe0, 0xfffffffe },
++	{ 0x418e10, 1, 0xfffffffe, 0xfffffffe },
++	{ 0x41986c, 1, 0x00001fc4, 0xfffffffe },
++	{ 0x41be2c, 1, 0x04135fc0, 0x00fffffe },
++	{ 0x41bfec, 1, 0xfffffff0, 0xfffffffe },
++	{ 0x41bed4, 1, 0xfffffffe, 0xfffffffe },
++	{ 0x4078c4, 1, 0x00000000, 0x00000000 },
++	{ 0x406004, 1, 0x00000000, 0x000001fe },
++	{ 0x405864, 1, 0x00000000, 0x0001fffe },
++	{ 0x405910, 1, 0xfffffff0, 0x000001fe },
++	{ 0x408044, 1, 0x00000000, 0xfffffffe },
++	{ 0x408814, 1, 0x00000000, 0x000007fe },
++	{ 0x40881c, 1, 0x00000000, 0x0001fffe },
++	{ 0x408a84, 1, 0x00000000, 0x0001fffe },
++	{ 0x408a8c, 1, 0x00000000, 0x0001fffe },
++	{ 0x408a94, 1, 0x00000000, 0x0001fffe },
++	{ 0x408a9c, 1, 0x00000000, 0x0001fffe },
++	{ 0x408aa4, 1, 0x00000000, 0x0001fffe },
++	{ 0x408aac, 1, 0x00000000, 0x0001fffe },
++	{ 0x4089ac, 1, 0x00000000, 0x0001fffe },
++	{ 0x408a24, 1, 0x00000000, 0x0001fffe },
++	{ 0x4041f4, 1, 0x00000002, 0x00000000 },
++	{ 0x409894, 1, 0x00000000, 0x03fffffe },
++	{ 0x407004, 1, 0x00000000, 0x0003fffe },
++	{}
++};
++
+ static const struct nvkm_therm_clkgate_pack
+ gm107_clkgate_pack[] = {
+ 	{ gm107_clkgate_blcg_init_main_0 },
+@@ -608,6 +651,7 @@
+ 	{ gm107_clkgate_blcg_init_rop_0 },
+ 	{ gm107_clkgate_blcg_init_rop_crop_0 },
+ 	{ gm107_clkgate_blcg_init_pxbar_0 },
++	{ gm107_clkgate_blcg_mask_0 },
+ 	{}
+ };
+ 
+--- a/nvkm/subdev/fb/gm107.c
++++ b/nvkm/subdev/fb/gm107.c
+@@ -24,6 +24,52 @@
+ #include "gf100.h"
+ #include "ram.h"
+ 
++#include <subdev/therm.h>
++
++/*
++ * GM107/GM108 FB/LTC block-level clock gating.  Extracted from the
++ * 580.196.07 RM {reg,value} and {mask,reg+4,value} tables and confirmed
++ * against the GM108 mmiotrace (t=13.519: 0x100d10.. / 0x17e030..,
++ * masks 0x100d14.. / 0x17e050.. / 0x13c824..).
++ *
++ * This is not the GK104 FB pack: 0x100d10/0x100d48 are 0xc242 (not
++ * 0xc244/0x242), 0x10f000 is 0x43 (not 0x42), 0x100d1c and the
++ * 0x17ea60 broadcast table are absent, and 0x17e3e0/0x17e3c8 are added.
++ */
++static const struct nvkm_therm_clkgate_init
++gm107_fb_clkgate_blcg_init_main_0[] = {
++	{ 0x100d10, 1, 0x0000c242 },
++	{ 0x100d30, 1, 0x0000c242 },
++	{ 0x100d3c, 1, 0x00000242 },
++	{ 0x100d48, 1, 0x0000c242 },
++	{ 0x100c98, 1, 0x00000242 },
++	{ 0x10f000, 1, 0x00000043 },
++	{ 0x17e030, 1, 0x00000044 },
++	{ 0x17e040, 1, 0x00000044 },
++	{ 0x17e3e0, 1, 0x00000044 },
++	{ 0x17e3c8, 1, 0x00000044 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_fb_clkgate_blcg_mask_0[] = {
++	{ 0x100d14, 1, 0x00000000, 0x00000000 },
++	{ 0x100c9c, 1, 0x00000000, 0x00000000 },
++	{ 0x17e050, 1, 0x00000000, 0x00000000 },
++	{ 0x17e35c, 1, 0x00000000, 0xfffffffe },
++	{ 0x10f280, 1, 0x00000000, 0x00000000 },
++	{ 0x13c824, 1, 0x00000000, 0x00000000 },
++	{ 0x13cbe4, 1, 0x00000000, 0x7ffffffe },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_pack
++gm107_fb_clkgate_pack[] = {
++	{ gm107_fb_clkgate_blcg_init_main_0 },
++	{ gm107_fb_clkgate_blcg_mask_0 },
++	{}
++};
++
+ static const struct nvkm_fb_func
+ gm107_fb = {
+ 	.dtor = gf100_fb_dtor,
+@@ -34,6 +80,7 @@
+ 	.sysmem.flush_page_init = gf100_fb_sysmem_flush_page_init,
+ 	.ram_new = gm107_ram_new,
+ 	.default_bigpage = 17,
++	.clkgate_pack = gm107_fb_clkgate_pack,
+ };
+ 
+ int
