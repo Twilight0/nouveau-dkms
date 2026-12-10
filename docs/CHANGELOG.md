@@ -40,9 +40,15 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 - **NVK/NIL image compression on GM107/GM108**:
   - NVK/NIL already carries the nvc0 compressed PTE kinds (`C32_2C`, `C64_2C`, `C128_2C`, and the depth/stencil kinds), but `nvk_image_can_compress()` was gated to Turing+.
   - Kernel `0033` adds the local `NOUVEAU_GETPARAM_NVK_COMPRESSION` (0x1000) capability, removes the UVMM `.no_comp = true` hardcode, and makes `nouveau_bo_alloc()` select a comp-capable page for UVMM buffers. A compressible kind mapped through a 4K page previously failed with `-EINVAL` in `gf100_vmm_valid()`.
-  - Mesa `0001-nvk-enable-maxwell-compression.patch` reads the capability and enables the Maxwell gate. The nvc0 GL 32bpp compression patch was retired; the queue is NVK/Vulkan-only.
+  - Mesa `0001-nvk-enable-maxwell-compression.patch` reads the capability and enables NVK compression on Maxwell A+. Mesa `0003-nvc0-compress-32bpp-color.patch` enables 32bpp MS0 nvc0 GL compression (kind `0xd8`, scanout/shared excluded, `NVC0_NO_COMPRESSION` opt-out) on Fermi through Pascal; NVK requires Kepler A+, so Fermi is GL-only.
   - `0034` ports the upstream UVMM `select_page_shift()` logic: the 1.4.0 code mapped every UVMM op with `PAGE_SHIFT` (4K), but compressed GM107/GM108 buffers use a 128K comp-capable page. The compressed kind was therefore mapped through a 4K page (or the bind failed), and NVK render-target writes faulted with `reason 02 [PTE]`. The `nouveau_uvma` now stores the selected shift and passes it through `nvif_vmm_raw_get/put/map/unmap`.
   - A/B with `NVK_DEBUG=no_compression` and `vkmark` (two runs per mode; see `mesa/tools/ab-compression.sh`).
+
+### ZCULL info (`0035`)
+- **ZCULL geometry for non-GSP GF100..GM2xx**:
+  - `DRM_IOCTL_NOUVEAU_GET_ZCULL_INFO` exposes `nvkm_gr_zcull_info` to userspace. The geometry is derived from the GR topology (`width/subregion align = tpc_total * 16`, `pixel_squares_by_aliquots = 4 * 256`; `gf100/gf117_gr_init_zcull()` programs `NUM_ACTIVE_BANKS=4`) and the RM region constants (16 subregions, 5120 aliquots, 128 B/aliquot, 224/1344-byte headers).
+  - `0035` backports the RM query to the r535/r570 GSP paths; `NvZcullInfo` gates the non-GSP fallback (default on Maxwell 1, opt-in elsewhere).
+  - GM108 validation: `chipset=118 tpc=3 size=0 enable=1`, ioctl returns 0; NVK `vkmark` cube/effect2d/shading/texture run clean at 1920x1080. Performance A/B and Fermi/Kepler validation remain.
 
 ---
 

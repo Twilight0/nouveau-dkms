@@ -44,6 +44,7 @@ options nouveau modeset=1 vblank_continuous=1 config=NvFermiMemReclock=true
 | `NvFermiVblankSync` | `bool` | `true` | `true` | [`0012`](../patches/0012-drm-nouveau-fermi-resident-falcon-ddr3-vblank.patch) | Synchronize Fermi DDR3 memory reclocking to the VBlank window (`gf100_ram_wait_vblank`). |
 | `NvFermiDiag` | `bool` | `false` | `false` | [`0011`](../patches/0011-drm-nouveau-fermi-pdaemon-fuc3-bootstrap.patch) | Enable verbose PDAEMON / FUC3 bootstrap and mailbox diagnostics in `dmesg`. |
 | `NvPmEnableGating` | `bool` | `false` | `false` (opt-in) | [`0031`](../patches/0031-drm-nouveau-maxwell1-blcg-slcg.patch) (upstream option) | Enable hardware clock gating. `0031` wires the RM-derived GM107/GM108 BLCG pack and the GR/CE0/CE1 `ENG_CLK` AUTO switch; without this option the tables are skipped. Test with `config=NvPmEnableGating=true`. |
+| `NvZcullInfo` | `bool` | Maxwell 1 (`0x110..0x11f`): `true`; others: `false` | Maxwell 1: `true` | [`0035`](../patches/0035-drm-nouveau-zcull-info.patch) | Publish `DRM_IOCTL_NOUVEAU_GET_ZCULL_INFO` from the non-GSP GR path for GF100..GM2xx. GSP firmware fills the same fields automatically. Set `true` on Fermi/Kepler/Maxwell 2 for testing. |
 
 ---
 

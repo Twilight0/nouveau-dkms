@@ -192,12 +192,13 @@ graph TD
     - Parse VBIOS perf entry **byte 14** (cold-chip voltage, when `!= 0x0f`) and **byte 16** (temp threshold °C, `+5 °C` hysteresis) and dynamically adjust voltage within the active P-state on temperature transitions (fixes `20–30 mV` cold undervolting on `GT 630M`, `NVS 5200M`, `Quadro 600`, `NVS 315` — also trigger recheck outside governor loops so manual static P-states update on warm-up).
     - Add **PWM voltage regulator support** in `nvkm/subdev/volt/gf100.c` for mobile `GF108M`/`GF117M`/`GF119M` boards lacking discrete GPIO VID pins.
     - Mask ALL VBIOS-table VID GPIO lines across `0x00e104`, `0x00e108`, and `0x00e280` in memory scripts (`Quadro 600` puts VID1/VID2 on GPIO 16–17 in `0x00e280`; never leave unmasked GPIO writes that drop voltage before core downclocking). Also add PTHERM hardware slowdown (`T2`/`CRIT`, e.g., `0x204c0`/`0x20480`) + progressive `nouveau-dynclockd` step-down (`10` → `0f` at `78 °C` → `0a` at `82 °C` → `07` at `86 °C`) for shared single-blower laptops (XPS L702X).
-- [ ] **ZCull / TAGRAM buffer allocation and binding (`0x7c0..0x7f4`)**:
-  - Status: `gf100_ltc_oneinit_tag_ram()` already allocates and programs the LTC compression-tag RAM (`0x17e8d4`/`0x17e278`) on GF100..GM200; GP100+ still needs the PMU LS TAGRAM setup (`gp100_ltc` TBD). Mesa still deactivates ZCULL (`NVC0_3D_ZCULL_REGION=0x3f`), and nothing allocates or binds the ZCULL buffer.
-  - Needed: allocate the per-channel ZCULL/TAGRAM buffer (FECS `gf100_gr_fecs_discover_zcull_image_size()` plus the RM geometry), expose its GPU address to userspace, and program `ZCULL_WIDTH/HEIGHT` (`0x7c0`/`0x7c4`) and `ZCULL_ADDRESS/LIMIT` (`0x7e8`/`0x7ec`, `0x7f0`/`0x7f4`).
-  - Vendor data: disassemble `_nv010721rm` / `_nv031754rm` from 580.196.07 `nv-kernel.o_binary` and capture a blob mmiotrace of the ZCULL writes to derive width/height/limit/alignment and per-chip differences. `PLTCG 0x140000` is the LTC block, not the ZCULL base.
-  - *1080p `GF106M` (`0f`, `590/1181/902 MHz`) benchmark signal:* `terrain` (`60 FPS`), `refract` (`124 FPS`), and `effect2d` (`941 FPS`) saturate the GPU at `95%` HW busy (`60 °C`, `20 °C` below throttle limit) on `43.2 GB/s` DDR3 — hardware Z-Cull + tile compression is the highest-impact remaining kernel-side GPU-bound win (~20–40% DDR3 traffic reduction).
-  - Validation: GF106M/GF108/GF119 at 1080p with `terrain`/`refract`/`effect2d`; compare ZCULL on/off and record FPS/bandwidth/temperature.
+- [x] **ZCULL info ioctl and non-GSP geometry (`0035`)**:
+  - `DRM_IOCTL_NOUVEAU_GET_ZCULL_INFO` is registered and `nvkm_gr_zcull_info` is filled for GF100..GM2xx from the GR topology: `width/subregion align = tpc_total * 16`, `pixel_squares_by_aliquots = 4 * 256` (`NUM_ACTIVE_BANKS=4` in `gf100/gf117_gr_init_zcull`), 16 subregions, 5120 aliquots, 128 B/aliquot, 224/1344 headers.
+  - GM108 validation: `chipset=118 tpc=3 size=0 enable=1`, ioctl returns 0; NVK `vkmark` cube/effect2d/shading/texture run clean at 1920x1080.
+  - The FECS `size_zcull` query returns 0 on GM108; `ctxsw_size` is informational, and NVK allocates the ZCULL plane in the depth image itself.
+  - GSP RM `GET_ZCULL_INFO` is backported to r535/r570. `NvZcullInfo` gates the non-GSP fallback (default on Maxwell 1, opt-in elsewhere).
+  - [ ] Performance A/B on GM108 and Fermi/Kepler: compare `NvZcullInfo=true/false` on `terrain`/`refract`/`effect2d` and record FPS/bandwidth/temperature (the original GF106M signal targeted ~20-40% DDR3 traffic reduction).
+  - [ ] GP100+ LTC TAGRAM: `gp100_ltc` still needs the PMU LS TAGRAM setup.
 - [x] **Maxwell 1 BLCG / SLCG Clock Gating (`0031`/`0032`, GM107/GM108)**:
   - Extracted the 580.196.07 RM `{reg,value}` BLCG tables from `nvidia.ko` `.data` and verified them against the GM108 mmiotrace capture (102,603 BAR0 writes). The GM107 values are not the GK104 table: `0x40590c`/`0x418500`/`0x418c70`/... use `0x4044`, `0x407000` uses `0x4041`, `0x419cd4`/`0x419cdc`/`0x419f90` use `0x00000002`, and `0x419acc`/`0x419ccc` are absent.
   - `nvkm/engine/gr/gm107.c` now has the `gm107_clkgate_pack` and `.clkgate_pack`; `nvkm/subdev/therm/gm107.c` switches only `ENG_CLK` to AUTO on GR/CE0/CE1 (`0x20200`/`0x20210`/`0x20214`, `0x...45`), leaving `ENG_MANT/ENG_FILTER` and the `0x20288/0x2028c` idle filter untouched (the GK104 helper does not match this chip).
@@ -220,7 +221,7 @@ graph TD
 | Delta Color Compression (DCC) | Fermi+ (2nd gen); Maxwell 2+ (3rd gen) | Compression-tag/PTE support **exists**: `NVKM_VMM_PAGE_COMP`, `nvkm_memory_tags`, `gf100_vmm_valid()`; GM107/GM108 page entries are `xVxC` (VRAM+compressed). `0033` removes the UVMM `.no_comp = true` gate and selects a comp-capable page in `nouveau_bo_alloc()`; `0034` ports upstream `select_page_shift()` so the VM_BIND actually maps the 128K compressed page instead of 4K | NVK/NIL already knows the nvc0 compressed kinds; `mesa/patches/0001` enables Maxwell through the local `NOUVEAU_GETPARAM_NVK_COMPRESSION` capability. The nvc0 GL patch was retired. | NVK compression enabled by kernel `0033` + Mesa `0001`; `NVK_DEBUG=no_compression` for A/B |
 | Lossless memory compression | Turing+ | n/a | n/a | Not present |
 | Tiling/swizzling (page kinds) | Fermi+ | Layout modifiers exposed | Mesa chooses layouts | Userspace decision |
-| `TAGRAM`/Z-Cull + tile depth compression | Fermi+ | LTC compression tags implemented for GF100..GM200 (`gf100_ltc_oneinit_tag_ram`); GP100+ TBD. The ZCULL buffer is not allocated or bound; Mesa deactivates it. | Mesa must bind ZCULL once the kernel exposes the buffer. | Blocked on ZCULL RM data plus a userspace change |
+| `TAGRAM`/Z-Cull + tile depth compression | Fermi+ | LTC compression tags implemented for GF100..GM200 (`gf100_ltc_oneinit_tag_ram`). ZCULL geometry is exposed by `0035` for non-GSP GF100..GM2xx; GP100+ TAGRAM TBD. | NVK allocates the ZCULL plane in the depth image and programs `0x7c0..0x7f4`. | GM108 validated; performance A/B and Fermi/Kepler remain |
 | BLCG/SLCG clock gating | Fermi–Maxwell 1 | Maxwell 1 implemented in `0031`/`0032` (RM BLCG values+masks, FB/LTC/CE packs, GR/CE0/CE1 `ENG_CLK`); Fermi/Kepler still need per-chip packs | n/a | Power-only; opt-in with `NvPmEnableGating=true`. Mask-aware iterator and FB/LTC/CE packs are in `0032` |
 
 - [ ] **Test nvc0 32bpp MS0 on Fermi (`mesa/patches/0003`)**:
@@ -233,8 +234,9 @@ graph TD
 **Bottom line:** the MMU/`nvkm` compression plumbing exists on Fermi+.
 NVK uses it on Maxwell A+ (kernel `0033`/`0034` + Mesa `0001`); nvc0
 GL uses it from Fermi through Pascal (Mesa `0003`). `TAGRAM`: LTC
-compression tags are implemented through GM200; the ZCULL buffer and
-binding still need RM data and Mesa support. BLCG/SLCG is implemented
+compression tags are implemented through GM200; the ZCULL geometry is
+exposed by `0035` and NVK binds the ZCULL plane. GP100+ TAGRAM and the
+performance A/B remain. BLCG/SLCG is implemented
 for Maxwell 1 (`0031`/`0032`, opt-in via `NvPmEnableGating`); the
 Fermi/Kepler packs still need vendor-table extraction (see above).
 
