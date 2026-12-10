@@ -96,7 +96,7 @@ Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/no
 - **Hardware research & reverse-engineering corpus**:
   - Primary register / Falcon / `390.157` RM notes: [`docs/RECLOCKING_NOTES.md`](docs/RECLOCKING_NOTES.md)
   - Empirical cross-audit (`nouveau-fix`, 47/47 DDR3 rules, `GF119`, `GDDR5`): [`docs/research/NOUVEAU_FIX_AUDIT_AND_FERMI_FINDINGS.md`](docs/research/NOUVEAU_FIX_AUDIT_AND_FERMI_FINDINGS.md)
-  - Specific hardware & crash RCAs: [`GF108_QUADRO600.md`](docs/research/GF108_QUADRO600.md), [`FENCE_SYNC_NULL_DEREF_OOPS.md`](docs/research/FENCE_SYNC_NULL_DEREF_OOPS.md), [`WEDGED_RUNLIST_HANG.md`](docs/research/WEDGED_RUNLIST_HANG.md)
+  - Specific hardware & crash RCAs: [`GF108_QUADRO600.md`](docs/research/GF108_QUADRO600.md), [`FENCE_SYNC_NULL_DEREF_OOPS.md`](docs/research/FENCE_SYNC_NULL_DEREF_OOPS.md), [`WEDGED_RUNLIST_HANG.md`](docs/research/WEDGED_RUNLIST_HANG.md), [`PCI_UNBIND_ABI16_TEARDOWN.md`](docs/research/PCI_UNBIND_ABI16_TEARDOWN.md)
   - Exploratory research (separate from core driver): [`vulkan-on-fermi.md`](docs/research/vulkan-on-fermi.md), [`video-encoding-architecture.md`](docs/research/video-encoding-architecture.md), [`vram-pooling-and-compression.md`](docs/research/vram-pooling-and-compression.md), [`stereoscopic-3d-vision.md`](docs/research/stereoscopic-3d-vision.md)
   - Open tasks & backlog: [`docs/TODO.md`](docs/TODO.md)
 

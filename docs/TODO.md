@@ -206,6 +206,7 @@ graph TD
   - `0032` also wires the RM's FB/LTC/CE entries: `gm107_fb` gets the `0x100d10..`/`0x17e030..`/`0x17e3e0`/`0x17e3c8` pack with masks (`0x100d14`, `0x17e050`, `0x17e35c`, `0x13c824`, `0x13cbe4`), and the GR/CE/PMU registers (`0x08e000`, `0x0884e8`, `0x10aa70`) are applied from `gm107_clkgate_enable()` because the CE engine has no clkgate hook.
   - Gated by the existing `NvPmEnableGating` option (default false).
   - [ ] Measure `NvPmEnableGating=true` on GM108 (idle power, `gpu_clock`, `glmark2`) and Fermi before changing the default; no hardware A/B has been recorded yet.
+  - Do not obtain the A/B by unbinding `0000:06:00.0`. Unbinding with an open nouveau ABI16 channel oopses `nouveau_fence_emit()` during `nouveau_drm_device_remove()`; see [`PCI_UNBIND_ABI16_TEARDOWN.md`](research/PCI_UNBIND_ABI16_TEARDOWN.md). Use a logged-out session or a reboot with the option instead.
 - [ ] **Fermi / Kepler BLCG / SLCG Tables**:
   - Source the RM `{reg,value}` and `{mask,reg+4,value}` packs from the same `580.196.07` `nvidia.ko` `.data` blob used for Maxwell 1 (`0031`/`0032`), then verify each pack against a per-chip mmiotrace before enabling it.
   - Cover GF100/GF104/GF106/GF108/GF110/GF114/GF116/GF119 and GK104/106/107/110/208; the tables are per-chip, not a shared Fermi/Kepler pack.
