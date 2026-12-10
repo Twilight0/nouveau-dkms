@@ -49,6 +49,7 @@ export LD_LIBRARY_PATH="$MESA${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export VK_DRIVER_FILES="$ICD"
 export VK_ICD_FILENAMES="$ICD"
 export DISPLAY="${DISPLAY:-:0}"
+unset WAYLAND_DISPLAY
 
 DURATION="${DURATION:-10}"
 SIZE="${SIZE:-1920x1080}"
@@ -65,7 +66,7 @@ run_one() {
     local log="$dir/vkmark.log"
     mkdir -p "$dir"
 
-    local -a args=(-s "$SIZE" --present-mode immediate)
+    local -a args=(--winsys xcb -s "$SIZE" --present-mode immediate)
     local s
     for s in "${SCENES[@]}"; do
         args+=(-b "$s:duration=$DURATION")
