@@ -205,6 +205,7 @@ graph TD
   - `0032` adds the RM's separate `{mask,reg+4,value}` half: the shared tuple grew a `mask` field, `gm107_clkgate_init()` does `nvkm_mask()` when the mask is nonzero (0 means a full write), and the GR pack now carries the GPC/ROP/main mask entries (`0x41871c`, `0x418bc0`, `0x41986c`, `0x41be2c`, `0x408a84`.., `0x4041f4`, ...).
   - `0032` also wires the RM's FB/LTC/CE entries: `gm107_fb` gets the `0x100d10..`/`0x17e030..`/`0x17e3e0`/`0x17e3c8` pack with masks (`0x100d14`, `0x17e050`, `0x17e35c`, `0x13c824`, `0x13cbe4`), and the GR/CE/PMU registers (`0x08e000`, `0x0884e8`, `0x10aa70`) are applied from `gm107_clkgate_enable()` because the CE engine has no clkgate hook.
   - Gated by the existing `NvPmEnableGating` option (default false).
+  - [ ] Measure `NvPmEnableGating=true` on GM108 (idle power, `gpu_clock`, `glmark2`) and Fermi before changing the default; no hardware A/B has been recorded yet.
 - [ ] **Fermi / Kepler BLCG / SLCG Tables**:
   - Source the RM `{reg,value}` and `{mask,reg+4,value}` packs from the same `580.196.07` `nvidia.ko` `.data` blob used for Maxwell 1 (`0031`/`0032`), then verify each pack against a per-chip mmiotrace before enabling it.
   - Cover GF100/GF104/GF106/GF108/GF110/GF114/GF116/GF119 and GK104/106/107/110/208; the tables are per-chip, not a shared Fermi/Kepler pack.
@@ -230,6 +231,21 @@ graph TD
   - Check the legacy VMM 64K/128K `xVxC` comp page, no `gf100_vmm_valid()` `-EINVAL` or corruption, and that scanout/shared surfaces stay uncompressed.
   - Check the PPWR masks: VDEC `0x70`; CE0+CE1 on GF100/GF104/GF110, CE0 on GF106/GF108/GF116/GF119.
   - Record FPS/temperature under `scratch/bench` and update this table.
+
+- [x] **Compressed-map validation (`0036`) and small comp BO guard (`0037`)**:
+  - `0036` rejects a compressed UVMM kind when `select_page_shift()` lands on a non-comp-capable page. The bind now fails with `-EINVAL` before the GPUVA is registered, instead of `gf100_vmm_valid()` failing after registration and surfacing as a device-lost.
+  - `0037` skips a compressed page larger than the BO in `nouveau_bo_alloc()`; compression is cleared and the uncompressed kind maps through a fitting page. This protects the legacy VMM/nvc0 GL path from the same 128K-page/small-image mismatch.
+  - Both compile-tested against 7.3.8; the Mesa small-image guard (`0004`) remains the default NVK fix.
+
+- [x] **Compressed-page shift, clock telemetry and submit-path overhead (`0038`–`0042`)**:
+  - `0038` exposes `NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT` (`0x1001`): the largest comp-capable VRAM page shift, or `0` when none. NVK can align a compressed image to the real page instead of using a fixed size threshold.
+  - `0039` adds unprivileged `gpu_clock` (`gpc:<kHz> mem:<kHz>`) and `gpu_pstate` (`%02x`) sysfs nodes so benchmarks can verify the governor without root.
+  - `0040` kicks the governor from `DRM_NOUVEAU_EXEC` before the first push and holds the top state for `400 ms`, removing the cold-start poll latency.
+  - `0041` transfers the `vmemdup_user()` push/sync buffers to the exec/bind job instead of `kmemdup()`-ing them; `0042` allocates all VM_BIND ops as one array. Together they remove 3 allocations/copies per EXEC and 3 per VM_BIND from the submit path.
+  - Hardware A/B against stock is pending a module reload; all five apply with `--fuzz=0` and compile against 7.3.8.
+
+- [ ] **GM108 NVDEC/NVENC**:
+  - NVIDIA documents GM108 as the Maxwell 1 exception without any video encode/decode hardware (NVENC/NVDEC matrix: "Except GM108"). There is nothing to bind; `.nvdec`/`.nvenc` stay absent from `nv118_chipset`, and video stays on the iGPU.
 
 **Bottom line:** the MMU/`nvkm` compression plumbing exists on Fermi+.
 NVK uses it on Maxwell A+ (kernel `0033`/`0034` + Mesa `0001`); nvc0

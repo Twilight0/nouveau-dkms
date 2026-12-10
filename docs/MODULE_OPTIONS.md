@@ -143,3 +143,5 @@ These options directly affect or complement **`nouveau-ctrl`**, **`nouveau-tui`*
    - Lets users test a dumped/patched VBIOS (from `/lib/firmware`) without flashing the GPU EEPROM, useful when validating VBIOS-driven reclocking across `vbios_database` variants.
 13. **`drm.edid_firmware=<conn>:<file>`** *(kernel DRM parameter, honored by [`0017`](../patches/0017-drm-nouveau-disp-detect-edid-override-fallback.patch) in `v2.4.2+`)*
    - Enables displays with missing/broken EDID EEPROMs without `video=<conn>:e`, allowing userspace and telemetry to read accurate display modes/refresh rates.
+14. **Unprivileged clock telemetry (`0039`)**
+   - `gpu_clock` reports `gpc:<kHz> mem:<kHz>` and `gpu_pstate` reports the current state (`%02x`) next to the existing `gpu_busy_*` and `mem_info_vram_*` nodes. Use these to confirm a benchmark is running at `0f` before comparing scores; no root or debugfs access is needed.

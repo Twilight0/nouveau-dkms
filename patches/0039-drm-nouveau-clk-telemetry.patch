@@ -1,0 +1,52 @@
+# Universal: unprivileged gpu_clock / gpu_pstate sysfs telemetry
+--- a/nouveau_drm.c
++++ b/nouveau_drm.c
+@@ -836,6 +836,39 @@
+ static DEVICE_ATTR_RO(gpu_busy_signals);
+ 
+ static ssize_t
++gpu_clock_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct nouveau_drm *drm = dev_get_drvdata(dev);
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
++	int gpc, mem;
++
++	if (!clk)
++		return -ENODEV;
++	if (pm_runtime_suspended(dev))
++		return sysfs_emit(buf, "gpc:0 mem:0\n");
++
++	gpc = nvkm_clk_read(clk, nv_clk_src_gpc);
++	mem = nvkm_clk_read(clk, nv_clk_src_mem);
++	return sysfs_emit(buf, "gpc:%d mem:%d\n", max(gpc, 0), max(mem, 0));
++}
++static DEVICE_ATTR_RO(gpu_clock);
++
++static ssize_t
++gpu_pstate_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct nouveau_drm *drm = dev_get_drvdata(dev);
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
++
++	if (!clk || clk->pstate < 0)
++		return -ENODEV;
++
++	return sysfs_emit(buf, "%02x\n", clk->pstate);
++}
++static DEVICE_ATTR_RO(gpu_pstate);
++
++static ssize_t
+ mem_info_vram_total_show(struct device *dev, struct device_attribute *attr, char *buf)
+ {
+ 	struct nouveau_drm *drm = dev_get_drvdata(dev);
+@@ -861,6 +894,8 @@
+ 	&dev_attr_gpu_busy_percent.attr,
+ 	&dev_attr_gpu_busy_detail.attr,
+ 	&dev_attr_gpu_busy_signals.attr,
++	&dev_attr_gpu_clock.attr,
++	&dev_attr_gpu_pstate.attr,
+ 	&dev_attr_mem_info_vram_total.attr,
+ 	&dev_attr_mem_info_vram_used.attr,
+ 	NULL,

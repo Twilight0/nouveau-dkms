@@ -50,6 +50,20 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - `0035` backports the RM query to the r535/r570 GSP paths; `NvZcullInfo` gates the non-GSP fallback (default on Maxwell 1, opt-in elsewhere).
   - GM108 validation: `chipset=118 tpc=3 size=0 enable=1`, ioctl returns 0; NVK `vkmark` cube/effect2d/shading/texture run clean at 1920x1080. Performance A/B and Fermi/Kepler validation remain.
 
+### Kernel telemetry, compression alignment and submit overhead (`0038`–`0042`)
+- **Compressed-page shift to userspace (`0038`)**:
+  - `NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT` (`0x1001`) returns the largest comp-capable VRAM page shift (`17` = 128K on GM10x) or `0` when the GPU has no comp page. This lets NVK/NIL align an image VA/size to the real page instead of using the fixed 2 MiB threshold in Mesa `0004`. The UVMM validation from `0036` remains the kernel safety net.
+- **Unprivileged clock telemetry (`0039`)**:
+  - `gpu_clock` reports `gpc:<kHz> mem:<kHz>` and `gpu_pstate` reports the current state (`%02x`) under `/sys/class/drm/card*/device/`. Profiling NVK no longer needs root or the debugfs `pstate` node. Reads while runtime-suspended report zero clocks.
+- **First-submit governor kick (`0040`)**:
+  - `DRM_NOUVEAU_EXEC` calls `nouveau_dynclk_kick()` before the first push. If the governor is parked at the low state, it samples immediately and holds the top state for `400 ms`, so short benchmarks/jobs no longer start on the boot clock and wait for the next 250 ms poll.
+- **EXEC/VM_BIND ucopy ownership (`0041`)**:
+  - The `DRM_NOUVEAU_EXEC` push array and the `in_sync`/`out_sync` arrays were copied twice (from userspace, then `kmemdup()`-ed into the job). The job now takes ownership of the `vmemdup_user()` buffers (`kvfree()` on teardown), removing three allocations and copies per submit; VM_BIND removes two more.
+- **VM_BIND op batching (`0042`)**:
+  - `struct bind_job_op` entries are allocated as one `kcalloc()` array per bind job instead of one `kzalloc()` per op, and freed once. No change to the on-wire/GPUVA behavior.
+- **GM108 video engines, no patch**:
+  - NVIDIA documents GM108 as the Maxwell 1 exception without NVENC or NVDEC hardware. The upstream `nv118_chipset` omission is correct; no `.nvdec`/`.nvenc` entries were added. Video decode stays on the iGPU.
+
 ---
 
 ## [3.1.1] - 2026-12-08 (through v3.1.1-rc1)

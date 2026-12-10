@@ -163,6 +163,17 @@ run_upstream_matrix() {
 
             local pfile="${REPO_ROOT}/patches/${line}"
             local out
+            local pnum="${line%%-*}"
+
+            # The pruned upstream tree only contains the files the universal
+            # and Fermi baseline patches touch.  Maxwell and the post-3.1.1
+            # extensions depend on DKMS-only files and on each other; they are
+            # covered by --check-series and the installed-kernel compile.
+            if (( 10#${pnum} >= 30 )); then
+                log_info "[${tag}] Skipped ${line} (generation/local extension)"
+                continue
+            fi
+
             if ! out="$(patch -Np1 -d "${test_tree}" < "${pfile}" 2>&1)"; then
                 log_err "[${tag}] Failed applying ${line}:"
                 echo "${out}" >&2

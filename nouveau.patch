@@ -10308,3 +10308,435 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gs
  			/* Select this page size if it's the first that supports
  			 * the potential memory domains, or when it's compatible
  			 * with the requested compression settings.
+--- a/nouveau_abi16.c
++++ b/nouveau_abi16.c
+@@ -43,6 +43,8 @@
+  * whether compressible PTE kinds can be mapped through UVMM.
+  */
+ #define NOUVEAU_GETPARAM_NVK_COMPRESSION 0x1000
++/* Comp-capable VRAM page shift (log2), or 0 when the GPU has none. */
++#define NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT 0x1001
+ 
+ static struct nouveau_abi16 *
+ nouveau_abi16(struct drm_file *file_priv)
+@@ -257,6 +259,23 @@
+ 	return nvif_mclass(&device->object, dmas) < 0 ? NV50_DMA_IB_MAX : 0;
+ }
+ 
++static u8
++getparam_comp_page_shift(struct nouveau_cli *cli)
++{
++	struct nvif_vmm *vmm = &cli->vmm.vmm;
++	u8 shift = 0;
++	int i;
++
++	for (i = 0; i < vmm->page_nr; i++) {
++		if (!vmm->page[i].comp || !vmm->page[i].vram)
++			continue;
++		if (vmm->page[i].shift > shift)
++			shift = vmm->page[i].shift;
++	}
++
++	return shift;
++}
++
+ int
+ nouveau_abi16_ioctl_getparam(ABI16_IOCTL_ARGS)
+ {
+@@ -347,6 +366,15 @@
+ 	case NOUVEAU_GETPARAM_NVK_COMPRESSION:
+ 		getparam->value = 1;
+ 		break;
++	/*
++	 * Local extension: the alignment userspace must use to keep a
++	 * compressed PTE kind.  A compressed map whose VA/offset do not
++	 * satisfy this shift falls back to a non-comp-capable page and is
++	 * rejected by nouveau_uvmm.c.  Zero means the GPU has no comp page.
++	 */
++	case NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT:
++		getparam->value = getparam_comp_page_shift(cli);
++		break;
+ 	default:
+ 		NV_PRINTK(dbg, cli, "unknown parameter %lld\n", getparam->param);
+ 		return -EINVAL;
+--- a/nouveau_drm.c
++++ b/nouveau_drm.c
+@@ -836,6 +836,39 @@
+ static DEVICE_ATTR_RO(gpu_busy_signals);
+ 
+ static ssize_t
++gpu_clock_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct nouveau_drm *drm = dev_get_drvdata(dev);
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
++	int gpc, mem;
++
++	if (!clk)
++		return -ENODEV;
++	if (pm_runtime_suspended(dev))
++		return sysfs_emit(buf, "gpc:0 mem:0\n");
++
++	gpc = nvkm_clk_read(clk, nv_clk_src_gpc);
++	mem = nvkm_clk_read(clk, nv_clk_src_mem);
++	return sysfs_emit(buf, "gpc:%d mem:%d\n", max(gpc, 0), max(mem, 0));
++}
++static DEVICE_ATTR_RO(gpu_clock);
++
++static ssize_t
++gpu_pstate_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct nouveau_drm *drm = dev_get_drvdata(dev);
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
++
++	if (!clk || clk->pstate < 0)
++		return -ENODEV;
++
++	return sysfs_emit(buf, "%02x\n", clk->pstate);
++}
++static DEVICE_ATTR_RO(gpu_pstate);
++
++static ssize_t
+ mem_info_vram_total_show(struct device *dev, struct device_attribute *attr, char *buf)
+ {
+ 	struct nouveau_drm *drm = dev_get_drvdata(dev);
+@@ -861,6 +894,8 @@
+ 	&dev_attr_gpu_busy_percent.attr,
+ 	&dev_attr_gpu_busy_detail.attr,
+ 	&dev_attr_gpu_busy_signals.attr,
++	&dev_attr_gpu_clock.attr,
++	&dev_attr_gpu_pstate.attr,
+ 	&dev_attr_mem_info_vram_total.attr,
+ 	&dev_attr_mem_info_vram_used.attr,
+ 	NULL,
+--- a/nouveau_drm.c
++++ b/nouveau_drm.c
+@@ -97,6 +97,7 @@
+ #define NOUVEAU_DYNCLK_UP_BUSY		20	/* % GR or CE */
+ #define NOUVEAU_DYNCLK_IDLE_MS		6000
+ #define NOUVEAU_DYNCLK_HEAL_PCT		85
++#define NOUVEAU_DYNCLK_KICK_MS		400	/* first-submit ramp window */
+ #define NOUVEAU_DYNCLK_TEMP_HIGH	92	/* degrees C */
+ #define NOUVEAU_DYNCLK_TEMP_LOW		87	/* degrees C */
+ #define NOUVEAU_DYNCLK_HF_CLOCK		135000	/* kHz pixel clock */
+@@ -1608,6 +1609,30 @@
+ 	return false;
+ }
+ 
++void
++nouveau_dynclk_kick(struct nouveau_drm *drm)
++{
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_pstate *high;
++
++	if (!nouveau_dynclk_enabled(drm))
++		return;
++	if (pm_runtime_suspended(drm->dev->dev))
++		return;
++
++	high = nouveau_dynclk_high(device->clk);
++	if (!high || READ_ONCE(drm->dynclk_pstate) == high->pstate)
++		return;
++
++	/* A submit arrived while the governor is parked at the low state.
++	 * Sample immediately and keep the top state for a short window so
++	 * a burst of short jobs does not fall back between polls.
++	 */
++	drm->dynclk_boost_until = jiffies +
++		msecs_to_jiffies(NOUVEAU_DYNCLK_KICK_MS);
++	schedule_delayed_work(&drm->dynclk_work, 0);
++}
++
+ static void
+ nouveau_clk_resume_work(struct work_struct *work)
+ {
+--- a/nouveau_drv.h
++++ b/nouveau_drv.h
+@@ -366,6 +366,7 @@
+ int nouveau_pmops_suspend(struct device *);
+ int nouveau_pmops_resume(struct device *);
+ bool nouveau_pmops_runtime(void);
++void nouveau_dynclk_kick(struct nouveau_drm *);
+ 
+ #include <nvkm/core/tegra.h>
+ 
+--- a/nouveau_exec.c
++++ b/nouveau_exec.c
+@@ -379,6 +379,11 @@
+ 	if (unlikely(atomic_read(&chan->killed)))
+ 		return nouveau_abi16_put(abi16, -ENODEV);
+ 
++	/* Ramp the dynamic pstate before the first push, not after the
++	 * next 250 ms poll; short jobs otherwise start on the low state.
++	 */
++	nouveau_dynclk_kick(nouveau_drm(dev));
++
+ 	if (chan->user.oclass < NV50_CHANNEL_GPFIFO)
+ 		return nouveau_abi16_put(abi16, -ENOSYS);
+ 
+--- a/nouveau_sched.h
++++ b/nouveau_sched.h
+@@ -31,6 +31,7 @@
+ 
+ 	enum dma_resv_usage resv_usage;
+ 	bool sync;
++	bool transfer_sync; /* take ownership of in_sync.s/out_sync.s */
+ 
+ 	struct {
+ 		struct drm_nouveau_sync *s;
+--- a/nouveau_sched.c
++++ b/nouveau_sched.c
+@@ -45,12 +45,14 @@
+ 		if (job->sync)
+ 			return -EINVAL;
+ 
+-		job->in_sync.data = kmemdup(args->in_sync.s,
+-					 sizeof(*args->in_sync.s) *
+-					 args->in_sync.count,
+-					 GFP_KERNEL);
+-		if (!job->in_sync.data)
+-			return -ENOMEM;
++		if (!args->transfer_sync) {
++			job->in_sync.data = kmemdup(args->in_sync.s,
++						 sizeof(*args->in_sync.s) *
++						 args->in_sync.count,
++						 GFP_KERNEL);
++			if (!job->in_sync.data)
++				return -ENOMEM;
++		}
+ 	}
+ 
+ 	job->out_sync.count = args->out_sync.count;
+@@ -60,13 +62,15 @@
+ 			goto err_free_in_sync;
+ 		}
+ 
+-		job->out_sync.data = kmemdup(args->out_sync.s,
+-					  sizeof(*args->out_sync.s) *
+-					  args->out_sync.count,
+-					  GFP_KERNEL);
+-		if (!job->out_sync.data) {
+-			ret = -ENOMEM;
+-			goto err_free_in_sync;
++		if (!args->transfer_sync) {
++			job->out_sync.data = kmemdup(args->out_sync.s,
++						  sizeof(*args->out_sync.s) *
++						  args->out_sync.count,
++						  GFP_KERNEL);
++			if (!job->out_sync.data) {
++				ret = -ENOMEM;
++				goto err_free_in_sync;
++			}
+ 		}
+ 
+ 		job->out_sync.objs = kcalloc(job->out_sync.count,
+@@ -92,6 +96,14 @@
+ 	if (ret)
+ 		goto err_free_chains;
+ 
++	/* Ownership transfer is the last step: on any earlier failure the
++	 * caller still owns its buffers and the job only frees its copies.
++	 */
++	if (args->transfer_sync) {
++		job->in_sync.data = args->in_sync.s;
++		job->out_sync.data = args->out_sync.s;
++	}
++
+ 	job->state = NOUVEAU_JOB_INITIALIZED;
+ 
+ 	return 0;
+@@ -131,8 +143,8 @@
+ void
+ nouveau_job_free(struct nouveau_job *job)
+ {
+-	kfree(job->in_sync.data);
+-	kfree(job->out_sync.data);
++	kvfree(job->in_sync.data);
++	kvfree(job->out_sync.data);
+ 	kfree(job->out_sync.objs);
+ 	kfree(job->out_sync.chains);
+ }
+--- a/nouveau_exec.c
++++ b/nouveau_exec.c
+@@ -173,7 +173,7 @@
+ 	nouveau_job_free(job);
+ 
+ 	kfree(exec_job->fence);
+-	kfree(exec_job->push.s);
++	kvfree(exec_job->push.s);
+ 	kfree(exec_job);
+ }
+ 
+@@ -225,14 +225,11 @@
+ 
+ 	job->push.count = __args->push.count;
+ 	if (__args->push.count) {
+-		job->push.s = kmemdup(__args->push.s,
+-				      sizeof(*__args->push.s) *
+-				      __args->push.count,
+-				      GFP_KERNEL);
+-		if (!job->push.s) {
+-			ret = -ENOMEM;
+-			goto err_free_job;
+-		}
++		/* The ucopy buffer is handed to the job; the ioctl frees it
++		 * through nouveau_exec_ufree() only when it is still owned.
++		 */
++		job->push.s = __args->push.s;
++		__args->push.s = NULL;
+ 	}
+ 
+ 	args.file_priv = __args->file_priv;
+@@ -248,6 +245,7 @@
+ 	args.out_sync.count = __args->out_sync.count;
+ 	args.out_sync.s = __args->out_sync.s;
+ 
++	args.transfer_sync = true;
+ 	args.ops = &nouveau_exec_job_ops;
+ 	args.resv_usage = DMA_RESV_USAGE_WRITE;
+ 
+@@ -255,11 +253,14 @@
+ 	if (ret)
+ 		goto err_free_pushs;
+ 
++	/* nouveau_job_init() took ownership of the sync arrays. */
++	__args->in_sync.s = NULL;
++	__args->out_sync.s = NULL;
++
+ 	return 0;
+ 
+ err_free_pushs:
+-	kfree(job->push.s);
+-err_free_job:
++	kvfree(job->push.s);
+ 	kfree(job);
+ 	*pjob = NULL;
+ 
+--- a/nouveau_uvmm.c
++++ b/nouveau_uvmm.c
+@@ -1705,6 +1705,7 @@
+ 	args.out_sync.s = __args->out_sync.s;
+ 
+ 	args.sync = !(__args->flags & DRM_NOUVEAU_VM_BIND_RUN_ASYNC);
++	args.transfer_sync = true;
+ 	args.ops = &nouveau_bind_job_ops;
+ 	args.resv_usage = DMA_RESV_USAGE_BOOKKEEP;
+ 
+@@ -1712,6 +1713,10 @@
+ 	if (ret)
+ 		goto err_free;
+ 
++	/* nouveau_job_init() took ownership of the sync arrays. */
++	__args->in_sync.s = NULL;
++	__args->out_sync.s = NULL;
++
+ 	*pjob = job;
+ 	return 0;
+ 
+--- a/nouveau_uvmm.h
++++ b/nouveau_uvmm.h
+@@ -49,6 +49,7 @@
+ 
+ 	/* struct bind_job_op */
+ 	struct list_head ops;
++	struct bind_job_op *ops_array;
+ };
+ 
+ struct nouveau_uvmm_bind_job_args {
+--- a/nouveau_uvmm.c
++++ b/nouveau_uvmm.c
+@@ -41,7 +41,6 @@
+ #define list_for_each_op(_op, _ops) list_for_each_entry(_op, _ops, entry)
+ #define list_for_each_op_from_reverse(_op, _ops) \
+ 	list_for_each_entry_from_reverse(_op, _ops, entry)
+-#define list_for_each_op_safe(_op, _n, _ops) list_for_each_entry_safe(_op, _n, _ops, entry)
+ 
+ enum vm_bind_op {
+ 	OP_MAP = DRM_NOUVEAU_VM_BIND_OP_MAP,
+@@ -1046,14 +1045,9 @@
+ {
+ 	struct nouveau_uvmm_bind_job *job =
+ 		container_of(kref, struct nouveau_uvmm_bind_job, kref);
+-	struct bind_job_op *op, *next;
+-
+-	list_for_each_op_safe(op, next, &job->ops) {
+-		list_del(&op->entry);
+-		kfree(op);
+-	}
+ 
+ 	nouveau_job_free(&job->base);
++	kfree(job->ops_array);
+ 	kfree(job);
+ }
+ 
+@@ -1624,16 +1618,9 @@
+ 	.free = nouveau_uvmm_bind_job_cleanup,
+ };
+ 
+-static int
+-bind_job_op_from_uop(struct bind_job_op **pop,
+-		     struct drm_nouveau_vm_bind_op *uop)
++static void
++bind_job_op_init(struct bind_job_op *op, struct drm_nouveau_vm_bind_op *uop)
+ {
+-	struct bind_job_op *op;
+-
+-	op = *pop = kzalloc(sizeof(*op), GFP_KERNEL);
+-	if (!op)
+-		return -ENOMEM;
+-
+ 	switch (uop->op) {
+ 	case OP_MAP:
+ 		op->op = uop->flags & DRM_NOUVEAU_VM_BIND_SPARSE ?
+@@ -1653,19 +1640,6 @@
+ 	op->va.range = uop->range;
+ 	op->gem.handle = uop->handle;
+ 	op->gem.offset = uop->bo_offset;
+-
+-	return 0;
+-}
+-
+-static void
+-bind_job_ops_free(struct list_head *ops)
+-{
+-	struct bind_job_op *op, *next;
+-
+-	list_for_each_op_safe(op, next, ops) {
+-		list_del(&op->entry);
+-		kfree(op);
+-	}
+ }
+ 
+ static int
+@@ -1683,11 +1657,18 @@
+ 
+ 	INIT_LIST_HEAD(&job->ops);
+ 
+-	for (i = 0; i < __args->op.count; i++) {
+-		ret = bind_job_op_from_uop(&op, &__args->op.s[i]);
+-		if (ret)
++	if (__args->op.count) {
++		job->ops_array = kcalloc(__args->op.count,
++					 sizeof(*job->ops_array), GFP_KERNEL);
++		if (!job->ops_array) {
++			ret = -ENOMEM;
+ 			goto err_free;
++		}
++	}
+ 
++	for (i = 0; i < __args->op.count; i++) {
++		op = &job->ops_array[i];
++		bind_job_op_init(op, &__args->op.s[i]);
+ 		list_add_tail(&op->entry, &job->ops);
+ 	}
+ 
+@@ -1721,7 +1702,7 @@
+ 	return 0;
+ 
+ err_free:
+-	bind_job_ops_free(&job->ops);
++	kfree(job->ops_array);
+ 	kfree(job);
+ 	*pjob = NULL;
+ 

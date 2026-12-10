@@ -1,0 +1,52 @@
+# Universal: expose the comp-capable VRAM page shift for userspace alignment
+--- a/nouveau_abi16.c
++++ b/nouveau_abi16.c
+@@ -43,6 +43,8 @@
+  * whether compressible PTE kinds can be mapped through UVMM.
+  */
+ #define NOUVEAU_GETPARAM_NVK_COMPRESSION 0x1000
++/* Comp-capable VRAM page shift (log2), or 0 when the GPU has none. */
++#define NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT 0x1001
+ 
+ static struct nouveau_abi16 *
+ nouveau_abi16(struct drm_file *file_priv)
+@@ -257,6 +259,23 @@
+ 	return nvif_mclass(&device->object, dmas) < 0 ? NV50_DMA_IB_MAX : 0;
+ }
+ 
++static u8
++getparam_comp_page_shift(struct nouveau_cli *cli)
++{
++	struct nvif_vmm *vmm = &cli->vmm.vmm;
++	u8 shift = 0;
++	int i;
++
++	for (i = 0; i < vmm->page_nr; i++) {
++		if (!vmm->page[i].comp || !vmm->page[i].vram)
++			continue;
++		if (vmm->page[i].shift > shift)
++			shift = vmm->page[i].shift;
++	}
++
++	return shift;
++}
++
+ int
+ nouveau_abi16_ioctl_getparam(ABI16_IOCTL_ARGS)
+ {
+@@ -347,6 +366,15 @@
+ 	case NOUVEAU_GETPARAM_NVK_COMPRESSION:
+ 		getparam->value = 1;
+ 		break;
++	/*
++	 * Local extension: the alignment userspace must use to keep a
++	 * compressed PTE kind.  A compressed map whose VA/offset do not
++	 * satisfy this shift falls back to a non-comp-capable page and is
++	 * rejected by nouveau_uvmm.c.  Zero means the GPU has no comp page.
++	 */
++	case NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT:
++		getparam->value = getparam_comp_page_shift(cli);
++		break;
+ 	default:
+ 		NV_PRINTK(dbg, cli, "unknown parameter %lld\n", getparam->param);
+ 		return -EINVAL;

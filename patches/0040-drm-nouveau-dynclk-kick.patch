@@ -1,0 +1,66 @@
+# Universal: kick the dynamic governor on the first exec submit
+--- a/nouveau_drm.c
++++ b/nouveau_drm.c
+@@ -97,6 +97,7 @@
+ #define NOUVEAU_DYNCLK_UP_BUSY		20	/* % GR or CE */
+ #define NOUVEAU_DYNCLK_IDLE_MS		6000
+ #define NOUVEAU_DYNCLK_HEAL_PCT		85
++#define NOUVEAU_DYNCLK_KICK_MS		400	/* first-submit ramp window */
+ #define NOUVEAU_DYNCLK_TEMP_HIGH	92	/* degrees C */
+ #define NOUVEAU_DYNCLK_TEMP_LOW		87	/* degrees C */
+ #define NOUVEAU_DYNCLK_HF_CLOCK		135000	/* kHz pixel clock */
+@@ -1608,6 +1609,30 @@
+ 	return false;
+ }
+ 
++void
++nouveau_dynclk_kick(struct nouveau_drm *drm)
++{
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_pstate *high;
++
++	if (!nouveau_dynclk_enabled(drm))
++		return;
++	if (pm_runtime_suspended(drm->dev->dev))
++		return;
++
++	high = nouveau_dynclk_high(device->clk);
++	if (!high || READ_ONCE(drm->dynclk_pstate) == high->pstate)
++		return;
++
++	/* A submit arrived while the governor is parked at the low state.
++	 * Sample immediately and keep the top state for a short window so
++	 * a burst of short jobs does not fall back between polls.
++	 */
++	drm->dynclk_boost_until = jiffies +
++		msecs_to_jiffies(NOUVEAU_DYNCLK_KICK_MS);
++	schedule_delayed_work(&drm->dynclk_work, 0);
++}
++
+ static void
+ nouveau_clk_resume_work(struct work_struct *work)
+ {
+--- a/nouveau_drv.h
++++ b/nouveau_drv.h
+@@ -366,6 +366,7 @@
+ int nouveau_pmops_suspend(struct device *);
+ int nouveau_pmops_resume(struct device *);
+ bool nouveau_pmops_runtime(void);
++void nouveau_dynclk_kick(struct nouveau_drm *);
+ 
+ #include <nvkm/core/tegra.h>
+ 
+--- a/nouveau_exec.c
++++ b/nouveau_exec.c
+@@ -379,6 +379,11 @@
+ 	if (unlikely(atomic_read(&chan->killed)))
+ 		return nouveau_abi16_put(abi16, -ENODEV);
+ 
++	/* Ramp the dynamic pstate before the first push, not after the
++	 * next 250 ms poll; short jobs otherwise start on the low state.
++	 */
++	nouveau_dynclk_kick(nouveau_drm(dev));
++
+ 	if (chan->user.oclass < NV50_CHANNEL_GPFIFO)
+ 		return nouveau_abi16_put(abi16, -ENOSYS);
+ 

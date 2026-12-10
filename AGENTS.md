@@ -32,8 +32,9 @@ Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/no
 - `0001`..`0009`: `universal` (active)
 - `0010`..`0019`: `fermi` (active)
 - `0020`..`0029`: `kepler` (staged)
-- `0030`..`0039`: `maxwell1` (active: `0030`..`0034`)
-- `0040`..`0049`: `tesla` (staged)
+- `0030`..`0038`: `maxwell1` (active; includes compression validation `0036`/`0037` and comp page shift `0038`)
+- `0039`..`0042`: `universal_ext` (active; clock telemetry, governor kick, submit-path allocation)
+- `0043`..`0049`: `tesla` (staged)
 
 ---
 
@@ -65,6 +66,14 @@ Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/no
 | `0032` | [`0032-drm-nouveau-maxwell1-blcg-masks-fb-ce.patch`](patches/0032-drm-nouveau-maxwell1-blcg-masks-fb-ce.patch) | `include/nvkm/subdev/therm.h`, `nvkm/subdev/therm/gm107.c`, `nvkm/engine/gr/gm107.c`, `nvkm/subdev/fb/gm107.c` | Adds the RM `{mask,reg+4,value}` half (`mask` field in `nvkm_therm_clkgate_init`, `gm107_clkgate_init()`), the GR mask table, the FB/LTC pack (`0x100d10..`/`0x17e030..`), and the CE/PMU pack (`0x08e000`/`0x0884e8`/`0x10aa70`). |
 | `0033` | [`0033-drm-nouveau-nvk-maxwell-compression.patch`](patches/0033-drm-nouveau-nvk-maxwell-compression.patch) | `nouveau_abi16.c`, `nouveau_bo.c`, `nvkm/subdev/mmu/uvmm.c` | Local `NOUVEAU_GETPARAM_NVK_COMPRESSION` capability, UVMM `no_comp=false`, and comp-capable page selection in `nouveau_bo_alloc()` so NVK/NIL can use the nvc0 compressed PTE kinds on Maxwell 1. |
 | `0034` | [`0034-drm-nouveau-uvmm-page-shift.patch`](patches/0034-drm-nouveau-uvmm-page-shift.patch) | `nouveau_uvmm.c`, `nouveau_uvmm.h` | Ports upstream `select_page_shift()` so UVMM maps a compressed BO with its 128K comp-capable page instead of `PAGE_SHIFT` (4K); without it a compressed kind maps through a 4K page and the GPU faults with `reason 02 [PTE]`. |
+| `0035` | [`0035-drm-nouveau-zcull-info.patch`](patches/0035-drm-nouveau-zcull-info.patch) | `include/uapi/drm/nouveau_drm.h`, `nouveau_abi16.c`, `nouveau_drm.c`, `nvkm/engine/gr/*`, GSP paths | `DRM_IOCTL_NOUVEAU_GET_ZCULL_INFO` plus non-GSP GF100..GM2xx geometry and r535/r570 GSP backport; `NvZcullInfo` gates the fallback (default on Maxwell 1). |
+| `0036` | [`0036-drm-nouveau-uvmm-comp-page.patch`](patches/0036-drm-nouveau-uvmm-comp-page.patch) | `nouveau_uvmm.c` | Rejects a compressed UVMM kind when `select_page_shift()` chose a non-comp-capable page, before `drm_gpuva_map()` registers the mapping. |
+| `0037` | [`0037-drm-nouveau-bo-small-comp.patch`](patches/0037-drm-nouveau-bo-small-comp.patch) | `nouveau_bo.c` | Skips a compressed page larger than the BO in `nouveau_bo_alloc()`; compression is cleared and the uncompressed kind maps through a fitting page. |
+| `0038` | [`0038-drm-nouveau-comp-page-shift.patch`](patches/0038-drm-nouveau-comp-page-shift.patch) | `nouveau_abi16.c` | Local `NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT` (`0x1001`): largest comp-capable VRAM page shift, `0` if none. |
+| `0039` | [`0039-drm-nouveau-clk-telemetry.patch`](patches/0039-drm-nouveau-clk-telemetry.patch) | `nouveau_drm.c` | Unprivileged `gpu_clock` (`gpc:`/`mem:` kHz) and `gpu_pstate` (`%02x`) sysfs nodes. |
+| `0040` | [`0040-drm-nouveau-dynclk-kick.patch`](patches/0040-drm-nouveau-dynclk-kick.patch) | `nouveau_drm.c`, `nouveau_drv.h`, `nouveau_exec.c` | `nouveau_dynclk_kick()` from `DRM_NOUVEAU_EXEC`: immediate sample and a 400 ms top-state hold when parked low. |
+| `0041` | [`0041-drm-nouveau-ucopy-ownership.patch`](patches/0041-drm-nouveau-ucopy-ownership.patch) | `nouveau_sched.{c,h}`, `nouveau_exec.c`, `nouveau_uvmm.c` | Transfers the `vmemdup_user()` push/sync buffers to the job (`kvfree()`), dropping the second `kmemdup()` copy per EXEC/VM_BIND. |
+| `0042` | [`0042-drm-nouveau-bind-op-array.patch`](patches/0042-drm-nouveau-bind-op-array.patch) | `nouveau_uvmm.{c,h}` | Allocates VM_BIND ops as one `kcalloc()` array and frees it once instead of one `kzalloc()` per op. |
 
 ---
 
@@ -80,7 +89,7 @@ Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/no
   - Custom `module_param`: `vblank_continuous` (`0003`)
   - Custom `config=` (`nvkm_boolopt`/`nvkm_longopt`): `NvDynClkGov` (in-kernel governor, default `true`), `NvDynClkGovUpBusy`, `NvDynClkGovIdleMs`, `NvDynClkGovPollMs`, `NvDynClkGovTempC` (`0006`), `NvFermiMemReclock` (`0010`/`0018`), `NvFermiSynthClocks` (`0010`), `NvFermiVblankSync` (`0012`/`0018`), `NvFermiDiag` (`0011`), `NvFermiMemStep1Only` (`0018` debug flag), `NvPmEnableGating` (upstream, Maxwell 1 BLCG/SLCG in `0031`/`0032`, default `false`)
 - **Sysfs / Debugfs / fdinfo telemetry**:
-  - `/sys/class/drm/card*/device/{gpu_busy_percent,gpu_busy_detail,mem_info_vram_total,mem_info_vram_used}`: [`0006`](patches/0006-drm-nouveau-pmu-busy-telemetry-and-governor.patch)
+  - `/sys/class/drm/card*/device/{gpu_busy_percent,gpu_busy_detail,gpu_busy_signals,gpu_clock,gpu_pstate,mem_info_vram_total,mem_info_vram_used}`: [`0006`](patches/0006-drm-nouveau-pmu-busy-telemetry-and-governor.patch), `0039`
   - `/sys/kernel/debug/dri/*/pstate` (`VRAM:` line): [`0002`](patches/0002-drm-nouveau-ttm-vram-accounting-debugfs.patch)
   - `/proc/<pid>/fdinfo/*` (`drm-*-vram`, `drm-*-gtt`): [`0007`](patches/0007-drm-nouveau-drm-show-fdinfo.patch)
 - **Kernel version compatibility shims (`6.18..7.3`)**: [`0004`](patches/0004-drm-nouveau-compat-shims.patch) (`nouveau_compat.h`).
@@ -111,6 +120,6 @@ Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/no
 
 ## 6. Known Documentation & Codebase Quirks to Watch
 
-- [`README.md`](README.md) still mentions `patches/0001..0013` in its Key Features bullets and shows `NvFermiVblankSync=1` as a top-level `module_param` in its snippet, whereas `NvFermiVblankSync` is actually a `config=` option (`nvkm_boolopt`, default `true` in `0012`/`0018`), and the live queue is `0001..0019`.
+- [`README.md`](README.md) still mentions `patches/0001..0013` in its Key Features bullets and shows `NvFermiVblankSync=1` as a top-level `module_param` in its snippet, whereas `NvFermiVblankSync` is actually a `config=` option (`nvkm_boolopt`, default `true` in `0012`/`0018`), and the live queue is `0001..0019` plus `0030..0042`.
 - [`packaging/arch/README.md`](packaging/arch/README.md) references `nouveau-dkms.install`, though [`PKGBUILD`](PKGBUILD) only lists `nouveau-source.tar.gz`, `nouveau.patch`, `dkms.conf`, `nouveau.conf`, and `nouveau-load.conf` in `source=`.
 - [`docs/TODO.md`](docs/TODO.md) keeps an item-by-item roadmap (`v1.0`..`v3.1.0-rc10`); check before claiming or re-implementing work already landed in `0006`–`0019`.
