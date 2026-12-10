@@ -1,0 +1,17 @@
+--- a/src/nouveau/vulkan/nvk_image.c
++++ b/src/nouveau/vulkan/nvk_image.c
+@@ -1187,6 +1187,14 @@
+                                   image->image_align_B);
+    }
+ 
++   /* A compressed kind needs the VA range aligned to the compressed page
++    * (64K..2M).  NVK aligns sub-2M images to 64K, which is not enough for
++    * the 128K comp page on GM10x; the UVMM then falls back to 4K and the
++    * compressed PTE faults.  Keep small images uncompressed instead.
++    */
++   if (image->can_compress && image->image_size_B < (1ULL << 21))
++      image->can_compress = false;
++
+    return VK_SUCCESS;
+ }
+ 

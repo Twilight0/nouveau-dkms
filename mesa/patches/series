@@ -22,3 +22,8 @@
 # the display engine does not advertise a compressed scanout modifier.
 # NVC0_NO_COMPRESSION=1 forces the uncompressed path for A/B testing.
 0003-nvc0-compress-32bpp-color.patch
+
+# Keep sub-2 MiB NVK images uncompressed: their 64K VA range cannot
+# satisfy the 128K compressed page on GM10x, and the UVMM fallback to
+# 4K faults a compressed PTE.
+0004-nvk-keep-small-images-uncompressed.patch

@@ -86,6 +86,23 @@ kernel's local `NOUVEAU_GETPARAM_NVK_COMPRESSION` (0x1000) capability and only
 enables compression when the kernel advertises it. Set
 `NVK_DEBUG=no_compression` to force the uncompressed path for A/B testing.
 
+`0004-nvk-keep-small-images-uncompressed.patch` keeps images below 2 MiB
+uncompressed. NVK aligns those to 64 KiB, but the compressed page on GM10x is
+128 KiB; the UVMM map would fall back to 4 KiB and a compressed PTE faults.
+Large images still compress. This fixes the Zink-on-NVK `VK_ERROR_DEVICE_LOST`
+seen in `glmark2` with compression enabled.
+
+Zink on NVK is functional but not yet a replacement for native nvc0 GL:
+
+```bash
+MESA_LOADER_DRIVER_OVERRIDE=zink GALLIUM_DRIVER=zink \
+VK_DRIVER_FILES=$PWD/scratch/nvk-staged-icd.json \
+glmark2 --off-screen -s 1920x1080 ...
+```
+
+gives `glmark2` 222 on GM108 versus 393 for native nvc0 GL and 1622 for the
+proprietary driver.
+
 The mature nvc0 Gallium path already compressed 32bpp color at 2x/4x/8x MSAA
 but left MS0 uncompressed because the only previously used kind (0xdb) was
 blurry. `0003-nvc0-compress-32bpp-color.patch` enables the `C32_2C` kind

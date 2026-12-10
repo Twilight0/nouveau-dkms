@@ -233,6 +233,11 @@ graph TD
   - Check the PPWR masks: VDEC `0x70`; CE0+CE1 on GF100/GF104/GF110, CE0 on GF106/GF108/GF116/GF119.
   - Record FPS/temperature under `scratch/bench` and update this table.
 
+- [x] **Zink + NVK compression stability (`0004`)**:
+  - Images below 2 MiB stay uncompressed; NVK aligns them to 64K, which cannot satisfy the 128K comp page on GM10x, and the UVMM 4K fallback faults the compressed PTE.
+  - GM108 `glmark2` via Zink+NVK with compression on: `222` (jellyfish `290`, terrain `36`, refract `66`, shadow `224`, texture `501`); no device lost. Native nvc0 `393`; proprietary `1622`.
+  - Zink on NVK is functional but not yet a native GL replacement.
+
 - [x] **Compressed-map validation (`0036`) and small comp BO guard (`0037`)**:
   - `0036` rejects a compressed UVMM kind when `select_page_shift()` lands on a non-comp-capable page. The bind now fails with `-EINVAL` before the GPUVA is registered, instead of `gf100_vmm_valid()` failing after registration and surfacing as a device-lost.
   - `0037` skips a compressed page larger than the BO in `nouveau_bo_alloc()`; compression is cleared and the uncompressed kind maps through a fitting page. This protects the legacy VMM/nvc0 GL path from the same 128K-page/small-image mismatch.
