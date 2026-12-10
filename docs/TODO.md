@@ -215,12 +215,12 @@ graph TD
 
 #### Compression & Clock-Gating Applicability (evidence, per technique)
 
-| Technique | Hardware | Kernel (`nvkm`) today | Userspace | GM108 (Maxwell 1) verdict |
+| Technique | Hardware | Kernel (`nvkm`) today | Userspace | Verdict |
 |---|---|---|---|---|
 | Texture format compression (BC1–7/RGTC) | All | n/a (format) | Mesa advertises `GL_EXT_texture_compression_*` | Works, same hardware for both drivers |
 | ZBC (compressed clears, color/depth/stencil) | Fermi+ | Implemented: `gm107_ltc` `zbc_color = 16`, `zbc_depth = 16`, `gf100_gr_zbc` | Mesa programs the clear entries | Available; nothing left to add in-kernel |
 | Framebuffer/display compression (FBC) + block-linear `Compression` modifiers | Kepler+ | `dispnv50` format modifiers | Wayland/compositor | Irrelevant: muxless, dGPU never scans out |
-| Delta Color Compression (DCC) | Fermi+ (2nd gen); Maxwell 2+ (3rd gen) | Compression-tag/PTE support **exists**: `NVKM_VMM_PAGE_COMP`, `nvkm_memory_tags`, `gf100_vmm_valid()`; GM107/GM108 page entries are `xVxC` (VRAM+compressed). `0033` removes the UVMM `.no_comp = true` gate and selects a comp-capable page in `nouveau_bo_alloc()`; `0034` ports upstream `select_page_shift()` so the VM_BIND actually maps the 128K compressed page instead of 4K | NVK/NIL already knows the nvc0 compressed kinds; `mesa/patches/0001` enables Maxwell through the local `NOUVEAU_GETPARAM_NVK_COMPRESSION` capability. The nvc0 GL patch was retired. | NVK compression enabled by kernel `0033` + Mesa `0001`; `NVK_DEBUG=no_compression` for A/B |
+| Delta Color Compression (DCC) | Fermi+ | `NVKM_VMM_PAGE_COMP`; `0033` permits UVMM comp kinds and comp pages; `0034` selects the 128K UVMM page instead of 4K | NVK: `0001` + kernel capability. nvc0 GL: `0003` 32bpp MS0 kind `0xd8`, scanout/shared excluded, `NVC0_NO_COMPRESSION` opt-out | NVK on Maxwell A+; nvc0 GL on Fermi-Pascal. A/B: `NVK_DEBUG=no_compression`, `NVC0_NO_COMPRESSION=1` |
 | Lossless memory compression | Turing+ | n/a | n/a | Not present |
 | Tiling/swizzling (page kinds) | Fermi+ | Layout modifiers exposed | Mesa chooses layouts | Userspace decision |
 | `TAGRAM`/Z-Cull + tile depth compression | Fermi+ | LTC compression tags implemented for GF100..GM200 (`gf100_ltc_oneinit_tag_ram`). ZCULL geometry is exposed by `0035` for non-GSP GF100..GM2xx; GP100+ TAGRAM TBD. | NVK allocates the ZCULL plane in the depth image and programs `0x7c0..0x7f4`. | GM108 validated; performance A/B and Fermi/Kepler remain |
