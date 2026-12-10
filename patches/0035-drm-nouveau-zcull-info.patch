@@ -34,7 +34,16 @@ diff -ruN -x '*.orig' -x '*.rej' a/include/nvkm/engine/gr.h b/include/nvkm/engin
 diff -ruN -x '*.orig' -x '*.rej' a/nvkm/engine/gr/gf100.c b/nvkm/engine/gr/gf100.c
 --- a/nvkm/engine/gr/gf100.c
 +++ b/nvkm/engine/gr/gf100.c
-@@ -1813,6 +1813,8 @@
+@@ -41,6 +41,8 @@
+ #include <nvif/if900d.h>
+ #include <nvif/unpack.h>
+ 
++static void gf100_gr_zcull_info(struct gf100_gr *gr);
++
+ /*******************************************************************************
+  * Zero Bandwidth Clear
+  ******************************************************************************/
+@@ -1813,6 +1815,8 @@
  	if (ret)
  		return ret;
  
@@ -43,7 +52,7 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/engine/gr/gf100.c b/nvkm/engine/gr/gf100
  	/*XXX: We (likely) require PMU support to even bother with this.
  	 *
  	 *     Also, it seems like not all GPUs support ELPG.  Traces I
-@@ -1828,6 +1830,43 @@
+@@ -1828,6 +1832,41 @@
  	return 0;
  }
  
@@ -81,8 +90,6 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/engine/gr/gf100.c b/nvkm/engine/gr/gf100
 +
 +	gr->base.has_zcull_info = true;
 +}
-+
-+static void gf100_gr_zcull_info(struct gf100_gr *gr);
 +
  static int
  gf100_gr_init_ctxctl_int(struct gf100_gr *gr)
