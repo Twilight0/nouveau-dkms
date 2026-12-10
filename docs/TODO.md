@@ -210,7 +210,7 @@ graph TD
 | Texture format compression (BC1–7/RGTC) | All | n/a (format) | Mesa advertises `GL_EXT_texture_compression_*` | Works, same hardware for both drivers |
 | ZBC (compressed clears, color/depth/stencil) | Fermi+ | Implemented: `gm107_ltc` `zbc_color = 16`, `zbc_depth = 16`, `gf100_gr_zbc` | Mesa programs the clear entries | Available; nothing left to add in-kernel |
 | Framebuffer/display compression (FBC) + block-linear `Compression` modifiers | Kepler+ | `dispnv50` format modifiers | Wayland/compositor | Irrelevant: muxless, dGPU never scans out |
-| Delta Color Compression (DCC) | Fermi+ (2nd gen); Maxwell 2+ (3rd gen) | Compression-tag/PTE support **exists**: `NVKM_VMM_PAGE_COMP`, `nvkm_memory_tags`, `gf100_vmm_valid()`; GM107/GM108 page entries are `xVxC` (VRAM+compressed) | `NVIF_MEM_COMP` can request compressible memory, but the UVMM uAPI carries no comp/kind flag; **`nvkm_uvmm_mthd_raw_map()` hardcodes `.no_comp = true`** | Hardware and MMU support are real, but the modern UVMM path disables compression because surface layout is userspace-owned |
+| Delta Color Compression (DCC) | Fermi+ (2nd gen); Maxwell 2+ (3rd gen) | Compression-tag/PTE support **exists**: `NVKM_VMM_PAGE_COMP`, `nvkm_memory_tags`, `gf100_vmm_valid()`; GM107/GM108 page entries are `xVxC` (VRAM+compressed). `0033` removes the UVMM `.no_comp = true` gate and selects a comp-capable page in `nouveau_bo_alloc()` | NVK/NIL already knows the nvc0 compressed kinds; `mesa/patches/0001` enables Maxwell through the local `NOUVEAU_GETPARAM_NVK_COMPRESSION` capability. The nvc0 GL patch was retired. | NVK compression enabled by kernel `0033` + Mesa `0001`; `NVK_DEBUG=no_compression` for A/B |
 | Lossless memory compression | Turing+ | n/a | n/a | Not present |
 | Tiling/swizzling (page kinds) | Fermi+ | Layout modifiers exposed | Mesa chooses layouts | Userspace decision |
 | `TAGRAM`/Z-Cull + tile depth compression | Fermi+ | **Not allocated** (TODO item above) | Mesa must bind the tags | Blocked on RM disassembly **and** Mesa changes |
@@ -218,12 +218,13 @@ graph TD
 
 **Bottom line:** GM108 has delta color compression (NVIDIA: "starting in
 Fermi"; third generation arrives with GM20x) and the MMU/`nvkm` already carry
-the compression-tag plumbing. The blocker is the UVMM path, which maps
-everything with `no_comp = true` because the DRM uAPI doesn't tell the kernel
-whether the userspace surface layout is compression-compatible. `TAGRAM`
-Z-Cull likewise requires Mesa tag binding. BLCG/SLCG is a power optimization
-that needs vendor-binary table extraction, not a source-level table we can
-write.
+the compression-tag plumbing. The target is now NVK only. Kernel `0033` lets
+`nvkm_uvmm_mthd_raw_map()` use compression tags and makes `nouveau_bo_alloc()`
+pick a comp-capable page; Mesa `0001` gates NVK's `nvk_image_can_compress()` on
+the local kernel capability, so NIL's nvc0 compressed kinds are used on
+Maxwell 1. The nvc0 GL patch was retired. `TAGRAM` Z-Cull likewise requires
+Mesa tag binding. BLCG/SLCG is a power optimization that needs vendor-binary
+table extraction, not a source-level table we can write.
 
 ### 6. Hardware Quirk & Device Profile Database (`quirks.h`)
 - [x] **Unified `quirks.h` Subsystem Table (`include/nvkm/core/quirks.h` & `0005` patch)**:

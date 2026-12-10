@@ -20,3 +20,4 @@
 0030-drm-nouveau-maxwell1-therm-fuse-fallback.patch
 0031-drm-nouveau-maxwell1-blcg-slcg.patch
 0032-drm-nouveau-maxwell1-blcg-masks-fb-ce.patch
+0033-drm-nouveau-nvk-maxwell-compression.patch

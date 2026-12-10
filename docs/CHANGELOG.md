@@ -32,6 +32,13 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - `0032` also wires the FB/LTC/CE packs: `gm107_fb` gets `0x100d10..`/`0x17e030..`/`0x17e3e0`/`0x17e3c8` with masks (`0x100d14`, `0x17e050`, `0x17e35c`, `0x13c824`, `0x13cbe4`), and `gm107_clkgate_enable()` applies `0x08e000`/`0x0884e8`/`0x10aa70` because the CE engine has no clkgate hook.
   - Gated by the existing `NvPmEnableGating` option (default false).
 
+### NVK Maxwell 1 compression (`0033`)
+- **NVK/NIL image compression on GM107/GM108**:
+  - NVK/NIL already carries the nvc0 compressed PTE kinds (`C32_2C`, `C64_2C`, `C128_2C`, and the depth/stencil kinds), but `nvk_image_can_compress()` was gated to Turing+.
+  - Kernel `0033` adds the local `NOUVEAU_GETPARAM_NVK_COMPRESSION` (0x1000) capability, removes the UVMM `.no_comp = true` hardcode, and makes `nouveau_bo_alloc()` select a comp-capable page for UVMM buffers. A compressible kind mapped through a 4K page previously failed with `-EINVAL` in `gf100_vmm_valid()`.
+  - Mesa `0001-nvk-enable-maxwell-compression.patch` reads the capability and enables the Maxwell gate. The nvc0 GL 32bpp compression patch was retired; the queue is NVK/Vulkan-only.
+  - A/B with `NVK_DEBUG=no_compression` and `vkmark` (two runs per mode; see `mesa/tools/ab-compression.sh`).
+
 ---
 
 ## [3.1.1] - 2026-12-08 (through v3.1.1-rc1)

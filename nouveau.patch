@@ -9513,3 +9513,82 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/sddr3.c b/nvkm/subdev/fb/sddr3
  };
  
  int
+--- a/nouveau_abi16.c
++++ b/nouveau_abi16.c
+@@ -38,6 +38,12 @@
+ #include "nouveau_vmm.h"
+ #include "nouveau_sched.h"
+ 
++/*
++ * Local extension: not in the upstream UAPI.  NVK queries this to decide
++ * whether compressible PTE kinds can be mapped through UVMM.
++ */
++#define NOUVEAU_GETPARAM_NVK_COMPRESSION 0x1000
++
+ static struct nouveau_abi16 *
+ nouveau_abi16(struct drm_file *file_priv)
+ {
+@@ -333,6 +339,14 @@
+ 	case NOUVEAU_GETPARAM_HAS_VMA_TILEMODE:
+ 		getparam->value = 1;
+ 		break;
++	/*
++	 * Local extension, not in the upstream UAPI: NVK uses this to decide
++	 * whether the kernel can map compressible PTE kinds (UVMM tags and a
++	 * comp-capable page selected by nouveau_bo_alloc()).
++	 */
++	case NOUVEAU_GETPARAM_NVK_COMPRESSION:
++		getparam->value = 1;
++		break;
+ 	default:
+ 		NV_PRINTK(dbg, cli, "unknown parameter %lld\n", getparam->param);
+ 		return -EINVAL;
+--- a/nouveau_bo.c
++++ b/nouveau_bo.c
+@@ -324,8 +324,12 @@
+ 			    (!vmm->page[i].host || vmm->page[i].shift > PAGE_SHIFT))
+ 				continue;
+ 
+-			/* pick the last one as it will be smallest. */
+-			pi = i;
++			/* Select this page size if it's the first that supports
++			 * the potential memory domains, or when it's compatible
++			 * with the requested compression settings.
++			 */
++			if (pi < 0 || !nvbo->comp || vmm->page[i].comp)
++				pi = i;
+ 
+ 			/* Stop once the buffer is larger than the current page size. */
+ 			if (*size >= 1ULL << vmm->page[i].shift)
+@@ -335,6 +339,13 @@
+ 			kfree(nvbo);
+ 			return ERR_PTR(-EINVAL);
+ 		}
++
++		/* Disable compression if suitable settings couldn't be found. */
++		if (nvbo->comp && !vmm->page[pi].comp) {
++			if (mmu->object.oclass >= NVIF_CLASS_MMU_GF100)
++				nvbo->kind = mmu->kind[nvbo->kind];
++			nvbo->comp = 0;
++		}
+ 		nvbo->page = vmm->page[pi].shift;
+ 	}
+ 
+--- a/nvkm/subdev/mmu/uvmm.c
++++ b/nvkm/subdev/mmu/uvmm.c
+@@ -396,7 +396,14 @@
+ 		.size = args->size,
+ 		.used = true,
+ 		.mapref = false,
+-		.no_comp = true,
++		/*
++		 * Userspace owns the PTE kind.  A compressible kind makes
++		 * gf100_vmm_valid() allocate tags from the framebuffer pool; a
++		 * plain kind is unaffected.  NVK needs this for Maxwell image
++		 * compression, and nouveau_bo_alloc() now selects a
++		 * comp-capable page for UVMM buffers.
++		 */
++		.no_comp = false,
+ 	};
+ 	struct nvkm_memory *memory;
+ 	void *argv = (void *)(uintptr_t)args->argv;
