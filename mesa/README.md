@@ -126,6 +126,13 @@ The kernel side is shared where the paths overlap:
   128K comp-capable page is selected for UVMM maps.
 - `NOUVEAU_GETPARAM_NVK_COMPRESSION` is a local getparam extension, not part of
   the upstream UAPI, so an unpatched kernel leaves NVK compression off.
+- `0036` rejects a compressed kind when the selected page is not comp-capable
+  (`-EINVAL` before the GPUVA is registered); `0037` clears compression for a
+  BO smaller than the comp page. `0038` adds
+  `NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT` (`0x1001`) so a userspace client can
+  align an image to the real comp page instead of using a fixed threshold.
+- `0041`/`0042` remove extra per-submit allocations in the kernel EXEC and
+  VM_BIND paths without changing the UAPI.
 
 ### Build and test without replacing the system Mesa
 
