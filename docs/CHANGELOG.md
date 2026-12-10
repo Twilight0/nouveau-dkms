@@ -35,6 +35,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - `0032` adds the RM's separate `{mask,reg+4,value}` half. The shared `nvkm_therm_clkgate_init` tuple grew a `mask` field (0 means a full write), and `gm107_clkgate_init()` does `nvkm_mask()` for nonzero masks. The GR pack now carries the GPC/ROP/main mask entries (`0x41871c`, `0x418bc0`, `0x41986c`, `0x41be2c`, `0x408a84`.., `0x4041f4`, ...).
   - `0032` also wires the FB/LTC/CE packs: `gm107_fb` gets `0x100d10..`/`0x17e030..`/`0x17e3e0`/`0x17e3c8` with masks (`0x100d14`, `0x17e050`, `0x17e35c`, `0x13c824`, `0x13cbe4`), and `gm107_clkgate_enable()` applies `0x08e000`/`0x0884e8`/`0x10aa70` because the CE engine has no clkgate hook.
   - Gated by the existing `NvPmEnableGating` option (default false).
+  - GM108 A/B (`vkmark` cube, 10 s, 1280x720): gating off `300 FPS` / `48 C`; gating on `325`, `306`, `300 FPS` / `44`, `45`, `49 C`. Clocks and pstate are unchanged (`1063125/1001000`, `0f`). No regression, no measurable power win; the board has no `power1_input`, so temperature is the only proxy. The driver default stays `false`.
 
 ### NVK Maxwell 1 compression (`0033`)
 - **NVK/NIL image compression on GM107/GM108**:
