@@ -8,7 +8,7 @@ pre-Nova chip generations:
   - Tesla     (0040..0049): GT215..GT218 PDAEMON / host clk reclocking
   - Fermi     (0010..0019): GF100..GF119 core/shader/voltage, resident Falcon DDR3, vblank
   - Kepler    (0020..0029): GK104..GK208 pstates, boost curves, mobile RAM timings
-  - Maxwell 1 (0030..0039): GM107..GM108 PTherm fuse fallback; governor/resume in universal 0006
+  - Maxwell 1 (0030..0039): GM107..GM108 PTherm fuse fallback, BLCG/SLCG clock gating; governor/resume in universal 0006
   - All / Unified: Consolidated multi-architecture production driver
 
 Usage:
@@ -100,12 +100,13 @@ GENERATIONS = {
     },
     "maxwell1": {
         "name": "Maxwell 1 (NV117 / NV118)",
-        "description": "Maxwell 1 (GM107/GM108): PTherm fuse fallback; governor and resume restore live in universal 0006",
+        "description": "Maxwell 1 (GM107/GM108): PTherm fuse fallback, RM-derived BLCG/SLCG clock gating; governor and resume restore live in universal 0006",
         "chips": "GeForce GTX 750 / 750 Ti, GTX 850M..960M, MX110 / MX130 (GM107, GM108)",
         "patch_range": (30, 39),
         "status": "active",
         "always_include": False,
         "subdev_targets": [
+            "nvkm/engine/gr/gm107.c",
             "nvkm/subdev/pmu/gm107.c",
             "nvkm/subdev/clk/gm107.c",
             "nvkm/subdev/fb/ramgm107.c",

@@ -194,8 +194,12 @@ graph TD
 - [ ] **Kernel `TAGRAM` Allocation for Z-Cull & Tile Depth Compression (`PLTCG` `0x140000` / `PGRAPH`)**:
   - Audit and decompile `_nv010721rm` / `_nv031754rm` (`objseq` raster config) so the kernel allocates and exposes `TAGRAM` backing buffers for userspace Mesa (`mesa-aliveos`) to bind Z-Cull and ROP color tile compression tags.
   - *1080p `GF106M` (`0f`, `590/1181/902 MHz`) benchmark signal:* `terrain` (`60 FPS`), `refract` (`124 FPS`), and `effect2d` (`941 FPS`) saturate the GPU at `95%` HW busy (`60 °C`, `20 °C` below throttle limit) on `43.2 GB/s` DDR3 — hardware Z-Cull + tile compression is the highest-impact remaining kernel-side GPU-bound win (~20–40% DDR3 traffic reduction).
-- [ ] **Fine-Grained BLCG / SLCG Hardware Clock Gating (`0x00020xxx`)**:
-  - Extract `.rodata` tables from `nv-kernel.o_binary` and program them during `gr`/`fb`/`therm` init, cutting idle leakage by `2–4 W` and providing dynamic power/thermal headroom so the core maintains maximum boost frequency without thermal throttling.
+- [x] **Maxwell 1 BLCG / SLCG Clock Gating (`0031`, GM107/GM108)**:
+  - Extracted the 580.196.07 RM `{reg,value}` BLCG tables from `nvidia.ko` `.data` and verified them against the GM108 mmiotrace capture (102,603 BAR0 writes). The GM107 values are not the GK104 table: `0x40590c`/`0x418500`/`0x418c70`/... use `0x4044`, `0x407000` uses `0x4041`, `0x419cd4`/`0x419cdc`/`0x419f90` use `0x00000002`, and `0x419acc`/`0x419ccc` are absent.
+  - `nvkm/engine/gr/gm107.c` now has the `gm107_clkgate_pack` and `.clkgate_pack`; `nvkm/subdev/therm/gm107.c` switches only `ENG_CLK` to AUTO on GR/CE0/CE1 (`0x20200`/`0x20210`/`0x20214`, `0x...45`), leaving `ENG_MANT/ENG_FILTER` and the `0x20288/0x2028c` idle filter untouched (the GK104 helper does not match this chip).
+  - Gated by the existing `NvPmEnableGating` option (default false). The RM's separate `{mask,reg+4,value}` table is documented but not yet applied; the upstream clkgate API only writes the `{reg,value}` half.
+- [ ] **Fermi BLCG / SLCG Tables**:
+  - The same extraction method applies to the remaining Fermi/Kepler tables (`nvkm/engine/gr/gf100.c`, `gk104.c`): locate the RM `{reg,value}` lists in `.data`, verify against an mmiotrace, and add per-chip packs. Maxwell 1 is done in `0031`.
 
 #### Compression & Clock-Gating Applicability (evidence, per technique)
 
@@ -208,7 +212,7 @@ graph TD
 | Lossless memory compression | Turing+ | n/a | n/a | Not present |
 | Tiling/swizzling (page kinds) | Fermi+ | Layout modifiers exposed | Mesa chooses layouts | Userspace decision |
 | `TAGRAM`/Z-Cull + tile depth compression | Fermi+ | **Not allocated** (TODO item above) | Mesa must bind the tags | Blocked on RM disassembly **and** Mesa changes |
-| BLCG/SLCG clock gating | Fermi–Maxwell 1 | Not programmed | n/a | Power-only; needs per-chip tables from the proprietary RM. Not in this distro's packages (only GSP `.bin` firmware ships), so it requires binary RE. At `43 °C` idle it would not raise the `1063 MHz` V/F cap anyway |
+| BLCG/SLCG clock gating | Fermi–Maxwell 1 | Maxwell 1 implemented in `0031` (RM `{reg,value}` BLCG pack plus GR/CE0/CE1 `ENG_CLK`); Fermi/Kepler still need per-chip packs | n/a | Power-only; opt-in with `NvPmEnableGating=true`. The RM's mask table is documented but not applied yet |
 
 **Bottom line:** GM108 has delta color compression (NVIDIA: "starting in
 Fermi"; third generation arrives with GM20x) and the MMU/`nvkm` already carry

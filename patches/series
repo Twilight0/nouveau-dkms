@@ -18,3 +18,4 @@
 0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch
 0019-drm-nouveau-gf119-optimus-head-fix.patch
 0030-drm-nouveau-maxwell1-therm-fuse-fallback.patch
+0031-drm-nouveau-maxwell1-blcg-slcg.patch

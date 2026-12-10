@@ -8984,3 +8984,320 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/sddr3.c b/nvkm/subdev/fb/sddr3
  	.fan_sense = gt215_therm_fan_sense,
  	.program_alarms = nvkm_therm_program_alarms_polling,
  };
+--- a/nvkm/engine/gr/gm107.c
++++ b/nvkm/engine/gr/gm107.c
+@@ -29,6 +29,7 @@
+ #include <subdev/bios/init.h>
+ #include <subdev/bios/P0260.h>
+ #include <subdev/fb.h>
++#include <subdev/therm.h>
+ 
+ #include <nvif/class.h>
+ 
+@@ -392,6 +393,224 @@
+ 	.data.size = sizeof(gm107_grgpc_data),
+ };
+ 
++/*
++ * GM107/GM108 block-level clock gating (BLCG).
++ *
++ * Extracted from the 580.196.07 RM {reg,value} tables in nvidia.ko and
++ * verified against the GM108 mmiotrace capture.  This is not the GK104
++ * table: several values differ (0x40590c/0x418500/0x418c70/... use 0x4044,
++ * 0x407000 uses 0x4041, 0x419cd4/0x419cdc/0x419f90 use 0x00000002) and
++ * 0x419acc/0x419ccc from the GK104 pack are not part of the GM107 set.
++ *
++ * The RM also writes a separate {mask,reg+4,value} table.  The upstream
++ * clkgate API only writes the {reg,value} half, which is what the GK104
++ * path has always done; the mask half can be added later if a board needs
++ * it.  NvPmEnableGating gates the whole pack (default off).
++ */
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_main_0[] = {
++	{ 0x4041f0, 1, 0x00004046 },
++	{ 0x409890, 1, 0x00000045 },
++	{ 0x4098b0, 1, 0x0000007f },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_rstr2d_0[] = {
++	{ 0x4078c0, 1, 0x00000042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_unk_0[] = {
++	{ 0x406000, 1, 0x00004044 },
++	{ 0x405860, 1, 0x00004042 },
++	{ 0x40590c, 1, 0x00004044 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gcc_0[] = {
++	{ 0x408040, 1, 0x00004044 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_sked_0[] = {
++	{ 0x407000, 1, 0x00004041 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_unk_1[] = {
++	{ 0x405bf0, 1, 0x00004044 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_ctxctl_0[] = {
++	{ 0x41a890, 1, 0x00000042 },
++	{ 0x41a8b0, 1, 0x0000007f },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_unk_0[] = {
++	{ 0x418500, 1, 0x00004044 },
++	{ 0x418608, 1, 0x00004042 },
++	{ 0x418688, 1, 0x00004042 },
++	{ 0x418718, 1, 0x00000042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_esetup_0[] = {
++	{ 0x418828, 1, 0x00000044 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_tpbus_0[] = {
++	{ 0x418bbc, 1, 0x00004042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_zcull_0[] = {
++	{ 0x418970, 1, 0x00004042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_tpconf_0[] = {
++	{ 0x418c70, 1, 0x00004044 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_unk_1[] = {
++	{ 0x418cf0, 1, 0x00004044 },
++	{ 0x418d70, 1, 0x00004044 },
++	{ 0x418f0c, 1, 0x00004044 },
++	{ 0x418e0c, 1, 0x00004044 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_gcc_0[] = {
++	{ 0x419020, 1, 0x00004042 },
++	{ 0x419038, 1, 0x00000042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_ffb_0[] = {
++	{ 0x418898, 1, 0x00000042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_tex_0[] = {
++	{ 0x419a40, 9, 0x00004042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_poly_0[] = {
++	{ 0x419868, 1, 0x00000042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_l1c_0[] = {
++	{ 0x419cd4, 1, 0x00000002 },
++	{ 0x419cdc, 1, 0x00000002 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_unk_2[] = {
++	{ 0x419c70, 1, 0x00004045 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_mp_0[] = {
++	{ 0x419fd0, 1, 0x00004044 },
++	{ 0x419fd8, 1, 0x0000404a },
++	{ 0x419fe0, 1, 0x00004044 },
++	{ 0x419fe8, 1, 0x00004042 },
++	{ 0x419ff0, 1, 0x00004045 },
++	{ 0x419ff8, 1, 0x00000002 },
++	{ 0x419f90, 1, 0x00000002 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_ppc_0[] = {
++	{ 0x41be28, 1, 0x00000042 },
++	{ 0x41bfe8, 1, 0x00004044 },
++	{ 0x41bed0, 1, 0x00004044 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_rop_zrop_0[] = {
++	{ 0x408810, 2, 0x00004042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_rop_0[] = {
++	{ 0x408a80, 6, 0x00004042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_rop_crop_0[] = {
++	{ 0x4089a8, 1, 0x00004042 },
++	{ 0x4089b0, 1, 0x00000042 },
++	{ 0x4089b8, 1, 0x00004042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_pxbar_0[] = {
++	{ 0x13c820, 1, 0x0001007f },
++	{ 0x13cbe0, 1, 0x00000042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_pack
++gm107_clkgate_pack[] = {
++	{ gm107_clkgate_blcg_init_main_0 },
++	{ gm107_clkgate_blcg_init_rstr2d_0 },
++	{ gm107_clkgate_blcg_init_unk_0 },
++	{ gm107_clkgate_blcg_init_gcc_0 },
++	{ gm107_clkgate_blcg_init_sked_0 },
++	{ gm107_clkgate_blcg_init_unk_1 },
++	{ gm107_clkgate_blcg_init_gpc_ctxctl_0 },
++	{ gm107_clkgate_blcg_init_gpc_unk_0 },
++	{ gm107_clkgate_blcg_init_gpc_esetup_0 },
++	{ gm107_clkgate_blcg_init_gpc_tpbus_0 },
++	{ gm107_clkgate_blcg_init_gpc_zcull_0 },
++	{ gm107_clkgate_blcg_init_gpc_tpconf_0 },
++	{ gm107_clkgate_blcg_init_gpc_unk_1 },
++	{ gm107_clkgate_blcg_init_gpc_gcc_0 },
++	{ gm107_clkgate_blcg_init_gpc_ffb_0 },
++	{ gm107_clkgate_blcg_init_gpc_tex_0 },
++	{ gm107_clkgate_blcg_init_gpc_poly_0 },
++	{ gm107_clkgate_blcg_init_gpc_l1c_0 },
++	{ gm107_clkgate_blcg_init_gpc_unk_2 },
++	{ gm107_clkgate_blcg_init_gpc_mp_0 },
++	{ gm107_clkgate_blcg_init_gpc_ppc_0 },
++	{ gm107_clkgate_blcg_init_rop_zrop_0 },
++	{ gm107_clkgate_blcg_init_rop_0 },
++	{ gm107_clkgate_blcg_init_rop_crop_0 },
++	{ gm107_clkgate_blcg_init_pxbar_0 },
++	{}
++};
++
+ static const struct gf100_gr_func
+ gm107_gr = {
+ 	.oneinit_tiles = gf100_gr_oneinit_tiles,
+@@ -422,6 +641,7 @@
+ 	.rops = gf100_gr_rops,
+ 	.ppc_nr = 2,
+ 	.grctx = &gm107_grctx,
++	.clkgate_pack = gm107_clkgate_pack,
+ 	.zbc = &gf100_gr_zbc,
+ 	.sclass = {
+ 		{ -1, -1, FERMI_TWOD_A },
+--- a/nvkm/subdev/therm/gm107.c
++++ b/nvkm/subdev/therm/gm107.c
+@@ -22,7 +22,9 @@
+  * Authors: Martin Peres
+  */
+ #include "priv.h"
++#include "gk104.h"
+ 
++#include <core/device.h>
+ #include <subdev/fuse.h>
+ 
+ static int
+@@ -84,6 +86,51 @@
+ 	return val;
+ }
+ 
++/*
++ * GM107/GM108 engine-level clock gating (SLCG).
++ *
++ * The RM leaves the ENG_MANT/ENG_FILTER byte alone and only moves ENG_CLK to
++ * AUTO for GR, CE0 and CE1.  The GM108 trace shows 0x20200/0x20210/0x20214
++ * going from 0x22002254 to 0x22002245, while 0x20288/0x2028c stay at 0 (the
++ * GK104 helper writes 0x4500 into bits 15:8 and programs the idle filter,
++ * which is not what this chip does).
++ */
++static const struct gk104_clkgate_engine_info
++gm107_clkgate_engine_info[] = {
++	{ NVKM_ENGINE_GR, 0, 0x00 },
++	{ NVKM_ENGINE_CE, 0, 0x10 },
++	{ NVKM_ENGINE_CE, 1, 0x14 },
++	{ NVKM_SUBDEV_NR },
++};
++
++static void
++gm107_clkgate_enable(struct nvkm_therm *therm)
++{
++	struct nvkm_device *device = therm->subdev.device;
++	const struct gk104_clkgate_engine_info *order = gm107_clkgate_engine_info;
++	int i;
++
++	for (i = 0; order[i].type != NVKM_SUBDEV_NR; i++) {
++		if (!nvkm_device_subdev(device, order[i].type, order[i].inst))
++			continue;
++		nvkm_mask(device, 0x20200 + order[i].offset, 0x000000ff, 0x00000045);
++	}
++}
++
++static void
++gm107_clkgate_fini(struct nvkm_therm *therm, bool suspend)
++{
++	struct nvkm_device *device = therm->subdev.device;
++	const struct gk104_clkgate_engine_info *order = gm107_clkgate_engine_info;
++	int i;
++
++	for (i = 0; order[i].type != NVKM_SUBDEV_NR; i++) {
++		if (!nvkm_device_subdev(device, order[i].type, order[i].inst))
++			continue;
++		nvkm_mask(device, 0x20200 + order[i].offset, 0x000000ff, 0x00000054);
++	}
++}
++
+ static const struct nvkm_therm_func
+ gm107_therm = {
+ 	.init = gf119_therm_init,
+@@ -95,6 +142,9 @@
+ 	.temp_get = gm107_temp_get,
+ 	.fan_sense = gt215_therm_fan_sense,
+ 	.program_alarms = nvkm_therm_program_alarms_polling,
++	.clkgate_init = gf100_clkgate_init,
++	.clkgate_enable = gm107_clkgate_enable,
++	.clkgate_fini = gm107_clkgate_fini,
+ };
+ 
+ int

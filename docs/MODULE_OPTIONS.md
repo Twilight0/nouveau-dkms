@@ -43,6 +43,7 @@ options nouveau modeset=1 vblank_continuous=1 config=NvFermiMemReclock=true
 | `NvFermiSynthClocks` | `bool` | `false` | `false` | [`0005`](../patches/0005-drm-nouveau-hardware-quirk-subsystem.patch), [`0010`](../patches/0010-drm-nouveau-fermi-core-shader-pstates.patch) | Expose board-verified synthetic P-states defined in `quirks.h`/`pci.c` (e.g. `0a` intermediate `405/810/650 MHz @ 0.920 V` and `10` OC `700/1400/900 MHz @ 1.030 V` on Dell XPS L702X). Unmatched GPUs expose strictly VBIOS P-states. |
 | `NvFermiVblankSync` | `bool` | `true` | `true` | [`0012`](../patches/0012-drm-nouveau-fermi-resident-falcon-ddr3-vblank.patch) | Synchronize Fermi DDR3 memory reclocking to the VBlank window (`gf100_ram_wait_vblank`). |
 | `NvFermiDiag` | `bool` | `false` | `false` | [`0011`](../patches/0011-drm-nouveau-fermi-pdaemon-fuc3-bootstrap.patch) | Enable verbose PDAEMON / FUC3 bootstrap and mailbox diagnostics in `dmesg`. |
+| `NvPmEnableGating` | `bool` | `false` | `false` (opt-in) | [`0031`](../patches/0031-drm-nouveau-maxwell1-blcg-slcg.patch) (upstream option) | Enable hardware clock gating. `0031` wires the RM-derived GM107/GM108 BLCG pack and the GR/CE0/CE1 `ENG_CLK` AUTO switch; without this option the tables are skipped. Test with `config=NvPmEnableGating=true`. |
 
 ---
 

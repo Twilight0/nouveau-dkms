@@ -24,6 +24,12 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - `gm107_temp_get()` keeps the fuse path, then falls back to a sanity-checked `0x20400` read (`0`, `0xffffffff`, `0 °C` and `>150 °C` rejected, so a chip without a sensor still returns `-ENODEV`). This un-hides hwmon `temp1_input` and gives nvkm a real `clk->temp` instead of the `90 °C` default.
   - Verified: governor reports `state=0f measured_core=1063 measured_mem=2002` under load.
 
+### Maxwell 1 BLCG / SLCG (`0031`)
+- **RM-derived clock-gating tables (`GM107`/`GM108`)**:
+  - Extracted the 580.196.07 RM `{reg,value}` BLCG tables from `nvidia.ko` `.data` (the file is not stripped; `nv-kernel.o_binary` is embedded) and verified them against the GM108 mmiotrace capture. The GM107 set differs from the GK104 pack: several values move from `0x...42` to `0x...44`, `0x407000` is `0x4041`, `0x419cd4`/`0x419cdc`/`0x419f90` are `0x00000002`, and `0x419acc`/`0x419ccc` are not written.
+  - `nvkm/engine/gr/gm107.c` now carries `gm107_clkgate_pack` and assigns `.clkgate_pack`; `nvkm/subdev/therm/gm107.c` adds `gm107_clkgate_enable()`/`fini()`, which only moves `ENG_CLK` to AUTO on GR/CE0/CE1 and leaves the `ENG_MANT`/`ENG_FILTER` byte and the `0x20288`/`0x2028c` idle filter alone, matching the trace (`0x22002254` -> `0x22002245`).
+  - Gated by the existing `NvPmEnableGating` option (default false). The RM's separate `{mask,reg+4,value}` table is documented in the patch but not applied; the upstream clkgate API only writes the `{reg,value}` half.
+
 ---
 
 ## [3.1.1] - 2026-12-08 (through v3.1.1-rc1)
