@@ -43,16 +43,7 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/engine/gr/gf100.c b/nvkm/engine/gr/gf100
  /*******************************************************************************
   * Zero Bandwidth Clear
   ******************************************************************************/
-@@ -1813,6 +1815,8 @@
- 	if (ret)
- 		return ret;
- 
-+	gf100_gr_zcull_info(gr);
-+
- 	/*XXX: We (likely) require PMU support to even bother with this.
- 	 *
- 	 *     Also, it seems like not all GPUs support ELPG.  Traces I
-@@ -1828,6 +1832,41 @@
+@@ -1828,6 +1830,41 @@
  	return 0;
  }
  
@@ -94,6 +85,19 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/engine/gr/gf100.c b/nvkm/engine/gr/gf100
  static int
  gf100_gr_init_ctxctl_int(struct gf100_gr *gr)
  {
+@@ -1888,8 +1925,11 @@
+ 		ret = gf100_gr_init_ctxctl_ext(gr);
+ 	else
+ 		ret = gf100_gr_init_ctxctl_int(gr);
++	if (ret)
++		return ret;
+ 
+-	return ret;
++	gf100_gr_zcull_info(gr);
++	return 0;
+ }
+ 
+ int
 diff -ruN -x '*.orig' -x '*.rej' a/nouveau_abi16.c b/nouveau_abi16.c
 --- a/nouveau_abi16.c
 +++ b/nouveau_abi16.c
