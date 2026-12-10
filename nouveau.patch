@@ -10361,10 +10361,32 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gs
  		return -EINVAL;
 --- a/nouveau_drm.c
 +++ b/nouveau_drm.c
-@@ -836,6 +836,39 @@
+@@ -835,6 +835,70 @@
+ }
  static DEVICE_ATTR_RO(gpu_busy_signals);
  
- static ssize_t
++static int
++nouveau_gpc_clock_read(struct nouveau_drm *drm)
++{
++	struct nvkm_device *device = nvxx_device(drm);
++	int gpc;
++
++	if (!device->clk)
++		return 0;
++
++	gpc = nvkm_clk_read(device->clk, nv_clk_src_gpc);
++
++	/* GM108 reports the GPC PLL at twice the core clock because the
++	 * fixed post-divider is not represented in 0x137250.  Normalise it
++	 * so telemetry and the governor resume-heal see real kHz.
++	 */
++	if (gpc > 0 && device->card_type == GM100 && device->chipset == 0x118)
++		gpc /= 2;
++
++	return gpc;
++}
++
++static ssize_t
 +gpu_clock_show(struct device *dev, struct device_attribute *attr, char *buf)
 +{
 +	struct nouveau_drm *drm = dev_get_drvdata(dev);
@@ -10377,7 +10399,7 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gs
 +	if (pm_runtime_suspended(dev))
 +		return sysfs_emit(buf, "gpc:0 mem:0\n");
 +
-+	gpc = nvkm_clk_read(clk, nv_clk_src_gpc);
++	gpc = nouveau_gpc_clock_read(drm);
 +	mem = nvkm_clk_read(clk, nv_clk_src_mem);
 +	return sysfs_emit(buf, "gpc:%d mem:%d\n", max(gpc, 0), max(mem, 0));
 +}
@@ -10389,19 +10411,28 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gs
 +	struct nouveau_drm *drm = dev_get_drvdata(dev);
 +	struct nvkm_device *device = nvxx_device(drm);
 +	struct nvkm_clk *clk = device->clk;
++	struct nvkm_pstate *pstate;
++	int idx = 0;
 +
 +	if (!clk || clk->pstate < 0)
 +		return -ENODEV;
 +
-+	return sysfs_emit(buf, "%02x\n", clk->pstate);
++	/* clk->pstate is the list index; expose the VBIOS state ID used by
++	 * the debugfs pstate node (for example 0f, not 02).
++	 */
++	list_for_each_entry(pstate, &clk->states, head) {
++		if (idx++ == clk->pstate)
++			return sysfs_emit(buf, "%02x\n", pstate->pstate);
++	}
++
++	return -ENODEV;
 +}
 +static DEVICE_ATTR_RO(gpu_pstate);
 +
-+static ssize_t
+ static ssize_t
  mem_info_vram_total_show(struct device *dev, struct device_attribute *attr, char *buf)
  {
- 	struct nouveau_drm *drm = dev_get_drvdata(dev);
-@@ -861,6 +894,8 @@
+@@ -861,6 +925,8 @@
  	&dev_attr_gpu_busy_percent.attr,
  	&dev_attr_gpu_busy_detail.attr,
  	&dev_attr_gpu_busy_signals.attr,
@@ -10410,6 +10441,15 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gs
  	&dev_attr_mem_info_vram_total.attr,
  	&dev_attr_mem_info_vram_used.attr,
  	NULL,
+@@ -1667,7 +1733,7 @@
+ 		if (drm->dynclk_pstate == high->pstate &&
+ 		    power_supply_is_system_supplied() != 0) {
+ 			u32 want = nouveau_dynclk_core_max(high);
+-			int core = nvkm_clk_read(clk, nv_clk_src_gpc);
++			int core = nouveau_gpc_clock_read(drm);
+ 
+ 			if (core > 0 && want &&
+ 			    core < want * NOUVEAU_DYNCLK_HEAL_PCT / 100)
 --- a/nouveau_drm.c
 +++ b/nouveau_drm.c
 @@ -97,6 +97,7 @@

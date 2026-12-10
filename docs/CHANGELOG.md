@@ -54,7 +54,8 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 - **Compressed-page shift to userspace (`0038`)**:
   - `NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT` (`0x1001`) returns the largest comp-capable VRAM page shift (`17` = 128K on GM10x) or `0` when the GPU has no comp page. This lets NVK/NIL align an image VA/size to the real page instead of using the fixed 2 MiB threshold in Mesa `0004`. The UVMM validation from `0036` remains the kernel safety net.
 - **Unprivileged clock telemetry (`0039`)**:
-  - `gpu_clock` reports `gpc:<kHz> mem:<kHz>` and `gpu_pstate` reports the current state (`%02x`) under `/sys/class/drm/card*/device/`. Profiling NVK no longer needs root or the debugfs `pstate` node. Reads while runtime-suspended report zero clocks.
+  - `gpu_clock` reports `gpc:<kHz> mem:<kHz>` and `gpu_pstate` reports the current VBIOS state ID (`%02x`) under `/sys/class/drm/card*/device/`. Profiling NVK no longer needs root or the debugfs `pstate` node. Reads while runtime-suspended report zero clocks.
+  - GM108 (`0x118`) returns the GPC PLL at 2x the core clock because the fixed post-divider is not represented in `0x137250`; `gpu_clock` and the governor's resume-heal now normalise that value (idle `405 MHz`, load `1063 MHz` instead of `810`/`2126`). `gpu_pstate` maps the internal list index to the VBIOS state ID, so it matches the debugfs node (`0f`, not `02`).
 - **First-submit governor kick (`0040`)**:
   - `DRM_NOUVEAU_EXEC` calls `nouveau_dynclk_kick()` before the first push. If the governor is parked at the low state, it samples immediately and holds the top state for `400 ms`, so short benchmarks/jobs no longer start on the boot clock and wait for the next 250 ms poll.
 - **EXEC/VM_BIND ucopy ownership (`0041`)**:

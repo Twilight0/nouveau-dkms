@@ -239,7 +239,7 @@ graph TD
 
 - [x] **Compressed-page shift, clock telemetry and submit-path overhead (`0038`–`0042`)**:
   - `0038` exposes `NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT` (`0x1001`): the largest comp-capable VRAM page shift, or `0` when none. NVK can align a compressed image to the real page instead of using a fixed size threshold.
-  - `0039` adds unprivileged `gpu_clock` (`gpc:<kHz> mem:<kHz>`) and `gpu_pstate` (`%02x`) sysfs nodes so benchmarks can verify the governor without root.
+  - `0039` adds unprivileged `gpu_clock` (`gpc:<kHz> mem:<kHz>`) and `gpu_pstate` (`%02x` VBIOS state ID) sysfs nodes so benchmarks can verify the governor without root. On GM108 the GPC readback is normalised (the PLL reports 2x because the fixed post-divider is not in `0x137250`), and the governor resume-heal uses the same value.
   - `0040` kicks the governor from `DRM_NOUVEAU_EXEC` before the first push and holds the top state for `400 ms`, removing the cold-start poll latency.
   - `0041` transfers the `vmemdup_user()` push/sync buffers to the exec/bind job instead of `kmemdup()`-ing them; `0042` allocates all VM_BIND ops as one array. Together they drop the duplicate push/sync copies and replace N per-op allocations per VM_BIND with one.
   - Hardware A/B against stock is pending a module reload; all five apply with `--fuzz=0` and compile against 7.3.8.
