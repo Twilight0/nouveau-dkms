@@ -201,8 +201,11 @@ graph TD
   - `0032` adds the RM's separate `{mask,reg+4,value}` half: the shared tuple grew a `mask` field, `gm107_clkgate_init()` does `nvkm_mask()` when the mask is nonzero (0 means a full write), and the GR pack now carries the GPC/ROP/main mask entries (`0x41871c`, `0x418bc0`, `0x41986c`, `0x41be2c`, `0x408a84`.., `0x4041f4`, ...).
   - `0032` also wires the RM's FB/LTC/CE entries: `gm107_fb` gets the `0x100d10..`/`0x17e030..`/`0x17e3e0`/`0x17e3c8` pack with masks (`0x100d14`, `0x17e050`, `0x17e35c`, `0x13c824`, `0x13cbe4`), and the GR/CE/PMU registers (`0x08e000`, `0x0884e8`, `0x10aa70`) are applied from `gm107_clkgate_enable()` because the CE engine has no clkgate hook.
   - Gated by the existing `NvPmEnableGating` option (default false).
-- [ ] **Fermi BLCG / SLCG Tables**:
-  - The same extraction method applies to the remaining Fermi/Kepler tables (`nvkm/engine/gr/gf100.c`, `gk104.c`): locate the RM `{reg,value}` lists in `.data`, verify against an mmiotrace, and add per-chip packs. Maxwell 1 is done in `0031`/`0032`.
+- [ ] **Fermi / Kepler BLCG / SLCG Tables**:
+  - Source the RM `{reg,value}` and `{mask,reg+4,value}` packs from the same `580.196.07` `nvidia.ko` `.data` blob used for Maxwell 1 (`0031`/`0032`), then verify each pack against a per-chip mmiotrace before enabling it.
+  - Cover GF100/GF104/GF106/GF108/GF110/GF114/GF116/GF119 and GK104/106/107/110/208; the tables are per-chip, not a shared Fermi/Kepler pack.
+  - Wire `.clkgate_pack` in `nvkm/engine/gr/gf100.c` / `gk104.c`, plus the FB/LTC/CE entries where the RM writes them; add `*_clkgate_enable()`/`fini()` only for engines that lack a clkgate hook.
+  - Keep the result opt-in under `NvPmEnableGating` (default false) and measure idle power/temperature on a board with a power sensor where available.
 
 #### Compression & Clock-Gating Applicability (evidence, per technique)
 
@@ -217,15 +220,19 @@ graph TD
 | `TAGRAM`/Z-Cull + tile depth compression | Fermi+ | **Not allocated** (TODO item above) | Mesa must bind the tags | Blocked on RM disassembly **and** Mesa changes |
 | BLCG/SLCG clock gating | Fermi–Maxwell 1 | Maxwell 1 implemented in `0031`/`0032` (RM BLCG values+masks, FB/LTC/CE packs, GR/CE0/CE1 `ENG_CLK`); Fermi/Kepler still need per-chip packs | n/a | Power-only; opt-in with `NvPmEnableGating=true`. Mask-aware iterator and FB/LTC/CE packs are in `0032` |
 
-**Bottom line:** GM108 has delta color compression (NVIDIA: "starting in
-Fermi"; third generation arrives with GM20x) and the MMU/`nvkm` already carry
-the compression-tag plumbing. The target is now NVK only. Kernel `0033` lets
-`nvkm_uvmm_mthd_raw_map()` use compression tags and makes `nouveau_bo_alloc()`
-pick a comp-capable page; Mesa `0001` gates NVK's `nvk_image_can_compress()` on
-the local kernel capability, so NIL's nvc0 compressed kinds are used on
-Maxwell 1. The nvc0 GL patch was retired. `TAGRAM` Z-Cull likewise requires
-Mesa tag binding. BLCG/SLCG is a power optimization that needs vendor-binary
-table extraction, not a source-level table we can write.
+- [ ] **Test nvc0 32bpp MS0 on Fermi (`mesa/patches/0003`)**:
+  - GL only: NVK requires Kepler A+, so Fermi stays on nvc0 Gallium.
+  - On GF100/GF106/GF108/GF110/GF116/GF119, compare `NVC0_NO_COMPRESSION=1` with the default on a 32bpp GL workload (on-screen and offscreen FBO).
+  - Check the legacy VMM 64K/128K `xVxC` comp page, no `gf100_vmm_valid()` `-EINVAL` or corruption, and that scanout/shared surfaces stay uncompressed.
+  - Check the PPWR masks: VDEC `0x70`; CE0+CE1 on GF100/GF104/GF110, CE0 on GF106/GF108/GF116/GF119.
+  - Record FPS/temperature under `scratch/bench` and update this table.
+
+**Bottom line:** the MMU/`nvkm` compression plumbing exists on Fermi+.
+NVK uses it on Maxwell A+ (kernel `0033`/`0034` + Mesa `0001`); nvc0
+GL uses it from Fermi through Pascal (Mesa `0003`). `TAGRAM` Z-Cull
+still needs RM work and Mesa tag binding. BLCG/SLCG is implemented for
+Maxwell 1 (`0031`/`0032`, opt-in via `NvPmEnableGating`); the
+Fermi/Kepler packs still need vendor-table extraction (see above).
 
 ### 6. Hardware Quirk & Device Profile Database (`quirks.h`)
 - [x] **Unified `quirks.h` Subsystem Table (`include/nvkm/core/quirks.h` & `0005` patch)**:
