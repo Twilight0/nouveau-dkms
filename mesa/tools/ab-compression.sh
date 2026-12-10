@@ -12,7 +12,25 @@ set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 MESA="$REPO/scratch/mesa-install/usr/lib"
-ICD="${VK_ICD:-$REPO/scratch/mesa-install/usr/share/vulkan/icd.d/nouveau_icd.x86_64.json}"
+
+if [ -n "${VK_ICD:-}" ]; then
+    ICD="$VK_ICD"
+elif [ -f "$MESA/libvulkan_nouveau.so" ]; then
+    # The installed ICD points at /usr/lib; generate one for the staged build.
+    ICD="$REPO/scratch/nvk-staged-icd.json"
+    cat > "$ICD" <<EOF
+{
+    "ICD": {
+        "api_version": "1.4.363",
+        "library_arch": "64",
+        "library_path": "$MESA/libvulkan_nouveau.so"
+    },
+    "file_format_version": "1.0.1"
+}
+EOF
+else
+    ICD="$REPO/scratch/mesa-install/usr/share/vulkan/icd.d/nouveau_icd.x86_64.json"
+fi
 
 if [ ! -f "$ICD" ]; then
     for cand in \
