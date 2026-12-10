@@ -14,3 +14,11 @@
 # param; NVK_DEBUG=no_compression disables it for A/B testing.
 0001-nvk-enable-maxwell-compression.patch
 0002-nvk-skip-redundant-sync-exec.patch
+
+# Compress 32bpp nvc0 Gallium color resources at MS0 with the C32_2C
+# kind (0xd8).  Valid on the gf100/gk104 and gm200/gp100 MMU kind tables,
+# so Fermi through Pascal; Turing+ goes through tu102_choose_tiled_storage_type.
+# Scanout/shared/display-target surfaces stay tiled but uncompressed, because
+# the display engine does not advertise a compressed scanout modifier.
+# NVC0_NO_COMPRESSION=1 forces the uncompressed path for A/B testing.
+0003-nvc0-compress-32bpp-color.patch

@@ -74,28 +74,41 @@ Defined in `MESON_FLAGS` in the `Makefile` and mirrored in `PKGBUILD`:
 `iris`/`intel` are included so a hybrid laptop keeps iGPU acceleration when the
 package replaces the distro Mesa. Adjust the lists if you only target the dGPU.
 
-## NVK image compression on Maxwell 1
+## Image compression on Maxwell 1: NVK and nvc0 GL
 
-The queue is now NVK/Vulkan-only. The nvc0 Gallium 32bpp compression patch was
-retired. NVK/NIL already knows the nvc0 compressed PTE kinds
-(`nvc0_choose_pte_kind`: `C32_2C=0xd8`, `C64_2C=0xe6`, `C128_2C=0xf4`, plus
-depth/stencil kinds), but `nvk_image_can_compress()` was gated to Turing+.
+Both userspace paths use the nvc0 compressed PTE kinds. NVK/NIL already knows
+them (`nvc0_choose_pte_kind`: `C32_2C=0xd8`, `C64_2C=0xe6`, `C128_2C=0xf4`,
+plus depth/stencil kinds), but `nvk_image_can_compress()` was gated to
+Turing+.
 
 `0001-nvk-enable-maxwell-compression.patch` adds the Maxwell gate. It reads the
 kernel's local `NOUVEAU_GETPARAM_NVK_COMPRESSION` (0x1000) capability and only
-enables compression when the kernel advertises it.
+enables compression when the kernel advertises it. Set
+`NVK_DEBUG=no_compression` to force the uncompressed path for A/B testing.
 
-The kernel side is `0033-drm-nouveau-nvk-maxwell-compression.patch`:
+The mature nvc0 Gallium path already compressed 32bpp color at 2x/4x/8x MSAA
+but left MS0 uncompressed because the only previously used kind (0xdb) was
+blurry. `0003-nvc0-compress-32bpp-color.patch` enables the `C32_2C` kind
+(0xd8) at MS0. The kind maps to the same uncompressed storage type (0xfe) in
+both the gf100/gk104 and gm200/gp100 MMU tables, so it is valid for Fermi
+through Pascal; Turing and later go through
+`tu102_choose_tiled_storage_type()` instead. Scanout, shared and
+display-target surfaces stay tiled but uncompressed, because the display
+engine does not advertise a compressed scanout modifier; MSAA attachments are
+exempt because they cannot be scanout. Set `NVC0_NO_COMPRESSION=1` to force the
+uncompressed path.
+
+The kernel side is shared where the paths overlap:
 
 - `nvkm_uvmm_mthd_raw_map()` no longer forces `no_comp = true`; a compressible
   PTE kind now allocates tags from the framebuffer pool.
 - `nouveau_bo_alloc()` selects a comp-capable page for UVMM buffers instead of
   the smallest 4K page. A compressed kind mapped through a 4K page fails with
   `-EINVAL` in `gf100_vmm_valid()`.
+- `0034-drm-nouveau-uvmm-page-shift.patch` ports `select_page_shift()` so the
+  128K comp-capable page is selected for UVMM maps.
 - `NOUVEAU_GETPARAM_NVK_COMPRESSION` is a local getparam extension, not part of
   the upstream UAPI, so an unpatched kernel leaves NVK compression off.
-
-Set `NVK_DEBUG=no_compression` to force the uncompressed path for A/B testing.
 
 ### Build and test without replacing the system Mesa
 
