@@ -1,8 +1,8 @@
 # Do not use Wayland explicit sync when the compositor display device differs
-# from the client (hybrid/Optimus).  The compositor still advertises a
-# sampling tranche for the dGPU, so same_gpu stays true and no buffer blit is
-# used, but the cross-GPU release timeline stalls (10-14 FPS).  Fall back to
-# implicit sync, which runs at the panel rate (~60 FPS).
+# from the client (hybrid/Optimus).  Prefer the compositor's SCANOUT tranche,
+# then main_device, then the first sampling tranche.  same_gpu still selects
+# the no-blit buffer allocation; only the cross-GPU release timeline falls
+# back to implicit sync, which runs at the panel rate instead of stalling.
 --- a/src/vulkan/wsi/wsi_common_wayland.c
 +++ b/src/vulkan/wsi/wsi_common_wayland.c
 @@ -140,6 +140,7 @@
@@ -31,26 +31,38 @@
  
     /* Get the default dma-buf feedback */
     if (display->wl_dmabuf && zwp_linux_dmabuf_v1_get_version(display->wl_dmabuf) >=
-@@ -1730,6 +1733,33 @@
+@@ -1730,6 +1733,45 @@
                    minor(display->dmabuf_feedback.main_device) == wsi_wl->wsi->drm_info.primaryMinor);
                 display->display_device_dev = display->dmabuf_feedback.main_device;
              }
 +
-+            /* The first sampling tranche (or main_device) is the
-+             * compositor's display device.  same_gpu only says the
-+             * compositor can sample our buffer; explicit sync also needs
-+             * the compositor itself to run on the same device.  Cross-GPU
-+             * compositors otherwise stall on the release timeline.
++            /* The compositor's scanout device (or main_device, or the first
++             * sampling tranche when neither is advertised) is the display
++             * device.  same_gpu only says the compositor can sample our
++             * buffer; explicit sync also needs the compositor itself to run
++             * on the same device.  Cross-GPU compositors otherwise stall on
++             * the release timeline.
 +             */
 +            {
 +               dev_t compositor_dev = display->dmabuf_feedback.main_device;
++               dev_t scanout_dev = 0;
++               dev_t first_sampling_dev = 0;
 +
 +               util_dynarray_foreach(&display->dmabuf_feedback.tranches,
 +                                     struct dmabuf_feedback_tranche, tranche) {
-+                  if (!compositor_dev &&
-+                      (tranche->flags & ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SAMPLING) != 0)
-+                     compositor_dev = tranche->target_device;
++                  if ((tranche->flags & ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SCANOUT) != 0 &&
++                      !scanout_dev)
++                     scanout_dev = tranche->target_device;
++                  if ((tranche->flags & ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS_SAMPLING) != 0 &&
++                      !first_sampling_dev)
++                     first_sampling_dev = tranche->target_device;
 +               }
++
++               /* Prefer the compositor's scanout device; fall back to the
++                * first sampling tranche only when it did not advertise one.
++                */
++               if (!compositor_dev)
++                  compositor_dev = scanout_dev ? scanout_dev : first_sampling_dev;
 +
 +               if (compositor_dev) {
 +                  display->same_display_device =
