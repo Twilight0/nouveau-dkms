@@ -57,8 +57,15 @@ Decoding the GPC integer coefficients against the known 1176 MHz endpoint
 
 The proprietary driver steps through these points during its periodic
 clock-tree updates and lands on 1176 MHz. The fractional registers are not
-decoded by nouveau's `gk104_clk_read()`, which is why `gpu_clock` measured
-`1063 MHz` instead of the 1176 MHz target.
+decoded by nouveau's `gk104_clk_read()`, which is why `gpu_clock_measured`
+reports `1063 MHz` instead of 1176 MHz.
+
+The selected cstate is not capped at 1124 MHz. The top cstep uses vmap id
+`64`, and the speedo-dependent vmap formula lands on that entry's `1.075 V`
+minimum on this board, so `nvkm_cstate_valid()` accepts it. Under load hwmon
+`in0_input` reads `1.075 V`, matching the programmed voltage, and the GPC
+PLL carries the 1176 MHz coefficients. The 1063 reading is the coarse
+readback, not a second cap.
 
 ## Performance breakdown
 
@@ -95,27 +102,25 @@ Mesa `0005-nvk-wayland-feedback-queue.patch` moves the feedback proxy to
 `display->queue`. With the feedback processed, the same `vkmark` cube at
 1280x720 with immediate present:
 
-| Winsys | FPS | Frame time |
-|---|---:|---:|
-| Wayland | `1699` | `0.589 ms` |
-| XCB / Xwayland | `369` | `2.710 ms` |
-
-Native Wayland is now the faster path; XCB remains the fallback. The Wayland
-`fifo` present mode is compositor-throttled (`20 FPS` in this session), so use
-`immediate` for benchmark comparisons. The ~18% GR headroom measured on XCB
-was an Xwayland presentation penalty, not a GPU/compiler limit.
+Repeated `vkmark` cube runs at 1280x720 immediate land around `350-380 FPS`
+on both native Wayland and XCB/Xwayland in the current session. An earlier
+`1699 FPS` Wayland reading was not reproducible across compositor restarts and
+is not used as a claim. The Wayland path also intermittently collapses to
+`10-50 FPS` when the window is throttled or the tranche selection changes.
+Use `immediate` for comparisons and treat the two paths as near parity.
 
 ## Conclusions
 
 - The governor already selects the correct top VBIOS state (`0f`): 1176 MHz
   core and 1001 MHz memory. NVIDIA's P0 uses the same core clock and a lower
   memory clock (900 MHz).
-- The measured `1063 MHz` is a telemetry artifact, not a real clock deficit.
+- The actual clock is 1176 MHz at the 1.075 V vmap minimum; the measured
+  `1063 MHz` is a telemetry artifact, not a real clock deficit.
 - There is no core-first or synthetic pstate to add; `0a` would only lower
   memory.
-- The first performance target is the XCB/syncobj path (syncobj/present),
-  then NAK/compiler for the remaining ~10%. Native Wayland is slower, so the
-  XCB/Xwayland path stays.
+- Wayland and XCB/Xwayland are near parity at about `350-380 FPS`; the
+  earlier 1699 FPS Wayland figure is not reproducible. The first performance
+  targets are the presentation/syncobj path and NAK/compiler.
 - The proprietary multi-step clock ladder is a transition mechanism, not a
   performance feature; there is no reason to replicate it.
 
