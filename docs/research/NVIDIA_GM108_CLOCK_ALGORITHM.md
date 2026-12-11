@@ -87,6 +87,13 @@ board can supply its *minimum* vmap voltage, and `nvkm_volt_set_id()` clamps
 the requested value to the board maximum, so cstep 54 runs at 1.2 V rather
 than being rejected. No board-specific overvolt is applied.
 
+Verified on the GM108 with a 60 s `vkmark` run: `gpu_clock` holds
+`gpc:1176000`, `gpu_clock_measured` reports `gpc:1164375`, `gpu_pstate` is
+`0f`, `in0_input` is 1200 mV and the temperature settles at 48-50 C. The
+1280x720 result is 309-317 FPS and 1920x1080 is 128-130 FPS, essentially
+unchanged from the 1063 MHz base cstep: this scene is memory/WSI-bound, so
+the value is correct clock selection and telemetry, not a benchmark gain.
+
 ## Performance breakdown
 
 `vkmark` cube, NVK GM108, 5 s per resolution:
