@@ -580,12 +580,15 @@ cmd_capture() {
     dmesg | grep -iE 'nvidia|nvrm|nouveau|mmiotrace' | tail -n 200 > "${work_dir}/dmesg_gpu.txt" 2>/dev/null || true
 
     if [ "$DECODE_TRACE" -eq 1 ]; then
-        if command -v demmt >/dev/null 2>&1; then
-            log_info "Decoding trace with demmt..."
+        # Kernel mmiotrace output is the textual 'addr: old -> new' format,
+        # which demmio parses (with rnndb register names).  demmt decodes the
+        # binary Valgrind-MMT format instead, so it must only be a last resort.
+        if command -v demmio >/dev/null 2>&1; then
+            log_info "Decoding kernel mmiotrace with demmio..."
+            demmio -f "$raw_trace" > "${work_dir}/mmiotrace_decoded.txt" 2>/dev/null || true
+        elif command -v demmt >/dev/null 2>&1; then
+            log_info "demmio missing; trying demmt (Valgrind-MMT decoder)..."
             demmt -l "$raw_trace" > "${work_dir}/mmiotrace_decoded.txt" 2>/dev/null || true
-        elif command -v demmio >/dev/null 2>&1; then
-            log_info "Decoding trace with demmio..."
-            demmio < "$raw_trace" > "${work_dir}/mmiotrace_decoded.txt" 2>/dev/null || true
         fi
     fi
 

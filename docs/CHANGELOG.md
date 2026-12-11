@@ -4,6 +4,82 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 
 ---
 
+## [Unreleased] — Fermi/Maxwell 1 dynamic reclocking (2026-12-09)
+
+### In-Kernel Dynamic Clock Governor (universal `0006`, replaces the Fermi-only userspace daemon)
+- **Policy moved into the driver** (`nouveau_drm.c`, `nouveau_drv.h`, folded into the universal PPWR telemetry patch):
+  - The kernel now scales pstates from the hardware PPWR busy counters (`GR`/`CE`), with an idle hold-down, thermal hysteresis and a runtime-resume self-heal. This replaces `nouveau-dynclockd.py`, which was the only out-of-kernel governor (Fermi).
+  - Scope is explicit: **Fermi (`NV_C0`) and Maxwell 1 (`GM10x`, chipset `0x110..0x11f`)**. Kepler (`NV_E0`) is left for its generation module; Maxwell 2 (`GM100`, chipset `>= 0x120`) and newer load signed ACR/PMU images and are deliberately excluded.
+  - Pstates are selected generically from the VBIOS table by `(memory, core)` order (lowest / highest / one-step floor), not hardcoded IDs; the Fermi `0x10` overclock state is never a default target.
+  - High-refresh display floor: when a CRTC runs `> 135 MHz` pixel clock or `>= 100 Hz`, idle holds the first state above the lowest (Fermi laptops drive the panel themselves; muxless parts have no CRTCs).
+  - Tunable at runtime: `config=NvDynClkGovUpBusy=`, `NvDynClkGovIdleMs=`, `NvDynClkGovPollMs=` (default 250 ms), `NvDynClkGovTempC=`; disabled with `NvDynClkGov=false`.
+  - A runtime-resume wake is treated as client activity: the governor requests the top state immediately and holds a 2 s boost window, so the first frames after idle are not clock-starved (~0.1 s instead of the previous ~2–3 s ramp).
+- **PPWR engine masks derived from bound engines (2026-12-10)**:
+  - The hard-coded `0x70` VDEC mask selected the legacy `PVLD`/`PPDEC`/`PPPP` decoders on Maxwell 1, where nvkm binds none of them. Their idle signals read active, so the `INCR_IF_NOT_ALL` counter incremented every cycle and `gpu_busy_detail` reported a false `vdec:100` even at idle.
+  - The hard-coded `0x180000` CE mask assumed CE0+CE1. GM108 enables CE0+CE2 (`ce = 0x5`) and Tegra GK20A/GM20B enable CE2 only, so their copy-engine activity was not sampled; GF100/GF104/GF110 do have CE0+CE1.
+  - `nouveau_hw_busy_masks()` now selects GR (`0x1`), FB (`BFB_PART0_REQ`, `0x80`), the legacy video decoders only when `msvld`/`mspdec`/`msppp` are bound, and one `PCOPY` bit per bound CE instance. Slots with no bound engine are stopped (mask `0`, mode `0`), because mode 2 with an empty mask would otherwise count every cycle. The new read-only `gpu_busy_signals` sysfs node exposes the raw `0x10a500` idle map and the armed masks.
+- **Resume-safe pstate restore** (same patch):
+  - `nvkm_pstate_work()` returns early when `pm_runtime_get_if_in_use() == 0`, which is true for the whole `->runtime_resume()` callback. The debugfs `pstate` node kept showing the requested state as selected while the hardware stayed at the boot clock (`405 MHz` core / `810 MHz` memory instead of `0f`).
+  - A delayed work takes a usage reference and re-issues `nvkm_clk_pwrsrc()` 100 ms after runtime/S3 resume, and restarts the governor; both are cancelled on suspend/unload.
+
+### Maxwell 1 (`GM107`/`GM108`) Generation Module (`0030`)
+- **GM108 PTherm fallback (`0030`)**:
+  - `g84_temp_get()` only reports a temperature when fuse strap `0x1a8` reads `1`. On GM108 (`10de:1347` / Lenovo `17aa:504d`) the strap reads `0` although the PTherm sensor is present: BAR0 `0x20400` reports 42–43 °C at idle.
+  - `gm107_temp_get()` keeps the fuse path, then falls back to a sanity-checked `0x20400` read (`0`, `0xffffffff`, `0 °C` and `>150 °C` rejected, so a chip without a sensor still returns `-ENODEV`). This un-hides hwmon `temp1_input` and gives nvkm a real `clk->temp` instead of the `90 °C` default.
+  - Verified: governor holds `state=0f measured_core=1164 measured_mem=2002` under load.
+
+### Maxwell 1 BLCG / SLCG (`0031`/`0032`)
+- **RM-derived clock-gating tables (`GM107`/`GM108`)**:
+  - Extracted the 580.196.07 RM `{reg,value}` BLCG tables from `nvidia.ko` `.data` (the file is not stripped; `nv-kernel.o_binary` is embedded) and verified them against the GM108 mmiotrace capture. The GM107 set differs from the GK104 pack: several values move from `0x...42` to `0x...44`, `0x407000` is `0x4041`, `0x419cd4`/`0x419cdc`/`0x419f90` are `0x00000002`, and `0x419acc`/`0x419ccc` are not written.
+  - `nvkm/engine/gr/gm107.c` now carries `gm107_clkgate_pack` and assigns `.clkgate_pack`; `nvkm/subdev/therm/gm107.c` adds `gm107_clkgate_enable()`/`fini()`, which only moves `ENG_CLK` to AUTO on GR/CE0/CE1 and leaves the `ENG_MANT`/`ENG_FILTER` byte and the `0x20288`/`0x2028c` idle filter alone, matching the trace (`0x22002254` -> `0x22002245`).
+  - `0032` adds the RM's separate `{mask,reg+4,value}` half. The shared `nvkm_therm_clkgate_init` tuple grew a `mask` field (0 means a full write), and `gm107_clkgate_init()` does `nvkm_mask()` for nonzero masks. The GR pack now carries the GPC/ROP/main mask entries (`0x41871c`, `0x418bc0`, `0x41986c`, `0x41be2c`, `0x408a84`.., `0x4041f4`, ...).
+  - `0032` also wires the FB/LTC/CE packs: `gm107_fb` gets `0x100d10..`/`0x17e030..`/`0x17e3e0`/`0x17e3c8` with masks (`0x100d14`, `0x17e050`, `0x17e35c`, `0x13c824`, `0x13cbe4`), and `gm107_clkgate_enable()` applies `0x08e000`/`0x0884e8`/`0x10aa70` because the CE engine has no clkgate hook.
+  - Gated by the existing `NvPmEnableGating` option (default false).
+  - GM108 A/B (`vkmark` cube, 10 s, 1280x720): gating off `300 FPS` / `48 C`; gating on `325`, `306`, `300 FPS` / `44`, `45`, `49 C`. Clocks and pstate are unchanged. No regression, no measurable power win; the board has no `power1_input`, so temperature is the only proxy. The driver default stays `false`.
+
+### NVK Maxwell 1 compression (`0033`)
+- **NVK/NIL image compression on GM107/GM108**:
+  - NVK/NIL already carries the nvc0 compressed PTE kinds (`C32_2C`, `C64_2C`, `C128_2C`, and the depth/stencil kinds), but `nvk_image_can_compress()` was gated to Turing+.
+  - Kernel `0033` adds the local `NOUVEAU_GETPARAM_NVK_COMPRESSION` (0x1000) capability, removes the UVMM `.no_comp = true` hardcode, and makes `nouveau_bo_alloc()` select a comp-capable page for UVMM buffers. A compressible kind mapped through a 4K page previously failed with `-EINVAL` in `gf100_vmm_valid()`.
+  - Mesa `0001-nvk-enable-maxwell-compression.patch` reads the capability and enables NVK compression on Maxwell A+. Mesa `0003-nvc0-compress-32bpp-color.patch` enables 32bpp MS0 nvc0 GL compression (kind `0xd8`, scanout/shared excluded, `NVC0_NO_COMPRESSION` opt-out) on Fermi through Pascal; NVK requires Kepler A+, so Fermi is GL-only.
+  - `0034` ports the upstream UVMM `select_page_shift()` logic: the 1.4.0 code mapped every UVMM op with `PAGE_SHIFT` (4K), but compressed GM107/GM108 buffers use a 128K comp-capable page. The compressed kind was therefore mapped through a 4K page (or the bind failed), and NVK render-target writes faulted with `reason 02 [PTE]`. The `nouveau_uvma` now stores the selected shift and passes it through `nvif_vmm_raw_get/put/map/unmap`.
+  - Mesa `0004-nvk-keep-small-images-uncompressed.patch` keeps images below 2 MiB uncompressed. Their 64 KiB alignment cannot satisfy the 128K comp page on GM10x, and the UVMM 4 KiB fallback faults the compressed PTE. This fixes Zink-on-NVK `VK_ERROR_DEVICE_LOST` with compression enabled. Zink+NVK `glmark2` now scores `222` (native nvc0 `393`; proprietary `1622`).
+  - Kernel `0036-drm-nouveau-uvmm-comp-page.patch` rejects a compressed UVMM kind when `select_page_shift()` lands on a non-comp-capable page, so the bind fails with `-EINVAL` before the GPUVA is registered. `0037-drm-nouveau-bo-small-comp.patch` skips a compressed page larger than the BO in `nouveau_bo_alloc()` and maps the uncompressed kind through a fitting page, protecting the legacy VMM/nvc0 GL path.
+  - A/B with `NVK_DEBUG=no_compression` and `vkmark` (two runs per mode; see `mesa/tools/ab-compression.sh`).
+
+### Mesa 26.3.2 pin
+
+- The queue is pinned to the 26.3.2 stable tarball. `0001..0006` apply with `--fuzz=0` (`0004` at a 19-line offset). The patched NVK build passes `make -C mesa check`; XCB measures about `310 FPS` and native Wayland is compositor-limited to the panel rate (`50-55 FPS`).
+
+### Wayland presentation (Mesa `0005`/`0006`)
+- **NVK dma-buf feedback queue**:
+  - `0005-nvk-wayland-feedback-queue.patch` sets the `zwp_linux_dmabuf_feedback_v1` proxy to `display->queue` before adding the listener. It otherwise inherits the default queue, so the private-queue roundtrip never processes `main_device` or tranche events; `same_gpu` defaults to true and NVK takes a slow cross-GPU presentation path.
+  - `0006-nvk-wayland-cross-gpu-explicit-sync.patch` records the compositor's display device from the first `SCANOUT` tranche, then `main_device`, then the first sampling tranche, and disables explicit sync when it differs from the client. On this muxless laptop KWin runs on the Intel iGPU and advertises an NVIDIA sampling tranche, so `same_gpu` stays true and no buffer blit is used, but the cross-GPU explicit-sync release timeline stalls. Implicit sync presents at the panel rate: `41-73 FPS` for the 1280x720 cube, typically `50-55` on the 60 Hz eDP panel. XCB/Xwayland remains the high-throughput fallback at about `310 FPS`.
+
+### ZCULL info (`0035`)
+- **ZCULL geometry for non-GSP GF100..GM2xx**:
+  - `DRM_IOCTL_NOUVEAU_GET_ZCULL_INFO` exposes `nvkm_gr_zcull_info` to userspace. The geometry is derived from the GR topology (`width/subregion align = tpc_total * 16`, `pixel_squares_by_aliquots = 4 * 256`; `gf100/gf117_gr_init_zcull()` programs `NUM_ACTIVE_BANKS=4`) and the RM region constants (16 subregions, 5120 aliquots, 128 B/aliquot, 224/1344-byte headers).
+  - `0035` backports the RM query to the r535/r570 GSP paths; `NvZcullInfo` gates the non-GSP fallback (default on Maxwell 1, opt-in elsewhere).
+  - GM108 validation: `chipset=118 tpc=3 size=0 enable=1`, ioctl returns 0; NVK `vkmark` cube/effect2d/shading/texture run clean at 1920x1080. Performance A/B and Fermi/Kepler validation remain.
+
+### Kernel telemetry, compression alignment and submit overhead (`0038`–`0042`)
+- **Compressed-page shift to userspace (`0038`)**:
+  - `NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT` (`0x1001`) returns the largest comp-capable VRAM page shift (`17` = 128K on GM10x) or `0` when the GPU has no comp page. This lets NVK/NIL align an image VA/size to the real page instead of using the fixed 2 MiB threshold in Mesa `0004`. The UVMM validation from `0036` remains the kernel safety net.
+- **Unprivileged clock telemetry (`0039`)**:
+  - `gpu_clock` reports the cstate the governor actually applied as `gpc:<kHz> mem:<kHz>`; `gpu_clock_measured` reports the GPC PLL readback; `gpu_pstate` reports the current VBIOS state ID (`%02x`) under `/sys/class/drm/card*/device/`. Profiling NVK no longer needs root or the debugfs `pstate` node. Reads while runtime-suspended report zero clocks.
+  - The core conversion is generic: the GPC domain divider (`mdiv`, 2000 on GF100/GK104/GM10x and 1000 on GK20A) is used for both the cstate target and the PLL readback instead of a chipset check. The GPCPLL SDM field (`CFG2[7:0]`, signed and active only while `DVFS1[28]` is set) is decoded as `N + (sdm + 16) / 32`.
+  - The VBIOS vpstate table defines a base cstep (2143 MHz internal; the integer GPC PLL lands at 1063 MHz core) and a boost cstep (2352 MHz internal; the integer GPC PLL lands at 1164 MHz core). The governor selects `NVKM_CLK_BOOST_BIOS` unless the user sets `NvBoost`, so the boost cstep is the default. `nvkm_cstate_valid()` accepts a cstep when the board can supply its minimum vmap voltage, and `nvkm_volt_set_id()` clamps the request to the board maximum. The SDM decode covers hardware that enables the fractional divider. GM108 verified: a 60 s `vkmark` run holds `gpc:1176000` target / `gpc:1164375` PLL, `0f`, 1.2 V and 48-50 C; 1280x720 FPS is 309-317 and 1920x1080 is 128-130, so this scene remains memory/WSI-bound. `gpu_pstate` maps the internal list index to the VBIOS state ID, so it matches the debugfs node (`0f`, not `02`).
+- **First-submit governor kick (`0040`)**:
+  - `DRM_NOUVEAU_EXEC` calls `nouveau_dynclk_kick()` before the first push. If the governor is parked at the low state, it samples immediately and holds the top state for `400 ms`, so short benchmarks/jobs no longer start on the boot clock and wait for the next 250 ms poll.
+- **EXEC/VM_BIND ucopy ownership (`0041`)**:
+  - The `DRM_NOUVEAU_EXEC` push array and the `in_sync`/`out_sync` arrays were copied twice (from userspace, then `kmemdup()`-ed into the job). The job now takes ownership of the `vmemdup_user()` buffers (`kvfree()` on teardown), removing three allocations and copies per submit; VM_BIND removes two more.
+- **VM_BIND op batching (`0042`)**:
+  - `struct bind_job_op` entries are allocated as one `kcalloc()` array per bind job instead of one `kzalloc()` per op, and freed once. No change to the on-wire/GPUVA behavior.
+- **GM108 video engines, no patch**:
+  - NVIDIA documents GM108 as the Maxwell 1 exception without NVENC or NVDEC hardware. The upstream `nv118_chipset` omission is correct; no `.nvdec`/`.nvenc` entries were added. Video decode stays on the iGPU.
+
+---
+
 ## [3.1.1] - 2026-12-08 (through v3.1.1-rc1)
 
 ### Fixes
@@ -19,7 +95,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 ### Universal & General Nouveau Fixes (`0001`–`0009`)
 - **Modern Per-Process DRM Telemetry (`0006`, `0007`)**:
   - Wired `drm_show_fdinfo` into `nouveau_driver_fops` (`nouveau_drm.c`), exposing `drm-total-vram`, `drm-shared-vram`, `drm-active-vram`, `drm-resident-vram`, and `drm-total-gtt` in `/proc/<pid>/fdinfo/*` for `nvtop` / `nouveau-ctrl`.
-  - Moved `pmu-hw-busy-sysfs` to universal slot `0006` with an explicit `device->pmu != NULL` guard (`GF117` has `.pmu = NULL`) and kept `0x10a504..0x10a54c` busyness counters conflict-free across non-Fermi PMU paths.
+  - Moved the `PPWR` busy telemetry to universal slot `0006` with an explicit `device->pmu != NULL` guard (`GF117` has `.pmu = NULL`) and kept `0x10a504..0x10a54c` busyness counters conflict-free across non-Fermi PMU paths.
 - **Idle Channel Before ENGOBJ Destruction (`0008-drm-nouveau-abi16-idle-channel-before-engobj-del.patch`)**:
   - Synchronizes `nouveau_sched_wait_idle(obj->chan->sched)` and `nouveau_channel_idle(obj->chan->chan)` in `nouveau_abi16_ioctl_del()` before `nvif_object_dtor(&obj->engobj)` to prevent Chromium/Electron `HUB`/`CTXCTL` `PAGE_NOT_PRESENT` faults at channel teardown.
 - **Thermal Fan PWM Readback Mask (`0009-drm-nouveau-therm-mask-pwm-update-bit.patch`)**:
@@ -31,7 +107,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - Maps `system_unbound_wq` to `system_dfl_wq` on Linux `6.18+`, eliminating the `nv50_disp_atomic_commit_work` deprecated workqueue warning.
 - **PCIe `CorrErr` W1C Clear (`0005-drm-nouveau-hardware-quirk-subsystem.patch`, `rc12`)**:
   - Clears `PCI_EXP_DEVSTA_CED` after `nvkm_pcie_set_link()` speed switches so `lspci` / AER logs no longer keep stale `CorrErr+` flags latched.
-- **`PPWR` 31-Bit Wrap & S3 Resume Hardening (`0006-drm-nouveau-pmu-hw-busy-sysfs.patch`, `rc12`)**:
+- **`PPWR` 31-Bit Wrap & S3 Resume Hardening (`0006-drm-nouveau-pmu-busy-telemetry-and-governor.patch`, `rc12`)**:
   - Hardens `nouveau_hw_busy_sample()` with a `5 s` `ktime_get_mono_fast_ns()` staleness re-prime and counter-reset anomaly guard against 31-bit counter wraps and S3 resume resets.
 
 ### Fermi Core, Shader, Display & Thermal Stabilization (`0010`, `0011`, `0019`)

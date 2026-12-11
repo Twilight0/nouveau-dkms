@@ -53,7 +53,7 @@ This document is the unified hardware, kernel, and reverse-engineering reference
 | **Dynamic PCIe Gen1 ↔ Gen2 Scaling** | **Working (`v2.0.1+`)** | Automatically scales between PCIe Gen1 (`2.5 GT/s x16`) in `03`/`07` and Gen2 (`5.0 GT/s x16`, `8.0 GB/s`) in `0f`/`10`. See §8.4. |
 | **Live TTM VRAM Telemetry & Battery Cap** | **Working (`v2.1.0+`)** | Exact TTM `VRAM:` readout in debugfs + `/run/nouveau/vram` snapshot and `BATTERY_CAP` AC/DC profile awareness. |
 | **Zero-Flash VBlank Memory Reclocking** | **Root Cause Solved (§10.4)** | Host-side `gf100_ram_wait_vblank()` landed in `v2.1.0`; full zero-flash requires moving `WAIT_VBLANK` inside `memx_exec_custom.fuc` + `ISOHUB` watermark boost (`_nv031916rm`). |
-| **Dynamic Clock Daemon (`nouveau-dynclockd`)** | **Working** | Automatically scales P-states (`03`/`07` ↔ `0f`) with thermal protection (`80 °C`) and battery cap. |
+| **Dynamic Clock Governor (`NvDynClkGov`)** | **Working** | Automatically scales P-states (`03`/`07` ↔ `0f`) with thermal protection and resume boost; userspace provides telemetry/control only. |
 | **Backlight & Fan RPM Telemetry** | **Working** | ACPI EC hotkey driver (`dell-xps-brightness-dkms`) and `dell_smm_hwmon` RPM monitoring in `nouveau-ctrl` / `nouveau-tui`. |
 
 ---
@@ -1212,6 +1212,11 @@ Disassembling the FBPA (`0x10fxxx`) subsystem in `nv-kernel.o_binary` (`0x2ec530
 ---
 
 ### 10.8 How `390.157` Handles Dynamic Reclocking (`PowerMizer`) vs. `nouveau-dynclockd`
+
+> **Implementation note (2026-12):** the production path moved in-kernel as
+> `NvDynClkGov` (universal `0006`) for Fermi and Maxwell 1. The userspace
+> `nouveau-dynclockd` prototype is retired; the comparison below is kept as
+> the design history that informed the in-kernel governor.
 
 Comparing the proprietary driver's open glue (`kernel/nvidia/nv.c`) + Resource Manager (`nv-kernel.o_binary`) against our userspace daemon ([`nouveau-dynclockd.py`](file:///home/twilight/Projects/nouveau-dkms/nouveau-dynclockd.py)) reveals how each architecture decides *when* to switch P-states:
 

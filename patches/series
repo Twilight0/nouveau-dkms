@@ -1,10 +1,9 @@
-# nouveau-dkms modular patch series
 0001-drm-nouveau-bo-enforce-256b-alignment.patch
 0002-drm-nouveau-ttm-vram-accounting-debugfs.patch
 0003-drm-nouveau-display-120hz-and-backlight.patch
 0004-drm-nouveau-compat-shims.patch
 0005-drm-nouveau-hardware-quirk-subsystem.patch
-0006-drm-nouveau-pmu-hw-busy-sysfs.patch
+0006-drm-nouveau-pmu-busy-telemetry-and-governor.patch
 0007-drm-nouveau-drm-show-fdinfo.patch
 0008-drm-nouveau-abi16-idle-channel-before-engobj-del.patch
 0009-drm-nouveau-therm-mask-pwm-update-bit.patch
@@ -18,3 +17,32 @@
 0017-drm-nouveau-disp-detect-edid-override-fallback.patch
 0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch
 0019-drm-nouveau-gf119-optimus-head-fix.patch
+0030-drm-nouveau-maxwell1-therm-fuse-fallback.patch
+0031-drm-nouveau-maxwell1-blcg-slcg.patch
+0032-drm-nouveau-maxwell1-blcg-masks-fb-ce.patch
+0033-drm-nouveau-nvk-maxwell-compression.patch
+0034-drm-nouveau-uvmm-page-shift.patch
+
+# ZCULL info ioctl + non-GSP GF100..GM2xx geometry, GSP RM (r535/r570)
+# backport.  NVK 26.3.1 consumes the info; NvZcullInfo gates the
+# non-GSP fallback (default on Maxwell 1, opt-in elsewhere).
+0035-drm-nouveau-zcull-info.patch
+
+# Reject a compressed UVMM kind when the selected page is not comp-capable;
+# otherwise gf100_vmm_valid() fails after the GPUVA has been registered.
+0036-drm-nouveau-uvmm-comp-page.patch
+# Do not select a compressed page larger than the BO; clear compression
+# and map the uncompressed kind through a page that fits.
+0037-drm-nouveau-bo-small-comp.patch
+
+# Expose the comp-capable page shift so userspace can align a compressed
+# image instead of relying on a fixed size threshold.
+0038-drm-nouveau-comp-page-shift.patch
+# Unprivileged clock telemetry, selected cstate and GPCPLL fractional decode.
+0039-drm-nouveau-clk-telemetry.patch
+# Ramp the dynamic governor on the first exec submit instead of the next poll.
+0040-drm-nouveau-dynclk-kick.patch
+# Hand the EXEC/VM_BIND ucopy buffers to the job and drop the second copy.
+0041-drm-nouveau-ucopy-ownership.patch
+# Allocate VM_BIND ops as one array instead of one kzalloc per op.
+0042-drm-nouveau-bind-op-array.patch

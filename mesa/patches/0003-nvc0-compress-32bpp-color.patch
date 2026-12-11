@@ -1,0 +1,49 @@
+--- a/src/gallium/drivers/nouveau/nvc0/nvc0_miptree.c
++++ b/src/gallium/drivers/nouveau/nvc0/nvc0_miptree.c
+@@ -154,11 +154,15 @@
+          }
+          break;
+       case 32:
+-         if (compressed && ms) {
++         if (compressed) {
+             switch (ms) {
+-               /* This one makes things blurry:
+-            case 0: tile_flags = 0xdb; break;
+-               */
++            /* NV_MMU_PTE_KIND_C32_2C.  The 2CRA variant (0xdb) is also
++             * valid but renders blurry; the 2CBR/2CBA variants (0xd9/0xda)
++             * are absent from the MMU kind table.  Kind 0xd8 is present in
++             * both the gf100/gk104 and gm200/gp100 kind tables, so this is
++             * valid for Fermi through Pascal.
++             */
++            case 0: tile_flags = 0xd8; break;
+             case 1: tile_flags = 0xdd; break;
+             case 2: tile_flags = 0xdf; break;
+             case 3: tile_flags = 0xe4; break;
+@@ -194,6 +198,16 @@
+    if (unlikely(mt->base.base.flags & NOUVEAU_RESOURCE_FLAG_LINEAR))
+       return 0;
+ 
++   /* The display engine does not advertise a compressed scanout modifier.
++    * MSAA attachments cannot be scanout, so only guard MS0: keep those
++    * surfaces tiled but uncompressed.  This preserves the existing MS2/4/8
++    * behaviour and avoids handing a compressed kind to DRM scanout.
++    */
++   if (ms == 0 && unlikely(mt->base.base.bind &
++                           (PIPE_BIND_SCANOUT | PIPE_BIND_SHARED |
++                            PIPE_BIND_DISPLAY_TARGET)))
++      compressed = false;
++
+    return nvc0_choose_tiled_storage_type(pscreen, mt->base.base.format, ms, compressed);
+ }
+ 
+@@ -448,7 +462,8 @@
+    struct nouveau_drm *drm = nouveau_screen(pscreen)->drm;
+    struct nv50_miptree *mt = CALLOC_STRUCT(nv50_miptree);
+    struct pipe_resource *pt = &mt->base.base;
+-   bool compressed = drm->version >= 0x01000101;
++   bool compressed = drm->version >= 0x01000101 &&
++                     !debug_get_bool_option("NVC0_NO_COMPRESSION", false);
+    int ret;
+    union nouveau_bo_config bo_config;
+    uint32_t bo_flags;

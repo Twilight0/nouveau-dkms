@@ -636,9 +636,19 @@ diff -ruN a/nvkm/subdev/pci/pcie.c b/nvkm/subdev/pci/pcie.c
  
  	return ret;
  }
---- a/nouveau_drm.c	2026-11-29 18:50:25.482231728 +0200
-+++ b/nouveau_drm.c	2026-11-29 20:23:41.371489832 +0200
-@@ -31,6 +31,8 @@
+diff -ruN -x '*.orig' -x '*.rej' a/nouveau_drm.c b/nouveau_drm.c
+--- a/nouveau_drm.c
++++ b/nouveau_drm.c
+@@ -24,25 +24,35 @@
+ 
+ #include <linux/aperture.h>
+ #include <linux/delay.h>
++#include <linux/jiffies.h>
+ #include <linux/module.h>
+ #include <linux/pci.h>
+ #include <linux/pm_runtime.h>
++#include <linux/power_supply.h>
+ #include <linux/vga_switcheroo.h>
  #include <linux/mmu_notifier.h>
  #include <linux/dynamic_debug.h>
  #include <linux/debugfs.h>
@@ -646,10 +656,12 @@ diff -ruN a/nvkm/subdev/pci/pcie.c b/nvkm/subdev/pci/pcie.c
 +#include <linux/sysfs.h>
  
  #include <drm/clients/drm_client_setup.h>
++#include <drm/drm_crtc.h>
  #include <drm/drm_drv.h>
-@@ -38,11 +40,14 @@
+ #include <drm/drm_fbdev_ttm.h>
  #include <drm/drm_gem_ttm_helper.h>
  #include <drm/drm_ioctl.h>
++#include <drm/drm_modes.h>
  #include <drm/drm_vblank.h>
 +#include <drm/ttm/ttm_device.h>
 +#include <drm/ttm/ttm_resource.h>
@@ -659,29 +671,105 @@ diff -ruN a/nvkm/subdev/pci/pcie.c b/nvkm/subdev/pci/pcie.c
  #include <core/pci.h>
  #include <core/tegra.h>
 +#include <subdev/mc.h>
++#include <subdev/pci.h>
  
  #include <nvif/driver.h>
  #include <nvif/fifo.h>
-@@ -586,6 +591,236 @@
+@@ -74,6 +84,32 @@
+ #include "nouveau_uvmm.h"
+ #include "nouveau_sched.h"
+ 
++/* In-kernel dynamic clock governor.
++ *
++ * Scope: Fermi (NV_C0) and Maxwell 1 (GM10x, chipset 0x110..0x11f).  Both
++ * run unsigned Falcon firmware and expose a host-programmable VBIOS pstate
++ * table.  Maxwell 2 (chipset >= 0x120) and newer load signed ACR/PMU images
++ * and must not be driven from the host, so they are deliberately excluded.
++ * Kepler (NV_E0) can be added once its generation module lands.
++ */
++#define NOUVEAU_DYNCLK_POLL_MS		250	/* fast enough to hide wake ramp */
++#define NOUVEAU_DYNCLK_BOOST_MS		2000	/* proactive boost after resume */
++#define NOUVEAU_DYNCLK_UP_BUSY		20	/* % GR or CE */
++#define NOUVEAU_DYNCLK_IDLE_MS		6000
++#define NOUVEAU_DYNCLK_HEAL_PCT		85
++#define NOUVEAU_DYNCLK_TEMP_HIGH	92	/* degrees C */
++#define NOUVEAU_DYNCLK_TEMP_LOW		87	/* degrees C */
++#define NOUVEAU_DYNCLK_HF_CLOCK		135000	/* kHz pixel clock */
++#define NOUVEAU_DYNCLK_HF_REFRESH	100	/* Hz */
++
++/* Slot order of nouveau_hw_busy_sample() */
++enum {
++	NOUVEAU_BUSY_GR = 0,
++	NOUVEAU_BUSY_FB,
++	NOUVEAU_BUSY_VDEC,
++	NOUVEAU_BUSY_CE,
++};
++
+ DECLARE_DYNDBG_CLASSMAP(drm_debug_classes, DD_CLASS_TYPE_DISJOINT_BITS, 0,
+ 			"DRM_UT_CORE",
+ 			"DRM_UT_DRIVER",
+@@ -586,12 +622,319 @@
  	.errorf = nouveau_drm_errorf,
  };
  
++#define NOUVEAU_PPWR_IDLE_SIGNALS    0x10a500
 +#define NOUVEAU_PPWR_IDLE_MASK(i)  (0x10a504 + ((i) * 0x10))
 +#define NOUVEAU_PPWR_IDLE_COUNT(i) (0x10a508 + ((i) * 0x10))
 +#define NOUVEAU_PPWR_IDLE_CTRL(i)  (0x10a50c + ((i) * 0x10))
 +
-+static const u32 nouveau_ppwr_engine_masks[4] = {
-+	0x00000001, /* GR: PGRAPH 3D / Compute */
-+	0x00000080, /* FB: Memory controller */
-+	0x00000070, /* VDEC: MSPDEC | MSVLD | MSPPP */
-+	0x00180000, /* CE: Copy Engine 0 | Copy Engine 1 */
-+};
++/* COUNTER_SIGNALS bits, as documented by envytools (rnndb/pm/pdaemon.xml).
++ * A set bit means the engine is idle; mode 2 (INCR_IF_NOT_ALL) counts when
++ * every selected bit is clear.
++ */
++#define NOUVEAU_PPWR_SIG_GR		0x00000001U /* PGRAPH */
++#define NOUVEAU_PPWR_SIG_PVLD		0x00000010U /* legacy MPEG VLD */
++#define NOUVEAU_PPWR_SIG_PPDEC		0x00000020U /* legacy MPEG PPDEC */
++#define NOUVEAU_PPWR_SIG_PPPP		0x00000040U /* legacy MPEG PPPP */
++#define NOUVEAU_PPWR_SIG_BFB_PART0	0x00000080U /* GF100+ FB partition request */
++#define NOUVEAU_PPWR_SIG_PCOPY(i)	(0x00080000U << (i))
++
++static void
++nouveau_hw_busy_masks(struct nvkm_device *device, u32 mask[4])
++{
++	int i;
++
++	mask[NOUVEAU_BUSY_GR] = NOUVEAU_PPWR_SIG_GR;
++
++	/* BFB_PART0_REQ is the memory-interface request signal on GF100+. */
++	mask[NOUVEAU_BUSY_FB] = NOUVEAU_PPWR_SIG_BFB_PART0;
++
++	/* Only arm the legacy video decoders nvkm actually bound.  Maxwell 1
++	 * no longer has PVLD/PPDEC/PPPP, and leaving those bits selected makes
++	 * the INCR_IF_NOT_ALL counter run on every cycle (a false 100%).
++	 * COUNTER_SIGNALS has no NVDEC idle bit at all; PVENC0 (bit 17) only
++	 * covers NVENC, so keep the slot off rather than mislabelling encode
++	 * activity as decode.
++	 */
++	mask[NOUVEAU_BUSY_VDEC] = 0;
++	if (device->msvld)
++		mask[NOUVEAU_BUSY_VDEC] |= NOUVEAU_PPWR_SIG_PVLD;
++	if (device->mspdec)
++		mask[NOUVEAU_BUSY_VDEC] |= NOUVEAU_PPWR_SIG_PPDEC;
++	if (device->msppp)
++		mask[NOUVEAU_BUSY_VDEC] |= NOUVEAU_PPWR_SIG_PPPP;
++
++	/* PCOPY0..2 are bits 19..21 and map 1:1 to the CE instance numbers.
++	 * Follow the instances nvkm bound: GM108 has CE0+CE2 only, not CE0+CE1.
++	 */
++	mask[NOUVEAU_BUSY_CE] = 0;
++	for (i = 0; i < 3; i++) {
++		if (device->ce[i])
++			mask[NOUVEAU_BUSY_CE] |= NOUVEAU_PPWR_SIG_PCOPY(i);
++	}
++}
 +
 +static void
 +nouveau_hw_busy_arm_locked(struct nouveau_drm *drm, struct nvkm_device *device)
 +{
 +	u32 ctrl;
 +	int i;
++
++	nouveau_hw_busy_masks(device, drm->hw_busy_mask);
 +
 +	/* Slot 0: free-running reference clock cycles (mode 3 = ALWAYS) */
 +	nvkm_wr32(device, NOUVEAU_PPWR_IDLE_MASK(0), 0x00000000);
@@ -690,8 +778,19 @@ diff -ruN a/nvkm/subdev/pci/pcie.c b/nvkm/subdev/pci/pcie.c
 +
 +	/* Slots 1..4: per-engine busy cycle counters (mode 2 = BUSY) */
 +	for (i = 0; i < 4; i++) {
++		nvkm_wr32(device, NOUVEAU_PPWR_IDLE_COUNT(i + 1), 0x80000000U);
++		if (!drm->hw_busy_mask[i]) {
++			/* No bound engine for this slot; keep it stopped so an
++			 * empty mask cannot count every cycle.
++			 */
++			nvkm_wr32(device, NOUVEAU_PPWR_IDLE_MASK(i + 1), 0);
++			ctrl = nvkm_rd32(device, NOUVEAU_PPWR_IDLE_CTRL(i + 1));
++			nvkm_wr32(device, NOUVEAU_PPWR_IDLE_CTRL(i + 1),
++				  ctrl & ~0x3U);
++			continue;
++		}
 +		nvkm_wr32(device, NOUVEAU_PPWR_IDLE_MASK(i + 1),
-+			  nouveau_ppwr_engine_masks[i]);
++			  drm->hw_busy_mask[i]);
 +		ctrl = nvkm_rd32(device, NOUVEAU_PPWR_IDLE_CTRL(i + 1));
 +		nvkm_wr32(device, NOUVEAU_PPWR_IDLE_CTRL(i + 1),
 +			  (ctrl & ~0x3U) | 0x2U);
@@ -807,6 +906,26 @@ diff -ruN a/nvkm/subdev/pci/pcie.c b/nvkm/subdev/pci/pcie.c
 +static DEVICE_ATTR_RO(gpu_busy_detail);
 +
 +static ssize_t
++gpu_busy_signals_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct nouveau_drm *drm = dev_get_drvdata(dev);
++	struct nvkm_device *device = nvxx_device(drm);
++	u32 signals = 0;
++
++	if (!pm_runtime_suspended(dev) &&
++	    nvkm_mc_enabled(device, NVKM_SUBDEV_PMU, 0))
++		signals = nvkm_rd32(device, NOUVEAU_PPWR_IDLE_SIGNALS);
++
++	return sysfs_emit(buf,
++			  "signals:%08x gr:%08x fb:%08x vdec:%08x ce:%08x\n",
++			  signals, drm->hw_busy_mask[NOUVEAU_BUSY_GR],
++			  drm->hw_busy_mask[NOUVEAU_BUSY_FB],
++			  drm->hw_busy_mask[NOUVEAU_BUSY_VDEC],
++			  drm->hw_busy_mask[NOUVEAU_BUSY_CE]);
++}
++static DEVICE_ATTR_RO(gpu_busy_signals);
++
++static ssize_t
 +mem_info_vram_total_show(struct device *dev, struct device_attribute *attr, char *buf)
 +{
 +	struct nouveau_drm *drm = dev_get_drvdata(dev);
@@ -831,6 +950,7 @@ diff -ruN a/nvkm/subdev/pci/pcie.c b/nvkm/subdev/pci/pcie.c
 +static struct attribute *nouveau_telemetry_full_attrs[] = {
 +	&dev_attr_gpu_busy_percent.attr,
 +	&dev_attr_gpu_busy_detail.attr,
++	&dev_attr_gpu_busy_signals.attr,
 +	&dev_attr_mem_info_vram_total.attr,
 +	&dev_attr_mem_info_vram_used.attr,
 +	NULL,
@@ -899,7 +1019,16 @@ diff -ruN a/nvkm/subdev/pci/pcie.c b/nvkm/subdev/pci/pcie.c
  static void
  nouveau_drm_device_fini(struct nouveau_drm *drm)
  {
-@@ -600,6 +835,7 @@
+ 	struct drm_device *dev = drm->dev;
+ 	struct nouveau_cli *cli, *temp_cli;
+ 
++	cancel_delayed_work_sync(&drm->clk_resume_work);
++	cancel_delayed_work_sync(&drm->dynclk_work);
++
+ 	if (nouveau_pmops_runtime()) {
+ 		pm_runtime_get_sync(dev->dev);
+ 		pm_runtime_forbid(dev->dev);
+@@ -600,6 +943,7 @@
  	nouveau_led_fini(dev);
  	nouveau_dmem_fini(drm);
  	nouveau_svm_fini(drm);
@@ -907,17 +1036,433 @@ diff -ruN a/nvkm/subdev/pci/pcie.c b/nvkm/subdev/pci/pcie.c
  	nouveau_hwmon_fini(dev);
  	nouveau_debugfs_fini(drm);
  
-@@ -686,6 +922,7 @@
+@@ -636,6 +980,11 @@
+ 	mutex_destroy(&drm->clients_lock);
+ }
+ 
++static void nouveau_clk_resume_work(struct work_struct *);
++static bool nouveau_dynclk_enabled(struct nouveau_drm *);
++static unsigned int nouveau_dynclk_poll_ms(struct nouveau_drm *);
++static void nouveau_dynclk_work(struct work_struct *);
++
+ static int
+ nouveau_drm_device_init(struct nouveau_drm *drm)
+ {
+@@ -654,6 +1003,8 @@
+ 	INIT_LIST_HEAD(&drm->clients);
+ 	mutex_init(&drm->clients_lock);
+ 	spin_lock_init(&drm->tile.lock);
++	INIT_DELAYED_WORK(&drm->clk_resume_work, nouveau_clk_resume_work);
++	INIT_DELAYED_WORK(&drm->dynclk_work, nouveau_dynclk_work);
+ 
+ 	/* workaround an odd issue on nvc1 by disabling the device's
+ 	 * nosnoop capability.  hopefully won't cause issues until a
+@@ -686,6 +1037,27 @@
  
  	nouveau_debugfs_init(drm);
  	nouveau_hwmon_init(dev);
 +	nouveau_telemetry_init(dev);
++
++	drm->dynclk_pstate = -1;
++	drm->dynclk_idle_since = 0;
++	drm->dynclk_boost_until = 0;
++	drm->dynclk_thermal = false;
++	if (nouveau_dynclk_enabled(drm)) {
++		struct nvkm_device *device = nvxx_device(drm);
++
++		/* NvBoost=NONE is the generic upstream default and caps the
++		 * governor at the VBIOS base clock, leaving the validated
++		 * boost cstep unreachable.  Let the dynamic governor use the
++		 * VBIOS boost clock unless the user selected NvBoost.
++		 */
++		if (nvkm_longopt(device->cfgopt, "NvBoost", -1) < 0)
++			device->clk->boost_mode = NVKM_CLK_BOOST_BIOS;
++
++		schedule_delayed_work(&drm->dynclk_work,
++				      msecs_to_jiffies(nouveau_dynclk_poll_ms(drm)));
++	}
++
  	nouveau_svm_init(drm);
  	nouveau_dmem_init(drm);
  	nouveau_led_init(dev);
---- a/nouveau_drv.h	2026-11-29 18:50:25.482231728 +0200
-+++ b/nouveau_drv.h	2026-11-29 18:50:36.554312391 +0200
-@@ -293,6 +293,15 @@
+@@ -1042,6 +1414,324 @@
+ 	return 0;
+ }
+ 
++static bool
++nouveau_dynclk_supported(struct nvkm_device *device)
++{
++	/* Fermi and Maxwell 1 run unsigned Falcon firmware and expose a
++	 * host-programmable VBIOS pstate table.  Maxwell 2 (chipset >= 0x120)
++	 * and newer use signed ACR/PMU images and must not be driven from
++	 * the host.  Kepler (NV_E0) can be added once its module lands.
++	 */
++	if (device->card_type == NV_C0)
++		return true;
++	if (device->card_type == GM100 &&
++	    device->chipset >= 0x110 && device->chipset <= 0x11f)
++		return true;
++	return false;
++}
++
++static bool
++nouveau_dynclk_enabled(struct nouveau_drm *drm)
++{
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
++
++	if (!nouveau_dynclk_supported(device))
++		return false;
++	if (!clk || !clk->allow_reclock || clk->state_nr < 2)
++		return false;
++	return nvkm_boolopt(device->cfgopt, "NvDynClkGov", true);
++}
++
++static unsigned int
++nouveau_dynclk_poll_ms(struct nouveau_drm *drm)
++{
++	struct nvkm_device *device = nvxx_device(drm);
++
++	return clamp_val(nvkm_longopt(device->cfgopt, "NvDynClkGovPollMs",
++				      NOUVEAU_DYNCLK_POLL_MS), 100, 5000);
++}
++
++static void
++nouveau_dynclk_tunables(struct nouveau_drm *drm, unsigned int *up_busy,
++			unsigned int *idle_ms, int *temp_high)
++{
++	struct nvkm_device *device = nvxx_device(drm);
++
++	*up_busy = clamp_val(nvkm_longopt(device->cfgopt, "NvDynClkGovUpBusy",
++					  NOUVEAU_DYNCLK_UP_BUSY), 1, 100);
++	*idle_ms = clamp_val(nvkm_longopt(device->cfgopt, "NvDynClkGovIdleMs",
++					  NOUVEAU_DYNCLK_IDLE_MS), 500, 60000);
++	*temp_high = clamp_val(nvkm_longopt(device->cfgopt, "NvDynClkGovTempC",
++					    NOUVEAU_DYNCLK_TEMP_HIGH), 40, 110);
++}
++
++static void
++nouveau_dynclk_pin_pcie(struct nouveau_drm *drm)
++{
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
++	struct nvkm_pci *pci = device->pci;
++	struct nvkm_pstate *pstate;
++
++	/* Maxwell 1 only: gk104_pcie_set_link() changes link speed without
++	 * touching lane width, so pinning every governed state to the maximum
++	 * speed removes the Gen1 <-> Gen3 retrain that would otherwise occur
++	 * on each 07 <-> 0f transition.  nvkm_pcie_set_link() clamps the
++	 * request to the card/bus maximum.  This applies on AC and battery:
++	 * the 940M VBIOS keeps Gen3 at its top state on DC, and the link is
++	 * powered down with the GPU when it runtime-suspends.
++	 */
++	if (device->card_type != GM100 ||
++	    device->chipset < 0x110 || device->chipset > 0x11f)
++		return;
++	if (!pci)
++		return;
++
++	list_for_each_entry(pstate, &clk->states, head)
++		pstate->pcie_speed = NVKM_PCIE_SPEED_8_0;
++}
++
++static u32
++nouveau_dynclk_mem(struct nvkm_pstate *pstate)
++{
++	return pstate->base.domain[nv_clk_src_mem];
++}
++
++static u32
++nouveau_dynclk_core(struct nvkm_pstate *pstate)
++{
++	return pstate->base.domain[nv_clk_src_gpc];
++}
++
++/* Lexicographic (memory, core) ordering. */
++static bool
++nouveau_dynclk_after(struct nvkm_pstate *a, struct nvkm_pstate *b)
++{
++	u32 am = nouveau_dynclk_mem(a), bm = nouveau_dynclk_mem(b);
++
++	return am > bm || (am == bm && nouveau_dynclk_core(a) > nouveau_dynclk_core(b));
++}
++
++static struct nvkm_pstate *
++nouveau_dynclk_low(struct nvkm_clk *clk)
++{
++	struct nvkm_pstate *pstate, *low = NULL;
++
++	list_for_each_entry(pstate, &clk->states, head)
++		if (!low || nouveau_dynclk_after(low, pstate))
++			low = pstate;
++	return low;
++}
++
++static struct nvkm_pstate *
++nouveau_dynclk_high(struct nvkm_clk *clk)
++{
++	struct nvkm_pstate *pstate, *high = NULL;
++
++	list_for_each_entry(pstate, &clk->states, head) {
++		/* 0x10 is the Fermi overclock state, never a default target. */
++		if (clk->subdev.device->card_type == NV_C0 &&
++		    pstate->pstate == 0x10)
++			continue;
++		if (!high || nouveau_dynclk_after(pstate, high))
++			high = pstate;
++	}
++	return high;
++}
++
++/* First state above the idle state; used as the high-refresh idle floor. */
++static struct nvkm_pstate *
++nouveau_dynclk_floor(struct nvkm_clk *clk, struct nvkm_pstate *low)
++{
++	struct nvkm_pstate *pstate, *floor = NULL;
++
++	list_for_each_entry(pstate, &clk->states, head) {
++		if (!nouveau_dynclk_after(pstate, low))
++			continue;
++		if (!floor || nouveau_dynclk_after(floor, pstate))
++			floor = pstate;
++	}
++	return floor;
++}
++
++static u32
++nouveau_dynclk_core_max(struct nvkm_pstate *pstate)
++{
++	struct nvkm_cstate *cstate;
++	u32 freq = nouveau_dynclk_core(pstate);
++
++	list_for_each_entry(cstate, &pstate->list, head)
++		freq = max(freq, cstate->domain[nv_clk_src_gpc]);
++	return freq;
++}
++
++static bool
++nouveau_dynclk_high_refresh(struct drm_device *dev)
++{
++	struct drm_crtc *crtc;
++
++	drm_for_each_crtc(crtc, dev) {
++		const struct drm_display_mode *mode;
++
++		if (!crtc->state || !crtc->state->active)
++			continue;
++		mode = &crtc->state->adjusted_mode;
++		if (mode->clock > NOUVEAU_DYNCLK_HF_CLOCK ||
++		    drm_mode_vrefresh(mode) >= NOUVEAU_DYNCLK_HF_REFRESH)
++			return true;
++	}
++	return false;
++}
++
++static void
++nouveau_clk_resume_work(struct work_struct *work)
++{
++	struct nouveau_drm *drm = container_of(work, struct nouveau_drm,
++					       clk_resume_work.work);
++	struct nvkm_device *device = nvxx_device(drm);
++	struct device *dev = drm->dev->dev;
++
++	/* nvkm_pstate_work() ignores the pending change when
++	 * pm_runtime_get_if_in_use() returns 0, which is the case for the
++	 * whole ->runtime_resume() callback (the device is still in
++	 * RPM_RESUMING).  Re-issue the request once the resume has settled.
++	 */
++	if (pm_runtime_suspended(dev))
++		return;
++
++	pm_runtime_get_noresume(dev);
++	nvkm_clk_pwrsrc(device);
++	pm_runtime_mark_last_busy(dev);
++	pm_runtime_put_autosuspend(dev);
++
++	/* A wake was triggered by a client: request the top state right away
++	 * instead of waiting for the busy counters to prime, and give the
++	 * ramp a short window before the idle hold-down can apply.
++	 */
++	if (nouveau_dynclk_enabled(drm)) {
++		drm->dynclk_boost_until = jiffies +
++			msecs_to_jiffies(NOUVEAU_DYNCLK_BOOST_MS);
++		schedule_delayed_work(&drm->dynclk_work, 0);
++	}
++}
++
++static void
++nouveau_dynclk_work(struct work_struct *work)
++{
++	struct nouveau_drm *drm = container_of(work, struct nouveau_drm,
++					       dynclk_work.work);
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
++	struct nvkm_pstate *low, *high, *floor;
++	struct device *dev = drm->dev->dev;
++	u8 pct[4] = {};
++	int temp = -ENODEV, target, ret, temp_high, temp_low;
++	unsigned int up_busy, idle_ms;
++	u32 load;
++	bool boost, heal = false;
++
++	if (!nouveau_dynclk_enabled(drm))
++		return;
++
++	nouveau_dynclk_tunables(drm, &up_busy, &idle_ms, &temp_high);
++	temp_low = max(temp_high - 5, 0);
++	nouveau_dynclk_pin_pcie(drm);
++	boost = time_before(jiffies, drm->dynclk_boost_until);
++
++	/* Park while the GPU is runtime-suspended. */
++	if (pm_runtime_suspended(dev))
++		return;
++
++	/* On these generations the VBIOS pstate is a V/F curve and the
++	 * memory clock moves with it, so one decision drives core and RAM.
++	 */
++	low = nouveau_dynclk_low(clk);
++	high = nouveau_dynclk_high(clk);
++	floor = nouveau_dynclk_floor(clk, low);
++	if (!low || !high || low == high)
++		goto arm;
++
++	nouveau_hw_busy_sample(drm, pct);
++	load = max(pct[NOUVEAU_BUSY_GR], pct[NOUVEAU_BUSY_CE]);
++
++	if (device->therm)
++		temp = nvkm_therm_temp_get(device->therm);
++	if (temp >= temp_high)
++		drm->dynclk_thermal = true;
++	else if (drm->dynclk_thermal && temp < temp_low)
++		drm->dynclk_thermal = false;
++
++	if (drm->dynclk_thermal) {
++		drm->dynclk_idle_since = 0;
++		target = low->pstate;
++	} else if (load >= up_busy || boost) {
++		drm->dynclk_idle_since = 0;
++		target = high->pstate;
++
++		/* A runtime resume can drop the reprogram while debugfs still
++		 * reports the state as selected; re-issue if the measured core
++		 * clock stayed at the boot value.  Skip on battery: the kernel
++		 * caps Fermi to 07 on DC, so the measured clock is expected to
++		 * be low and re-issuing would reprogram on every poll.
++		 */
++		if (drm->dynclk_pstate == high->pstate &&
++		    power_supply_is_system_supplied() != 0) {
++			u32 want = nouveau_dynclk_core_max(high);
++			int core = nvkm_clk_read(clk, nv_clk_src_gpc);
++
++			if (core > 0 && want &&
++			    core < want * NOUVEAU_DYNCLK_HEAL_PCT / 100)
++				heal = true;
++		}
++	} else {
++		if (!drm->dynclk_idle_since)
++			drm->dynclk_idle_since = jiffies;
++		if (time_after(jiffies, drm->dynclk_idle_since +
++			       msecs_to_jiffies(idle_ms))) {
++			/* High-refresh panels need more core at idle to keep
++			 * the display FIFO fed.  Only Fermi laptops drive the
++			 * panel themselves; muxless parts have no CRTCs here.
++			 */
++			if (floor && nouveau_dynclk_high_refresh(drm->dev))
++				target = floor->pstate;
++			else
++				target = low->pstate;
++		} else {
++			target = drm->dynclk_pstate;
++		}
++	}
++
++	if (target < 0 || (target == drm->dynclk_pstate && !heal))
++		goto arm;
++
++	nvkm_debug(&clk->subdev,
++		   "dynclk: %02x -> %02x (gr=%u ce=%u load=%u temp=%d%s)\n",
++		   drm->dynclk_pstate, target, (unsigned)pct[NOUVEAU_BUSY_GR],
++		   (unsigned)pct[NOUVEAU_BUSY_CE], load, temp,
++		   heal ? " heal" : "");
++
++	/* nvkm's worker only reprograms with a live usage reference.  Both
++	 * power sources are set; the kernel applies its own DC cap on Fermi.
++	 */
++	pm_runtime_get_noresume(dev);
++	ret = nvkm_clk_ustate(clk, target, 1);
++	if (ret >= 0)
++		ret = nvkm_clk_ustate(clk, target, 0);
++	pm_runtime_mark_last_busy(dev);
++	pm_runtime_put_autosuspend(dev);
++
++	if (ret < 0) {
++		NV_WARN(drm, "dynclk: pstate %02x failed: %d\n", target, ret);
++		goto arm;
++	}
++	drm->dynclk_pstate = target;
++
++arm:
++	schedule_delayed_work(&drm->dynclk_work,
++			      msecs_to_jiffies(nouveau_dynclk_poll_ms(drm)));
++}
++
+ int
+ nouveau_pmops_suspend(struct device *dev)
+ {
+@@ -1053,6 +1743,9 @@
+ 	    drm->dev->switch_power_state == DRM_SWITCH_POWER_DYNAMIC_OFF)
+ 		return 0;
+ 
++	cancel_delayed_work_sync(&drm->clk_resume_work);
++	cancel_delayed_work_sync(&drm->dynclk_work);
++
+ 	ret = nouveau_do_suspend(drm, false);
+ 	if (ret)
+ 		return ret;
+@@ -1087,6 +1780,9 @@
+ 	/* Monitors may have been connected / disconnected during suspend */
+ 	nouveau_display_hpd_resume(drm);
+ 
++	if (!ret)
++		schedule_delayed_work(&drm->clk_resume_work, msecs_to_jiffies(100));
++
+ 	return ret;
+ }
+ 
+@@ -1134,6 +1830,9 @@
+ 		return -EBUSY;
+ 	}
+ 
++	cancel_delayed_work_sync(&drm->clk_resume_work);
++	cancel_delayed_work_sync(&drm->dynclk_work);
++
+ 	nouveau_switcheroo_optimus_dsm();
+ 	ret = nouveau_do_suspend(drm, true);
+ 	pci_save_state(pdev);
+@@ -1177,6 +1876,10 @@
+ 	/* Monitors may have been connected / disconnected during suspend */
+ 	nouveau_display_hpd_resume(drm);
+ 
++	/* Re-apply the selected pstate and restart the governor once RPM has
++	 * settled (see nouveau_clk_resume_work). */
++	schedule_delayed_work(&drm->clk_resume_work, msecs_to_jiffies(100));
++
+ 	return ret;
+ }
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/nouveau_drv.h b/nouveau_drv.h
+--- a/nouveau_drv.h
++++ b/nouveau_drv.h
+@@ -38,6 +38,7 @@
+  */
+ 
+ #include <linux/notifier.h>
++#include <linux/workqueue.h>
+ 
+ #include <nvif/client.h>
+ #include <nvif/device.h>
+@@ -293,6 +294,24 @@
  	struct nouveau_hwmon *hwmon;
  	struct nouveau_debugfs *debugfs;
  
@@ -927,12 +1472,79 @@ diff -ruN a/nvkm/subdev/pci/pcie.c b/nvkm/subdev/pci/pcie.c
 +	u64 hw_busy_last_ns;
 +	u32 hw_busy_last_ref;
 +	u32 hw_busy_last_cnt[4];
++	u32 hw_busy_mask[4];
 +	u8 hw_busy_last_pct[4];
 +	bool hw_busy_primed;
++
++	/* Dynamic clock governor (Fermi / Maxwell 1) and resume restore. */
++	struct delayed_work clk_resume_work;
++	struct delayed_work dynclk_work;
++	int dynclk_pstate;		/* requested state, -1 = none yet */
++	unsigned long dynclk_idle_since;/* jiffies of first idle poll, 0 = busy */
++	unsigned long dynclk_boost_until;/* jiffies until proactive boost ends */
++	bool dynclk_thermal;
 +
  	/* led management */
  	struct nouveau_led *led;
  
+diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
+--- a/nvkm/subdev/clk/base.c
++++ b/nvkm/subdev/clk/base.c
+@@ -77,7 +77,7 @@
+  *****************************************************************************/
+ static bool
+ nvkm_cstate_valid(struct nvkm_clk *clk, struct nvkm_cstate *cstate,
+-		  u32 max_volt, int temp)
++		  u32 max_volt)
+ {
+ 	const struct nvkm_domain *domain = clk->domains;
+ 	struct nvkm_volt *volt = clk->subdev.device->volt;
+@@ -102,7 +102,13 @@
+ 	if (!volt)
+ 		return true;
+ 
+-	voltage = nvkm_volt_map(volt, cstate->voltage, temp);
++	/* Accept a cstate when the board can supply at least its minimum
++	 * vmap voltage.  The nominal vmap value can sit above the board limit
++	 * on parts whose fused curve tops out below it; nvkm_volt_set_id()
++	 * clamps the requested value to the board maximum, so rejecting the
++	 * state would only drop the governor to a lower cstep.
++	 */
++	voltage = nvkm_volt_map_min(volt, cstate->voltage);
+ 	if (voltage < 0)
+ 		return false;
+ 	return voltage <= min(max_volt, volt->max_uv);
+@@ -134,7 +140,7 @@
+ 			       nvkm_volt_map(volt, volt->max2_id, clk->temp));
+ 
+ 	list_for_each_entry_from_reverse(cstate, &pstate->list, head) {
+-		if (nvkm_cstate_valid(clk, cstate, max_volt, clk->temp))
++		if (nvkm_cstate_valid(clk, cstate, max_volt))
+ 			return cstate;
+ 	}
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/volt/base.c b/nvkm/subdev/volt/base.c
+--- a/nvkm/subdev/volt/base.c
++++ b/nvkm/subdev/volt/base.c
+@@ -167,7 +167,17 @@
+ 
+ 	ret = nvkm_volt_map(volt, id, temp);
+ 	if (ret >= 0) {
+-		int prev = nvkm_volt_get(volt);
++		int prev;
++
++		/* The vmap nominal can exceed the board limit; the regulator
++		 * can only reach its fused range, so clamp to it.
++		 */
++		if (volt->max_uv && ret > volt->max_uv)
++			ret = volt->max_uv;
++		if (volt->min_uv && ret < volt->min_uv)
++			ret = volt->min_uv;
++
++		prev = nvkm_volt_get(volt);
+ 		if (!condition || prev < 0 ||
+ 		    (condition < 0 && ret < prev) ||
+ 		    (condition > 0 && ret > prev)) {
 --- a/nouveau_drm.c	2026-12-01 19:53:10.419795099 +0200
 +++ b/nouveau_drm.c	2026-12-01 19:53:52.647768935 +0200
 @@ -1533,6 +1533,51 @@
@@ -8461,3 +9073,1923 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/sddr3.c b/nvkm/subdev/fb/sddr3
  		break;
  	}
  }
+--- a/nvkm/subdev/therm/gm107.c	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/subdev/therm/gm107.c	2026-12-09 19:39:40.973836204 +0530
+@@ -23,6 +23,8 @@
+  */
+ #include "priv.h"
+ 
++#include <subdev/fuse.h>
++
+ static int
+ gm107_fan_pwm_ctrl(struct nvkm_therm *therm, int line, bool enable)
+ {
+@@ -54,6 +56,34 @@
+ 	return therm->subdev.device->crystal * 1000;
+ }
+ 
++static int
++gm107_temp_get(struct nvkm_therm *therm)
++{
++	struct nvkm_device *device = therm->subdev.device;
++	u32 fuse, val;
++
++	/* g84_temp_get() only reports a temperature when fuse strap 0x1a8
++	 * reads 1.  On GM108 that strap reads 0 (verified on a Lenovo 940M,
++	 * 10de:1347 / 17aa:504d) even though the on-die PTherm sensor is
++	 * present: 0x20400 reports a plausible 42-43 C at idle.  Without a
++	 * real temperature nvkm keeps clk->temp at its 90 C default and the
++	 * hwmon temp1 channel is hidden entirely, which also starves the
++	 * userspace governor.
++	 *
++	 * Fall back to a sanity-checked sensor read when the strap does not
++	 * advertise the sensor, so boards with the strap cleared still get
++	 * temperature telemetry; a chip without a sensor reads 0/0xff and
++	 * still reports -ENODEV.
++	 */
++	fuse = nvkm_fuse_read(device->fuse, 0x1a8);
++	val = nvkm_rd32(device, 0x20400);
++	if (fuse == 1)
++		return val;
++	if (val == 0 || val == 0xffffffff || (val & 0xff) == 0 || (val & 0xff) > 150)
++		return -ENODEV;
++	return val;
++}
++
+ static const struct nvkm_therm_func
+ gm107_therm = {
+ 	.init = gf119_therm_init,
+@@ -62,7 +92,7 @@
+ 	.pwm_get = gm107_fan_pwm_get,
+ 	.pwm_set = gm107_fan_pwm_set,
+ 	.pwm_clock = gm107_fan_pwm_clock,
+-	.temp_get = g84_temp_get,
++	.temp_get = gm107_temp_get,
+ 	.fan_sense = gt215_therm_fan_sense,
+ 	.program_alarms = nvkm_therm_program_alarms_polling,
+ };
+--- a/nvkm/engine/gr/gm107.c
++++ b/nvkm/engine/gr/gm107.c
+@@ -29,6 +29,7 @@
+ #include <subdev/bios/init.h>
+ #include <subdev/bios/P0260.h>
+ #include <subdev/fb.h>
++#include <subdev/therm.h>
+ 
+ #include <nvif/class.h>
+ 
+@@ -392,6 +393,224 @@
+ 	.data.size = sizeof(gm107_grgpc_data),
+ };
+ 
++/*
++ * GM107/GM108 block-level clock gating (BLCG).
++ *
++ * Extracted from the 580.196.07 RM {reg,value} tables in nvidia.ko and
++ * verified against the GM108 mmiotrace capture.  This is not the GK104
++ * table: several values differ (0x40590c/0x418500/0x418c70/... use 0x4044,
++ * 0x407000 uses 0x4041, 0x419cd4/0x419cdc/0x419f90 use 0x00000002) and
++ * 0x419acc/0x419ccc from the GK104 pack are not part of the GM107 set.
++ *
++ * The RM also writes a separate {mask,reg+4,value} table.  The upstream
++ * clkgate API only writes the {reg,value} half, which is what the GK104
++ * path has always done; the mask half can be added later if a board needs
++ * it.  NvPmEnableGating gates the whole pack (default off).
++ */
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_main_0[] = {
++	{ 0x4041f0, 1, 0x00004046 },
++	{ 0x409890, 1, 0x00000045 },
++	{ 0x4098b0, 1, 0x0000007f },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_rstr2d_0[] = {
++	{ 0x4078c0, 1, 0x00000042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_unk_0[] = {
++	{ 0x406000, 1, 0x00004044 },
++	{ 0x405860, 1, 0x00004042 },
++	{ 0x40590c, 1, 0x00004044 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gcc_0[] = {
++	{ 0x408040, 1, 0x00004044 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_sked_0[] = {
++	{ 0x407000, 1, 0x00004041 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_unk_1[] = {
++	{ 0x405bf0, 1, 0x00004044 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_ctxctl_0[] = {
++	{ 0x41a890, 1, 0x00000042 },
++	{ 0x41a8b0, 1, 0x0000007f },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_unk_0[] = {
++	{ 0x418500, 1, 0x00004044 },
++	{ 0x418608, 1, 0x00004042 },
++	{ 0x418688, 1, 0x00004042 },
++	{ 0x418718, 1, 0x00000042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_esetup_0[] = {
++	{ 0x418828, 1, 0x00000044 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_tpbus_0[] = {
++	{ 0x418bbc, 1, 0x00004042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_zcull_0[] = {
++	{ 0x418970, 1, 0x00004042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_tpconf_0[] = {
++	{ 0x418c70, 1, 0x00004044 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_unk_1[] = {
++	{ 0x418cf0, 1, 0x00004044 },
++	{ 0x418d70, 1, 0x00004044 },
++	{ 0x418f0c, 1, 0x00004044 },
++	{ 0x418e0c, 1, 0x00004044 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_gcc_0[] = {
++	{ 0x419020, 1, 0x00004042 },
++	{ 0x419038, 1, 0x00000042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_ffb_0[] = {
++	{ 0x418898, 1, 0x00000042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_tex_0[] = {
++	{ 0x419a40, 9, 0x00004042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_poly_0[] = {
++	{ 0x419868, 1, 0x00000042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_l1c_0[] = {
++	{ 0x419cd4, 1, 0x00000002 },
++	{ 0x419cdc, 1, 0x00000002 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_unk_2[] = {
++	{ 0x419c70, 1, 0x00004045 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_mp_0[] = {
++	{ 0x419fd0, 1, 0x00004044 },
++	{ 0x419fd8, 1, 0x0000404a },
++	{ 0x419fe0, 1, 0x00004044 },
++	{ 0x419fe8, 1, 0x00004042 },
++	{ 0x419ff0, 1, 0x00004045 },
++	{ 0x419ff8, 1, 0x00000002 },
++	{ 0x419f90, 1, 0x00000002 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_gpc_ppc_0[] = {
++	{ 0x41be28, 1, 0x00000042 },
++	{ 0x41bfe8, 1, 0x00004044 },
++	{ 0x41bed0, 1, 0x00004044 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_rop_zrop_0[] = {
++	{ 0x408810, 2, 0x00004042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_rop_0[] = {
++	{ 0x408a80, 6, 0x00004042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_rop_crop_0[] = {
++	{ 0x4089a8, 1, 0x00004042 },
++	{ 0x4089b0, 1, 0x00000042 },
++	{ 0x4089b8, 1, 0x00004042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_init_pxbar_0[] = {
++	{ 0x13c820, 1, 0x0001007f },
++	{ 0x13cbe0, 1, 0x00000042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_pack
++gm107_clkgate_pack[] = {
++	{ gm107_clkgate_blcg_init_main_0 },
++	{ gm107_clkgate_blcg_init_rstr2d_0 },
++	{ gm107_clkgate_blcg_init_unk_0 },
++	{ gm107_clkgate_blcg_init_gcc_0 },
++	{ gm107_clkgate_blcg_init_sked_0 },
++	{ gm107_clkgate_blcg_init_unk_1 },
++	{ gm107_clkgate_blcg_init_gpc_ctxctl_0 },
++	{ gm107_clkgate_blcg_init_gpc_unk_0 },
++	{ gm107_clkgate_blcg_init_gpc_esetup_0 },
++	{ gm107_clkgate_blcg_init_gpc_tpbus_0 },
++	{ gm107_clkgate_blcg_init_gpc_zcull_0 },
++	{ gm107_clkgate_blcg_init_gpc_tpconf_0 },
++	{ gm107_clkgate_blcg_init_gpc_unk_1 },
++	{ gm107_clkgate_blcg_init_gpc_gcc_0 },
++	{ gm107_clkgate_blcg_init_gpc_ffb_0 },
++	{ gm107_clkgate_blcg_init_gpc_tex_0 },
++	{ gm107_clkgate_blcg_init_gpc_poly_0 },
++	{ gm107_clkgate_blcg_init_gpc_l1c_0 },
++	{ gm107_clkgate_blcg_init_gpc_unk_2 },
++	{ gm107_clkgate_blcg_init_gpc_mp_0 },
++	{ gm107_clkgate_blcg_init_gpc_ppc_0 },
++	{ gm107_clkgate_blcg_init_rop_zrop_0 },
++	{ gm107_clkgate_blcg_init_rop_0 },
++	{ gm107_clkgate_blcg_init_rop_crop_0 },
++	{ gm107_clkgate_blcg_init_pxbar_0 },
++	{}
++};
++
+ static const struct gf100_gr_func
+ gm107_gr = {
+ 	.oneinit_tiles = gf100_gr_oneinit_tiles,
+@@ -422,6 +641,7 @@
+ 	.rops = gf100_gr_rops,
+ 	.ppc_nr = 2,
+ 	.grctx = &gm107_grctx,
++	.clkgate_pack = gm107_clkgate_pack,
+ 	.zbc = &gf100_gr_zbc,
+ 	.sclass = {
+ 		{ -1, -1, FERMI_TWOD_A },
+--- a/nvkm/subdev/therm/gm107.c
++++ b/nvkm/subdev/therm/gm107.c
+@@ -22,7 +22,9 @@
+  * Authors: Martin Peres
+  */
+ #include "priv.h"
++#include "gk104.h"
+ 
++#include <core/device.h>
+ #include <subdev/fuse.h>
+ 
+ static int
+@@ -84,6 +86,51 @@
+ 	return val;
+ }
+ 
++/*
++ * GM107/GM108 engine-level clock gating (SLCG).
++ *
++ * The RM leaves the ENG_MANT/ENG_FILTER byte alone and only moves ENG_CLK to
++ * AUTO for GR, CE0 and CE1.  The GM108 trace shows 0x20200/0x20210/0x20214
++ * going from 0x22002254 to 0x22002245, while 0x20288/0x2028c stay at 0 (the
++ * GK104 helper writes 0x4500 into bits 15:8 and programs the idle filter,
++ * which is not what this chip does).
++ */
++static const struct gk104_clkgate_engine_info
++gm107_clkgate_engine_info[] = {
++	{ NVKM_ENGINE_GR, 0, 0x00 },
++	{ NVKM_ENGINE_CE, 0, 0x10 },
++	{ NVKM_ENGINE_CE, 1, 0x14 },
++	{ NVKM_SUBDEV_NR },
++};
++
++static void
++gm107_clkgate_enable(struct nvkm_therm *therm)
++{
++	struct nvkm_device *device = therm->subdev.device;
++	const struct gk104_clkgate_engine_info *order = gm107_clkgate_engine_info;
++	int i;
++
++	for (i = 0; order[i].type != NVKM_SUBDEV_NR; i++) {
++		if (!nvkm_device_subdev(device, order[i].type, order[i].inst))
++			continue;
++		nvkm_mask(device, 0x20200 + order[i].offset, 0x000000ff, 0x00000045);
++	}
++}
++
++static void
++gm107_clkgate_fini(struct nvkm_therm *therm, bool suspend)
++{
++	struct nvkm_device *device = therm->subdev.device;
++	const struct gk104_clkgate_engine_info *order = gm107_clkgate_engine_info;
++	int i;
++
++	for (i = 0; order[i].type != NVKM_SUBDEV_NR; i++) {
++		if (!nvkm_device_subdev(device, order[i].type, order[i].inst))
++			continue;
++		nvkm_mask(device, 0x20200 + order[i].offset, 0x000000ff, 0x00000054);
++	}
++}
++
+ static const struct nvkm_therm_func
+ gm107_therm = {
+ 	.init = gf119_therm_init,
+@@ -95,6 +142,9 @@
+ 	.temp_get = gm107_temp_get,
+ 	.fan_sense = gt215_therm_fan_sense,
+ 	.program_alarms = nvkm_therm_program_alarms_polling,
++	.clkgate_init = gf100_clkgate_init,
++	.clkgate_enable = gm107_clkgate_enable,
++	.clkgate_fini = gm107_clkgate_fini,
+ };
+ 
+ int
+--- a/include/nvkm/subdev/therm.h
++++ b/include/nvkm/subdev/therm.h
+@@ -50,6 +50,7 @@
+ 	u32 addr;
+ 	u8  count;
+ 	u32 data;
++	u32 mask;
+ };
+ 
+ struct nvkm_therm_clkgate_pack {
+--- a/nvkm/subdev/therm/gm107.c
++++ b/nvkm/subdev/therm/gm107.c
+@@ -87,6 +87,58 @@
+ }
+ 
+ /*
++ * GM107/GM108 mask-aware BLCG iterator.
++ *
++ * The RM writes a value to a clock-gating register and a mask to the next
++ * word; mask 0 means a full write.  Reuse the shared {addr,count,data,mask}
++ * tuple so the GM107 GR/FB packs can carry both halves without changing the
++ * Fermi-era gf100_clkgate_init().
++ */
++static void
++gm107_clkgate_init(struct nvkm_therm *therm,
++		   const struct nvkm_therm_clkgate_pack *p)
++{
++	struct nvkm_device *device = therm->subdev.device;
++	const struct nvkm_therm_clkgate_pack *pack;
++	const struct nvkm_therm_clkgate_init *init;
++	u32 next, addr;
++
++	for (pack = p; pack && pack->init; pack++) {
++		for (init = pack->init; init && init->count; init++) {
++			next = init->addr + init->count * 8;
++			addr = init->addr;
++			while (addr < next) {
++				if (init->mask)
++					nvkm_mask(device, addr, init->mask, init->data);
++				else
++					nvkm_wr32(device, addr, init->data);
++				addr += 8;
++			}
++		}
++	}
++}
++
++/*
++ * GM107/GM108 CE/PMU clock gating.  The RM writes these at t=13.514
++ * (0x0884e8/0x08e000) and t=13.472 (0x10aa70); the CE engine has no
++ * clkgate hook, so apply the pack from the therm enable path instead of
++ * touching gf100_ce.c.
++ */
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_ce_0[] = {
++	{ 0x08e000, 1, 0x0000004f },
++	{ 0x0884e8, 1, 0x00000044 },
++	{ 0x10aa70, 1, 0x00000002 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_pack
++gm107_clkgate_ce_pack[] = {
++	{ gm107_clkgate_ce_0 },
++	{}
++};
++
++/*
+  * GM107/GM108 engine-level clock gating (SLCG).
+  *
+  * The RM leaves the ENG_MANT/ENG_FILTER byte alone and only moves ENG_CLK to
+@@ -110,6 +162,8 @@
+ 	const struct gk104_clkgate_engine_info *order = gm107_clkgate_engine_info;
+ 	int i;
+ 
++	nvkm_therm_clkgate_init(therm, gm107_clkgate_ce_pack);
++
+ 	for (i = 0; order[i].type != NVKM_SUBDEV_NR; i++) {
+ 		if (!nvkm_device_subdev(device, order[i].type, order[i].inst))
+ 			continue;
+@@ -142,7 +196,7 @@
+ 	.temp_get = gm107_temp_get,
+ 	.fan_sense = gt215_therm_fan_sense,
+ 	.program_alarms = nvkm_therm_program_alarms_polling,
+-	.clkgate_init = gf100_clkgate_init,
++	.clkgate_init = gm107_clkgate_init,
+ 	.clkgate_enable = gm107_clkgate_enable,
+ 	.clkgate_fini = gm107_clkgate_fini,
+ };
+--- a/nvkm/engine/gr/gm107.c
++++ b/nvkm/engine/gr/gm107.c
+@@ -581,6 +581,49 @@
+ 	{}
+ };
+ 
++/*
++ * GM107/GM108 BLCG mask half.  The RM writes a value at reg and then a
++ * mask at reg+4; the mask selects which bits the value is allowed to
++ * change, with mask 0 meaning a full 32-bit write.  gf100_clkgate_init()
++ * only writes the value half, so gm107_clkgate_init() handles both.
++ * Values/order are from the 580.196.07 RM mask table and match the
++ * GM108 trace (0x4078c4, 0x41871c, 0x41986c, 0x41be2c, ...).
++ */
++static const struct nvkm_therm_clkgate_init
++gm107_clkgate_blcg_mask_0[] = {
++	{ 0x41871c, 1, 0x00000000, 0x0000001e },
++	{ 0x418388, 1, 0x00000000, 0x0000003e },
++	{ 0x41882c, 1, 0x00000000, 0x00000001 },
++	{ 0x418bc0, 1, 0x00000004, 0x0001fffe },
++	{ 0x418974, 1, 0x00000028, 0x000001fe },
++	{ 0x418d74, 1, 0xffffffe0, 0x0001fffe },
++	{ 0x418f10, 1, 0xffffffe0, 0xfffffffe },
++	{ 0x418e10, 1, 0xfffffffe, 0xfffffffe },
++	{ 0x41986c, 1, 0x00001fc4, 0xfffffffe },
++	{ 0x41be2c, 1, 0x04135fc0, 0x00fffffe },
++	{ 0x41bfec, 1, 0xfffffff0, 0xfffffffe },
++	{ 0x41bed4, 1, 0xfffffffe, 0xfffffffe },
++	{ 0x4078c4, 1, 0x00000000, 0x00000000 },
++	{ 0x406004, 1, 0x00000000, 0x000001fe },
++	{ 0x405864, 1, 0x00000000, 0x0001fffe },
++	{ 0x405910, 1, 0xfffffff0, 0x000001fe },
++	{ 0x408044, 1, 0x00000000, 0xfffffffe },
++	{ 0x408814, 1, 0x00000000, 0x000007fe },
++	{ 0x40881c, 1, 0x00000000, 0x0001fffe },
++	{ 0x408a84, 1, 0x00000000, 0x0001fffe },
++	{ 0x408a8c, 1, 0x00000000, 0x0001fffe },
++	{ 0x408a94, 1, 0x00000000, 0x0001fffe },
++	{ 0x408a9c, 1, 0x00000000, 0x0001fffe },
++	{ 0x408aa4, 1, 0x00000000, 0x0001fffe },
++	{ 0x408aac, 1, 0x00000000, 0x0001fffe },
++	{ 0x4089ac, 1, 0x00000000, 0x0001fffe },
++	{ 0x408a24, 1, 0x00000000, 0x0001fffe },
++	{ 0x4041f4, 1, 0x00000002, 0x00000000 },
++	{ 0x409894, 1, 0x00000000, 0x03fffffe },
++	{ 0x407004, 1, 0x00000000, 0x0003fffe },
++	{}
++};
++
+ static const struct nvkm_therm_clkgate_pack
+ gm107_clkgate_pack[] = {
+ 	{ gm107_clkgate_blcg_init_main_0 },
+@@ -608,6 +651,7 @@
+ 	{ gm107_clkgate_blcg_init_rop_0 },
+ 	{ gm107_clkgate_blcg_init_rop_crop_0 },
+ 	{ gm107_clkgate_blcg_init_pxbar_0 },
++	{ gm107_clkgate_blcg_mask_0 },
+ 	{}
+ };
+ 
+--- a/nvkm/subdev/fb/gm107.c
++++ b/nvkm/subdev/fb/gm107.c
+@@ -24,6 +24,52 @@
+ #include "gf100.h"
+ #include "ram.h"
+ 
++#include <subdev/therm.h>
++
++/*
++ * GM107/GM108 FB/LTC block-level clock gating.  Extracted from the
++ * 580.196.07 RM {reg,value} and {mask,reg+4,value} tables and confirmed
++ * against the GM108 mmiotrace (t=13.519: 0x100d10.. / 0x17e030..,
++ * masks 0x100d14.. / 0x17e050.. / 0x13c824..).
++ *
++ * This is not the GK104 FB pack: 0x100d10/0x100d48 are 0xc242 (not
++ * 0xc244/0x242), 0x10f000 is 0x43 (not 0x42), 0x100d1c and the
++ * 0x17ea60 broadcast table are absent, and 0x17e3e0/0x17e3c8 are added.
++ */
++static const struct nvkm_therm_clkgate_init
++gm107_fb_clkgate_blcg_init_main_0[] = {
++	{ 0x100d10, 1, 0x0000c242 },
++	{ 0x100d30, 1, 0x0000c242 },
++	{ 0x100d3c, 1, 0x00000242 },
++	{ 0x100d48, 1, 0x0000c242 },
++	{ 0x100c98, 1, 0x00000242 },
++	{ 0x10f000, 1, 0x00000043 },
++	{ 0x17e030, 1, 0x00000044 },
++	{ 0x17e040, 1, 0x00000044 },
++	{ 0x17e3e0, 1, 0x00000044 },
++	{ 0x17e3c8, 1, 0x00000044 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gm107_fb_clkgate_blcg_mask_0[] = {
++	{ 0x100d14, 1, 0x00000000, 0x00000000 },
++	{ 0x100c9c, 1, 0x00000000, 0x00000000 },
++	{ 0x17e050, 1, 0x00000000, 0x00000000 },
++	{ 0x17e35c, 1, 0x00000000, 0xfffffffe },
++	{ 0x10f280, 1, 0x00000000, 0x00000000 },
++	{ 0x13c824, 1, 0x00000000, 0x00000000 },
++	{ 0x13cbe4, 1, 0x00000000, 0x7ffffffe },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_pack
++gm107_fb_clkgate_pack[] = {
++	{ gm107_fb_clkgate_blcg_init_main_0 },
++	{ gm107_fb_clkgate_blcg_mask_0 },
++	{}
++};
++
+ static const struct nvkm_fb_func
+ gm107_fb = {
+ 	.dtor = gf100_fb_dtor,
+@@ -34,6 +80,7 @@
+ 	.sysmem.flush_page_init = gf100_fb_sysmem_flush_page_init,
+ 	.ram_new = gm107_ram_new,
+ 	.default_bigpage = 17,
++	.clkgate_pack = gm107_fb_clkgate_pack,
+ };
+ 
+ int
+--- a/nouveau_abi16.c
++++ b/nouveau_abi16.c
+@@ -38,6 +38,12 @@
+ #include "nouveau_vmm.h"
+ #include "nouveau_sched.h"
+ 
++/*
++ * Local extension: not in the upstream UAPI.  NVK queries this to decide
++ * whether compressible PTE kinds can be mapped through UVMM.
++ */
++#define NOUVEAU_GETPARAM_NVK_COMPRESSION 0x1000
++
+ static struct nouveau_abi16 *
+ nouveau_abi16(struct drm_file *file_priv)
+ {
+@@ -333,6 +339,14 @@
+ 	case NOUVEAU_GETPARAM_HAS_VMA_TILEMODE:
+ 		getparam->value = 1;
+ 		break;
++	/*
++	 * Local extension, not in the upstream UAPI: NVK uses this to decide
++	 * whether the kernel can map compressible PTE kinds (UVMM tags and a
++	 * comp-capable page selected by nouveau_bo_alloc()).
++	 */
++	case NOUVEAU_GETPARAM_NVK_COMPRESSION:
++		getparam->value = 1;
++		break;
+ 	default:
+ 		NV_PRINTK(dbg, cli, "unknown parameter %lld\n", getparam->param);
+ 		return -EINVAL;
+--- a/nouveau_bo.c
++++ b/nouveau_bo.c
+@@ -324,8 +324,12 @@
+ 			    (!vmm->page[i].host || vmm->page[i].shift > PAGE_SHIFT))
+ 				continue;
+ 
+-			/* pick the last one as it will be smallest. */
+-			pi = i;
++			/* Select this page size if it's the first that supports
++			 * the potential memory domains, or when it's compatible
++			 * with the requested compression settings.
++			 */
++			if (pi < 0 || !nvbo->comp || vmm->page[i].comp)
++				pi = i;
+ 
+ 			/* Stop once the buffer is larger than the current page size. */
+ 			if (*size >= 1ULL << vmm->page[i].shift)
+@@ -335,6 +339,13 @@
+ 			kfree(nvbo);
+ 			return ERR_PTR(-EINVAL);
+ 		}
++
++		/* Disable compression if suitable settings couldn't be found. */
++		if (nvbo->comp && !vmm->page[pi].comp) {
++			if (mmu->object.oclass >= NVIF_CLASS_MMU_GF100)
++				nvbo->kind = mmu->kind[nvbo->kind];
++			nvbo->comp = 0;
++		}
+ 		nvbo->page = vmm->page[pi].shift;
+ 	}
+ 
+--- a/nvkm/subdev/mmu/uvmm.c
++++ b/nvkm/subdev/mmu/uvmm.c
+@@ -396,7 +396,14 @@
+ 		.size = args->size,
+ 		.used = true,
+ 		.mapref = false,
+-		.no_comp = true,
++		/*
++		 * Userspace owns the PTE kind.  A compressible kind makes
++		 * gf100_vmm_valid() allocate tags from the framebuffer pool; a
++		 * plain kind is unaffected.  NVK needs this for Maxwell image
++		 * compression, and nouveau_bo_alloc() now selects a
++		 * comp-capable page for UVMM buffers.
++		 */
++		.no_comp = false,
+ 	};
+ 	struct nvkm_memory *memory;
+ 	void *argv = (void *)(uintptr_t)args->argv;
+--- a/nouveau_uvmm.c
++++ b/nouveau_uvmm.c
+@@ -85,6 +85,7 @@
+ 	u64 addr;
+ 	u64 range;
+ 	u8 kind;
++	u8 page_shift;
+ };
+ 
+ static int
+@@ -107,35 +108,35 @@
+ 
+ static int
+ nouveau_uvmm_vmm_get(struct nouveau_uvmm *uvmm,
+-		     u64 addr, u64 range)
++		     u64 addr, u64 range, u8 page_shift)
+ {
+ 	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
+ 
+-	return nvif_vmm_raw_get(vmm, addr, range, PAGE_SHIFT);
++	return nvif_vmm_raw_get(vmm, addr, range, page_shift);
+ }
+ 
+ static int
+ nouveau_uvmm_vmm_put(struct nouveau_uvmm *uvmm,
+-		     u64 addr, u64 range)
++		     u64 addr, u64 range, u8 page_shift)
+ {
+ 	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
+ 
+-	return nvif_vmm_raw_put(vmm, addr, range, PAGE_SHIFT);
++	return nvif_vmm_raw_put(vmm, addr, range, page_shift);
+ }
+ 
+ static int
+ nouveau_uvmm_vmm_unmap(struct nouveau_uvmm *uvmm,
+-		       u64 addr, u64 range, bool sparse)
++		       u64 addr, u64 range, u8 page_shift, bool sparse)
+ {
+ 	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
+ 
+-	return nvif_vmm_raw_unmap(vmm, addr, range, PAGE_SHIFT, sparse);
++	return nvif_vmm_raw_unmap(vmm, addr, range, page_shift, sparse);
+ }
+ 
+ static int
+ nouveau_uvmm_vmm_map(struct nouveau_uvmm *uvmm,
+ 		     u64 addr, u64 range,
+-		     u64 bo_offset, u8 kind,
++		     u8 page_shift, u64 bo_offset, u8 kind,
+ 		     struct nouveau_mem *mem)
+ {
+ 	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
+@@ -163,7 +164,7 @@
+ 		return -ENOSYS;
+ 	}
+ 
+-	return nvif_vmm_raw_map(vmm, addr, range, PAGE_SHIFT,
++	return nvif_vmm_raw_map(vmm, addr, range, page_shift,
+ 				&args, argc,
+ 				&mem->mem, bo_offset);
+ }
+@@ -182,8 +183,9 @@
+ {
+ 	u64 addr = uvma->va.va.addr;
+ 	u64 range = uvma->va.va.range;
++	u8 page_shift = uvma->page_shift;
+ 
+-	return nouveau_uvmm_vmm_put(to_uvmm(uvma), addr, range);
++	return nouveau_uvmm_vmm_put(to_uvmm(uvma), addr, range, page_shift);
+ }
+ 
+ static int
+@@ -193,9 +195,10 @@
+ 	u64 addr = uvma->va.va.addr;
+ 	u64 offset = uvma->va.gem.offset;
+ 	u64 range = uvma->va.va.range;
++	u8 page_shift = uvma->page_shift;
+ 
+ 	return nouveau_uvmm_vmm_map(to_uvmm(uvma), addr, range,
+-				    offset, uvma->kind, mem);
++				    page_shift, offset, uvma->kind, mem);
+ }
+ 
+ static int
+@@ -203,12 +206,14 @@
+ {
+ 	u64 addr = uvma->va.va.addr;
+ 	u64 range = uvma->va.va.range;
++	u8 page_shift = uvma->page_shift;
+ 	bool sparse = !!uvma->region;
+ 
+ 	if (drm_gpuva_invalidated(&uvma->va))
+ 		return 0;
+ 
+-	return nouveau_uvmm_vmm_unmap(to_uvmm(uvma), addr, range, sparse);
++	return nouveau_uvmm_vmm_unmap(to_uvmm(uvma), addr, range,
++				       page_shift, sparse);
+ }
+ 
+ static int
+@@ -501,7 +506,8 @@
+ 
+ 			if (vmm_get_range)
+ 				nouveau_uvmm_vmm_put(uvmm, vmm_get_start,
+-						     vmm_get_range);
++						     vmm_get_range,
++						     new->map->page_shift);
+ 			break;
+ 		}
+ 		case DRM_GPUVA_OP_REMAP: {
+@@ -538,7 +544,8 @@
+ 				u64 vmm_get_range = ustart - vmm_get_start;
+ 
+ 				nouveau_uvmm_vmm_put(uvmm, vmm_get_start,
+-						     vmm_get_range);
++						     vmm_get_range,
++						     uvma_from_va(va)->page_shift);
+ 			}
+ 			vmm_get_start = uend;
+ 			break;
+@@ -577,6 +584,47 @@
+ 	nouveau_uvmm_sm_prepare_unwind(uvmm, new, ops, last, NULL);
+ }
+ 
++static bool
++op_map_aligned_to_page_shift(const struct drm_gpuva_op_map *op, u8 page_shift)
++{
++	u64 non_page_bits = (1ULL << page_shift) - 1;
++
++	return (op->va.addr & non_page_bits) == 0 &&
++	       (op->va.range & non_page_bits) == 0 &&
++	       (op->gem.offset & non_page_bits) == 0;
++}
++
++static u8
++select_page_shift(struct nouveau_uvmm *uvmm, struct drm_gpuva_op_map *op)
++{
++	struct nouveau_bo *nvbo = nouveau_gem_object(op->gem.obj);
++	struct nouveau_mem *mem = nouveau_mem(nvbo->bo.resource);
++	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
++	int i;
++
++	/* Prefer the BO's page size (128K for compressed Maxwell buffers).
++	 * If the VA/offset cannot satisfy it, fall back to a smaller page size
++	 * that fits, preserving compatibility with older bind granularity.
++	 */
++	if (op_map_aligned_to_page_shift(op, nvbo->page))
++		return nvbo->page;
++
++	for (i = 0; i < vmm->page_nr; i++) {
++		if (vmm->page[i].shift >= nvbo->page)
++			continue;
++		if ((mem->mem.type & NVIF_MEM_VRAM) && !vmm->page[i].vram)
++			continue;
++		if ((mem->mem.type & NVIF_MEM_HOST) &&
++		    (!vmm->page[i].host || vmm->page[i].shift > PAGE_SHIFT))
++			continue;
++		if (op_map_aligned_to_page_shift(op, vmm->page[i].shift))
++			return vmm->page[i].shift;
++	}
++
++	pr_warn_once("nouveau: could not find an appropriate UVMM page size\n");
++	return PAGE_SHIFT;
++}
++
+ static int
+ op_map_prepare(struct nouveau_uvmm *uvmm,
+ 	       struct nouveau_uvma **puvma,
+@@ -592,6 +640,8 @@
+ 
+ 	uvma->region = args->region;
+ 	uvma->kind = args->kind;
++	uvma->page_shift = args->page_shift ? args->page_shift :
++		select_page_shift(uvmm, op);
+ 
+ 	drm_gpuva_map(&uvmm->base, &uvma->va, op);
+ 
+@@ -633,7 +683,8 @@
+ 
+ 			if (vmm_get_range) {
+ 				ret = nouveau_uvmm_vmm_get(uvmm, vmm_get_start,
+-							   vmm_get_range);
++							   vmm_get_range,
++							   new->map->page_shift);
+ 				if (ret) {
+ 					op_map_prepare_unwind(new->map);
+ 					goto unwind;
+@@ -648,6 +699,7 @@
+ 			struct uvmm_map_args remap_args = {
+ 				.kind = uvma_from_va(va)->kind,
+ 				.region = uvma_from_va(va)->region,
++				.page_shift = uvma_from_va(va)->page_shift,
+ 			};
+ 			u64 ustart = va->va.addr;
+ 			u64 urange = va->va.range;
+@@ -704,7 +756,8 @@
+ 				u64 vmm_get_range = ustart - vmm_get_start;
+ 
+ 				ret = nouveau_uvmm_vmm_get(uvmm, vmm_get_start,
+-							   vmm_get_range);
++							   vmm_get_range,
++							   uvma_from_va(va)->page_shift);
+ 				if (ret) {
+ 					op_unmap_prepare_unwind(va);
+ 					goto unwind;
+@@ -802,7 +855,8 @@
+ 	bool sparse = !!uvma->region;
+ 
+ 	if (!drm_gpuva_invalidated(u->va))
+-		nouveau_uvmm_vmm_unmap(to_uvmm(uvma), addr, range, sparse);
++		nouveau_uvmm_vmm_unmap(to_uvmm(uvma), addr, range,
++				       uvma->page_shift, sparse);
+ }
+ 
+ static void
+@@ -893,7 +947,8 @@
+ 				if (n)
+ 					end = n->va.addr;
+ 
+-				nouveau_uvmm_vmm_put(uvmm, addr, end - addr);
++				nouveau_uvmm_vmm_put(uvmm, addr, end - addr,
++						     uvma->page_shift);
+ 			}
+ 
+ 			nouveau_uvma_gem_put(uvma);
+--- a/nouveau_uvmm.h
++++ b/nouveau_uvmm.h
+@@ -33,6 +33,7 @@
+ 
+ 	struct nouveau_uvma_region *region;
+ 	u8 kind;
++	u8 page_shift;
+ };
+ 
+ #define uvmm_from_gpuvm(x) container_of((x), struct nouveau_uvmm, base)
+diff -ruN -x '*.orig' -x '*.rej' a/include/nvkm/engine/gr.h b/include/nvkm/engine/gr.h
+--- a/include/nvkm/engine/gr.h
++++ b/include/nvkm/engine/gr.h
+@@ -3,9 +3,28 @@
+ #define __NVKM_GR_H__
+ #include <core/engine.h>
+ 
++struct nvkm_gr_zcull_info {
++	__u32 width_align_pixels;
++	__u32 height_align_pixels;
++	__u32 pixel_squares_by_aliquots;
++	__u32 aliquot_total;
++	__u32 zcull_region_byte_multiplier;
++	__u32 zcull_region_header_size;
++	__u32 zcull_subregion_header_size;
++	__u32 subregion_count;
++	__u32 subregion_width_align_pixels;
++	__u32 subregion_height_align_pixels;
++
++	__u32 ctxsw_size;
++	__u32 ctxsw_align;
++};
++
+ struct nvkm_gr {
+ 	const struct nvkm_gr_func *func;
+ 	struct nvkm_engine engine;
++
++	struct nvkm_gr_zcull_info zcull_info;
++	bool has_zcull_info;
+ };
+ 
+ u64 nvkm_gr_units(struct nvkm_gr *);
+diff -ruN -x '*.orig' -x '*.rej' a/nvkm/engine/gr/gf100.c b/nvkm/engine/gr/gf100.c
+--- a/nvkm/engine/gr/gf100.c
++++ b/nvkm/engine/gr/gf100.c
+@@ -41,6 +41,8 @@
+ #include <nvif/if900d.h>
+ #include <nvif/unpack.h>
+ 
++static void gf100_gr_zcull_info(struct gf100_gr *gr);
++
+ /*******************************************************************************
+  * Zero Bandwidth Clear
+  ******************************************************************************/
+@@ -1828,6 +1830,44 @@
+ 	return 0;
+ }
+ 
++static void
++gf100_gr_zcull_info(struct gf100_gr *gr)
++{
++	struct nvkm_device *device = gr->base.engine.subdev.device;
++	struct nvkm_gr_zcull_info *z = &gr->base.zcull_info;
++	const u32 width_align = gr->tpc_total * 16;
++	bool enable;
++
++	/* The in-tree RM path only fills this on GSP firmware.  The same
++	 * register layout is used by GF100..GM2xx: gf100/gf117_gr_init_zcull()
++	 * programs NUM_ACTIVE_BANKS=4, and the region geometry follows the
++	 * TPC count.  Keep the non-GSP fallback opt-in outside Maxwell 1
++	 * until it has been validated on Fermi/Kepler.
++	 */
++	enable = nvkm_boolopt(device->cfgopt, "NvZcullInfo",
++			      device->chipset >= 0x110 && device->chipset <= 0x11f);
++	nvkm_info(&gr->base.engine.subdev,
++		  "ZCULL probe: chipset=%03x tpc=%u size=%u enable=%d\n",
++		  device->chipset, gr->tpc_total, gr->size_zcull, enable);
++	if (!enable || !gr->tpc_total)
++		return;
++
++	z->width_align_pixels = width_align;
++	z->height_align_pixels = 32;
++	z->pixel_squares_by_aliquots = 4 * 16 * 16;
++	z->aliquot_total = 5120;
++	z->zcull_region_byte_multiplier = 128;
++	z->zcull_region_header_size = 224;
++	z->zcull_subregion_header_size = 1344;
++	z->subregion_count = 16;
++	z->subregion_width_align_pixels = width_align;
++	z->subregion_height_align_pixels = 64;
++	z->ctxsw_size = gr->size_zcull;
++	z->ctxsw_align = 0;
++
++	gr->base.has_zcull_info = true;
++}
++
+ static int
+ gf100_gr_init_ctxctl_int(struct gf100_gr *gr)
+ {
+@@ -1888,8 +1928,11 @@
+ 		ret = gf100_gr_init_ctxctl_ext(gr);
+ 	else
+ 		ret = gf100_gr_init_ctxctl_int(gr);
++	if (ret)
++		return ret;
+ 
+-	return ret;
++	gf100_gr_zcull_info(gr);
++	return 0;
+ }
+ 
+ int
+diff -ruN -x '*.orig' -x '*.rej' a/nouveau_abi16.c b/nouveau_abi16.c
+--- a/nouveau_abi16.c
++++ b/nouveau_abi16.c
+@@ -356,6 +356,34 @@
+ }
+ 
+ int
++nouveau_abi16_ioctl_get_zcull_info(ABI16_IOCTL_ARGS)
++{
++	struct nouveau_drm *drm = nouveau_drm(dev);
++	struct nvkm_gr *gr = nvxx_gr(drm);
++	struct drm_nouveau_get_zcull_info *out = data;
++
++	if (gr && gr->has_zcull_info) {
++		const struct nvkm_gr_zcull_info *i = &gr->zcull_info;
++
++		out->width_align_pixels = i->width_align_pixels;
++		out->height_align_pixels = i->height_align_pixels;
++		out->pixel_squares_by_aliquots = i->pixel_squares_by_aliquots;
++		out->aliquot_total = i->aliquot_total;
++		out->zcull_region_byte_multiplier = i->zcull_region_byte_multiplier;
++		out->zcull_region_header_size = i->zcull_region_header_size;
++		out->zcull_subregion_header_size = i->zcull_subregion_header_size;
++		out->subregion_count = i->subregion_count;
++		out->subregion_width_align_pixels = i->subregion_width_align_pixels;
++		out->subregion_height_align_pixels = i->subregion_height_align_pixels;
++		out->ctxsw_size = i->ctxsw_size;
++		out->ctxsw_align = i->ctxsw_align;
++		return 0;
++	}
++
++	return -ENODEV;
++}
++
++int
+ nouveau_abi16_ioctl_channel_alloc(ABI16_IOCTL_ARGS)
+ {
+ 	struct drm_nouveau_channel_alloc *init = data;
+diff -ruN -x '*.orig' -x '*.rej' a/nouveau_abi16.h b/nouveau_abi16.h
+--- a/nouveau_abi16.h
++++ b/nouveau_abi16.h
+@@ -6,6 +6,7 @@
+ 	struct drm_device *dev, void *data, struct drm_file *file_priv
+ 
+ int nouveau_abi16_ioctl_getparam(ABI16_IOCTL_ARGS);
++int nouveau_abi16_ioctl_get_zcull_info(ABI16_IOCTL_ARGS);
+ int nouveau_abi16_ioctl_channel_alloc(ABI16_IOCTL_ARGS);
+ int nouveau_abi16_ioctl_channel_free(ABI16_IOCTL_ARGS);
+ int nouveau_abi16_ioctl_grobj_alloc(ABI16_IOCTL_ARGS);
+diff -ruN -x '*.orig' -x '*.rej' a/nouveau_drv.h b/nouveau_drv.h
+--- a/nouveau_drv.h
++++ b/nouveau_drv.h
+@@ -59,6 +59,28 @@
+ 
+ #include "uapi/drm/nouveau_drm.h"
+ 
++#ifndef DRM_NOUVEAU_GET_ZCULL_INFO
++struct drm_nouveau_get_zcull_info {
++	__u32 width_align_pixels;
++	__u32 height_align_pixels;
++	__u32 pixel_squares_by_aliquots;
++	__u32 aliquot_total;
++	__u32 zcull_region_byte_multiplier;
++	__u32 zcull_region_header_size;
++	__u32 zcull_subregion_header_size;
++	__u32 subregion_count;
++	__u32 subregion_width_align_pixels;
++	__u32 subregion_height_align_pixels;
++	__u32 ctxsw_size;
++	__u32 ctxsw_align;
++};
++
++#define DRM_NOUVEAU_GET_ZCULL_INFO 0x13
++#define DRM_IOCTL_NOUVEAU_GET_ZCULL_INFO \
++	DRM_IOR(DRM_COMMAND_BASE + DRM_NOUVEAU_GET_ZCULL_INFO, \
++		struct drm_nouveau_get_zcull_info)
++#endif
++
+ struct nouveau_channel;
+ struct platform_device;
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/nouveau_drm.c b/nouveau_drm.c
+--- a/nouveau_drm.c
++++ b/nouveau_drm.c
+@@ -1975,6 +1975,7 @@
+ 	DRM_IOCTL_DEF_DRV(NOUVEAU_GROBJ_ALLOC, nouveau_abi16_ioctl_grobj_alloc, DRM_RENDER_ALLOW),
+ 	DRM_IOCTL_DEF_DRV(NOUVEAU_NOTIFIEROBJ_ALLOC, nouveau_abi16_ioctl_notifierobj_alloc, DRM_RENDER_ALLOW),
+ 	DRM_IOCTL_DEF_DRV(NOUVEAU_GPUOBJ_FREE, nouveau_abi16_ioctl_gpuobj_free, DRM_RENDER_ALLOW),
++	DRM_IOCTL_DEF_DRV(NOUVEAU_GET_ZCULL_INFO, nouveau_abi16_ioctl_get_zcull_info, DRM_RENDER_ALLOW),
+ 	DRM_IOCTL_DEF_DRV(NOUVEAU_SVM_INIT, nouveau_svmm_init, DRM_RENDER_ALLOW),
+ 	DRM_IOCTL_DEF_DRV(NOUVEAU_SVM_BIND, nouveau_svmm_bind, DRM_RENDER_ALLOW),
+ 	DRM_IOCTL_DEF_DRV(NOUVEAU_GEM_NEW, nouveau_gem_ioctl_new, DRM_RENDER_ALLOW),
+diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/gr.h b/nvkm/subdev/gsp/rm/gr.h
+--- a/nvkm/subdev/gsp/rm/gr.h
++++ b/nvkm/subdev/gsp/rm/gr.h
+@@ -52,4 +52,5 @@
+ struct NV2080_CTRL_INTERNAL_ENGINE_CONTEXT_BUFFER_INFO;
+ void r535_gr_get_ctxbuf_info(struct r535_gr *, int i,
+ 			     struct NV2080_CTRL_INTERNAL_ENGINE_CONTEXT_BUFFER_INFO *);
++int r535_gr_get_zcull_info(struct r535_gr *, u32 ctxsw_size, u32 ctxsw_align);
+ #endif
+diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r535/gr.c b/nvkm/subdev/gsp/rm/r535/gr.c
+--- a/nvkm/subdev/gsp/rm/r535/gr.c
++++ b/nvkm/subdev/gsp/rm/r535/gr.c
+@@ -248,12 +248,47 @@
+ 	}
+ }
+ 
++int
++r535_gr_get_zcull_info(struct r535_gr *gr, u32 ctxsw_size, u32 ctxsw_align)
++{
++	NV2080_CTRL_GR_GET_ZCULL_INFO_PARAMS *info;
++	struct nvkm_subdev *subdev = &gr->base.engine.subdev;
++	struct nvkm_gsp *gsp = subdev->device->gsp;
++	struct nvkm_gr_zcull_info *z = &gr->base.zcull_info;
++
++	info = nvkm_gsp_rm_ctrl_rd(&gsp->internal.device.subdevice,
++				   NV2080_CTRL_CMD_GR_GET_ZCULL_INFO,
++				   sizeof(*info));
++	if (IS_ERR(info)) {
++		nvkm_debug(subdev, "GET_ZCULL_INFO failed: %d\n", PTR_ERR(info));
++		return 0;
++	}
++
++	z->width_align_pixels = info->widthAlignPixels;
++	z->height_align_pixels = info->heightAlignPixels;
++	z->pixel_squares_by_aliquots = info->pixelSquaresByAliquots;
++	z->aliquot_total = info->aliquotTotal;
++	z->zcull_region_byte_multiplier = info->zcullRegionByteMultiplier;
++	z->zcull_region_header_size = info->zcullRegionHeaderSize;
++	z->zcull_subregion_header_size = info->zcullSubregionHeaderSize;
++	z->subregion_count = info->subregionCount;
++	z->subregion_width_align_pixels = info->subregionWidthAlignPixels;
++	z->subregion_height_align_pixels = info->subregionHeightAlignPixels;
++	z->ctxsw_size = ctxsw_size;
++	z->ctxsw_align = ctxsw_align;
++
++	gr->base.has_zcull_info = true;
++	nvkm_gsp_rm_ctrl_done(&gsp->internal.device.subdevice, info);
++	return 0;
++}
++
+ static int
+ r535_gr_get_ctxbufs_info(struct r535_gr *gr)
+ {
+ 	NV2080_CTRL_INTERNAL_STATIC_GR_GET_CONTEXT_BUFFERS_INFO_PARAMS *info;
+ 	struct nvkm_subdev *subdev = &gr->base.engine.subdev;
+ 	struct nvkm_gsp *gsp = subdev->device->gsp;
++	u32 zcull_size, zcull_align;
+ 
+ 	info = nvkm_gsp_rm_ctrl_rd(&gsp->internal.device.subdevice,
+ 				   NV2080_CTRL_CMD_INTERNAL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO,
+@@ -261,11 +296,17 @@
+ 	if (WARN_ON(IS_ERR(info)))
+ 		return PTR_ERR(info);
+ 
++	zcull_size = info->engineContextBuffersInfo[0]
++		.engine[NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID_GRAPHICS_ZCULL].size;
++	zcull_align = info->engineContextBuffersInfo[0]
++		.engine[NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID_GRAPHICS_ZCULL].alignment;
++
+ 	for (int i = 0; i < ARRAY_SIZE(info->engineContextBuffersInfo[0].engine); i++)
+ 		r535_gr_get_ctxbuf_info(gr, i, &info->engineContextBuffersInfo[0].engine[i]);
+ 
+ 	nvkm_gsp_rm_ctrl_done(&gsp->internal.device.subdevice, info);
+-	return 0;
++
++	return r535_gr_get_zcull_info(gr, zcull_size, zcull_align);
+ }
+ 
+ int
+diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r535/nvrm/gr.h b/nvkm/subdev/gsp/rm/r535/nvrm/gr.h
+--- a/nvkm/subdev/gsp/rm/r535/nvrm/gr.h
++++ b/nvkm/subdev/gsp/rm/r535/nvrm/gr.h
+@@ -10,6 +10,21 @@
+ 
+ #define NV2080_CTRL_CMD_INTERNAL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO (0x20800a32) /* finn: Evaluated from "(FINN_NV20_SUBDEVICE_0_INTERNAL_INTERFACE_ID << 8) | NV2080_CTRL_INTERNAL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO_PARAMS_MESSAGE_ID" */
+ 
++#define NV2080_CTRL_CMD_GR_GET_ZCULL_INFO (0x20801206U)
++
++typedef struct NV2080_CTRL_GR_GET_ZCULL_INFO_PARAMS {
++    NvU32 widthAlignPixels;
++    NvU32 heightAlignPixels;
++    NvU32 pixelSquaresByAliquots;
++    NvU32 aliquotTotal;
++    NvU32 zcullRegionByteMultiplier;
++    NvU32 zcullRegionHeaderSize;
++    NvU32 zcullSubregionHeaderSize;
++    NvU32 subregionCount;
++    NvU32 subregionWidthAlignPixels;
++    NvU32 subregionHeightAlignPixels;
++} NV2080_CTRL_GR_GET_ZCULL_INFO_PARAMS;
++
+ #define NV2080_CTRL_INTERNAL_GR_MAX_ENGINES         8
+ 
+ #define NV2080_CTRL_INTERNAL_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID_COUNT 0x19
+diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gsp/rm/r570/gr.c
+--- a/nvkm/subdev/gsp/rm/r570/gr.c
++++ b/nvkm/subdev/gsp/rm/r570/gr.c
+@@ -169,6 +169,7 @@
+ 	NV2080_CTRL_INTERNAL_STATIC_GR_GET_CONTEXT_BUFFERS_INFO_PARAMS *info;
+ 	struct nvkm_subdev *subdev = &gr->base.engine.subdev;
+ 	struct nvkm_gsp *gsp = subdev->device->gsp;
++	u32 zcull_size, zcull_align;
+ 
+ 	info = nvkm_gsp_rm_ctrl_rd(&gsp->internal.device.subdevice,
+ 				   NV2080_CTRL_CMD_INTERNAL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO,
+@@ -176,11 +177,17 @@
+ 	if (WARN_ON(IS_ERR(info)))
+ 		return PTR_ERR(info);
+ 
++	zcull_size = info->engineContextBuffersInfo[0]
++		.engine[NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID_GRAPHICS_ZCULL].size;
++	zcull_align = info->engineContextBuffersInfo[0]
++		.engine[NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID_GRAPHICS_ZCULL].alignment;
++
+ 	for (int i = 0; i < ARRAY_SIZE(info->engineContextBuffersInfo[0].engine); i++)
+ 		r535_gr_get_ctxbuf_info(gr, i, &info->engineContextBuffersInfo[0].engine[i]);
+ 
+ 	nvkm_gsp_rm_ctrl_done(&gsp->internal.device.subdevice, info);
+-	return 0;
++
++	return r535_gr_get_zcull_info(gr, zcull_size, zcull_align);
+ }
+ 
+ const struct nvkm_rm_api_gr
+--- a/nouveau_uvmm.c
++++ b/nouveau_uvmm.c
+@@ -625,12 +625,24 @@
+ 	return PAGE_SHIFT;
+ }
+ 
++static bool
++nouveau_uvmm_page_is_comp(struct nvif_vmm *vmm, u8 shift)
++{
++	int i;
++
++	for (i = 0; i < vmm->page_nr; i++)
++		if (vmm->page[i].shift == shift)
++			return vmm->page[i].comp;
++	return false;
++}
++
+ static int
+ op_map_prepare(struct nouveau_uvmm *uvmm,
+ 	       struct nouveau_uvma **puvma,
+ 	       struct drm_gpuva_op_map *op,
+ 	       struct uvmm_map_args *args)
+ {
++	struct nvif_mmu *mmu = uvmm->vmm.cli ? &uvmm->vmm.cli->mmu : NULL;
+ 	struct nouveau_uvma *uvma;
+ 	int ret;
+ 
+@@ -643,6 +655,19 @@
+ 	uvma->page_shift = args->page_shift ? args->page_shift :
+ 		select_page_shift(uvmm, op);
+ 
++	/* A compressed kind can only be mapped through a comp-capable page.
++	 * select_page_shift() falls back to a smaller page for misaligned
++	 * VA/offsets; reject that instead of letting gf100_vmm_valid() fail
++	 * the map after the GPUVA has been registered.
++	 */
++	if (mmu && args->kind && args->kind < mmu->kind_nr &&
++	    mmu->kind[args->kind] != mmu->kind_inv &&
++	    mmu->kind[args->kind] != args->kind &&
++	    !nouveau_uvmm_page_is_comp(&uvmm->vmm.vmm, uvma->page_shift)) {
++		nouveau_uvma_free(uvma);
++		return -EINVAL;
++	}
++
+ 	drm_gpuva_map(&uvmm->base, &uvma->va, op);
+ 
+ 	/* Keep a reference until this uvma is destroyed. */
+--- a/nouveau_bo.c
++++ b/nouveau_bo.c
+@@ -284,6 +284,13 @@
+ 			    (!vmm->page[i].host || vmm->page[i].shift > PAGE_SHIFT))
+ 				continue;
+ 
++			/* A compressed BO must be at least as large as the
++			 * compressed page; otherwise the VMM cannot map it.
++			 */
++			if (vmm->page[i].comp &&
++			    *size < (1ULL << vmm->page[i].shift))
++				continue;
++
+ 			/* Select this page size if it's the first that supports
+ 			 * the potential memory domains, or when it's compatible
+ 			 * with the requested compression settings.
+@@ -324,6 +331,13 @@
+ 			    (!vmm->page[i].host || vmm->page[i].shift > PAGE_SHIFT))
+ 				continue;
+ 
++			/* A compressed BO must be at least as large as the
++			 * compressed page; otherwise the VMM cannot map it.
++			 */
++			if (vmm->page[i].comp &&
++			    *size < (1ULL << vmm->page[i].shift))
++				continue;
++
+ 			/* Select this page size if it's the first that supports
+ 			 * the potential memory domains, or when it's compatible
+ 			 * with the requested compression settings.
+--- a/nouveau_abi16.c
++++ b/nouveau_abi16.c
+@@ -43,6 +43,8 @@
+  * whether compressible PTE kinds can be mapped through UVMM.
+  */
+ #define NOUVEAU_GETPARAM_NVK_COMPRESSION 0x1000
++/* Comp-capable VRAM page shift (log2), or 0 when the GPU has none. */
++#define NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT 0x1001
+ 
+ static struct nouveau_abi16 *
+ nouveau_abi16(struct drm_file *file_priv)
+@@ -257,6 +259,23 @@
+ 	return nvif_mclass(&device->object, dmas) < 0 ? NV50_DMA_IB_MAX : 0;
+ }
+ 
++static u8
++getparam_comp_page_shift(struct nouveau_cli *cli)
++{
++	struct nvif_vmm *vmm = &cli->vmm.vmm;
++	u8 shift = 0;
++	int i;
++
++	for (i = 0; i < vmm->page_nr; i++) {
++		if (!vmm->page[i].comp || !vmm->page[i].vram)
++			continue;
++		if (vmm->page[i].shift > shift)
++			shift = vmm->page[i].shift;
++	}
++
++	return shift;
++}
++
+ int
+ nouveau_abi16_ioctl_getparam(ABI16_IOCTL_ARGS)
+ {
+@@ -347,6 +366,15 @@
+ 	case NOUVEAU_GETPARAM_NVK_COMPRESSION:
+ 		getparam->value = 1;
+ 		break;
++	/*
++	 * Local extension: the alignment userspace must use to keep a
++	 * compressed PTE kind.  A compressed map whose VA/offset do not
++	 * satisfy this shift falls back to a non-comp-capable page and is
++	 * rejected by nouveau_uvmm.c.  Zero means the GPU has no comp page.
++	 */
++	case NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT:
++		getparam->value = getparam_comp_page_shift(cli);
++		break;
+ 	default:
+ 		NV_PRINTK(dbg, cli, "unknown parameter %lld\n", getparam->param);
+ 		return -EINVAL;
+diff -ruN -x '*.orig' -x '*.rej' a/include/nvkm/subdev/clk.h b/include/nvkm/subdev/clk.h
+--- a/include/nvkm/subdev/clk.h
++++ b/include/nvkm/subdev/clk.h
+@@ -95,6 +95,7 @@
+ 
+ 	int pwrsrc;
+ 	int pstate; /* current */
++	struct nvkm_cstate *cstate; /* cstate applied for pstate */
+ 	int ustate_ac; /* user-requested (-1 disabled, -2 perfmon) */
+ 	int ustate_dc; /* user-requested (-1 disabled, -2 perfmon) */
+ 	int astate; /* perfmon adjustment (base) */
+diff -ruN -x '*.orig' -x '*.rej' a/nouveau_drm.c b/nouveau_drm.c
+--- a/nouveau_drm.c
++++ b/nouveau_drm.c
+@@ -835,6 +835,131 @@
+ }
+ static DEVICE_ATTR_RO(gpu_busy_signals);
+ 
++static u32 nouveau_dynclk_core_max(struct nvkm_pstate *);
++
++static struct nvkm_pstate *
++nouveau_current_pstate(struct nvkm_clk *clk)
++{
++	struct nvkm_pstate *pstate;
++	int idx = 0;
++
++	if (!clk || clk->pstate < 0)
++		return NULL;
++
++	list_for_each_entry(pstate, &clk->states, head) {
++		if (idx++ == clk->pstate)
++			return pstate;
++	}
++
++	return NULL;
++}
++
++static int
++nouveau_gpc_clock_scale(struct nvkm_clk *clk, int freq)
++{
++	const struct nvkm_domain *domain;
++
++	if (freq <= 0)
++		return freq;
++
++	/* cstate->domain[gpc] and the GPC PLL readback use the domain
++	 * divider (mdiv 2000 on GF100/GK104/GM10x, 1000 on GK20A);
++	 * convert the value to core kHz.
++	 */
++	for (domain = clk->domains; domain->name != nv_clk_src_max; domain++) {
++		if (domain->name == nv_clk_src_gpc && domain->mdiv >= 1000)
++			return freq / (domain->mdiv / 1000);
++	}
++
++	return freq;
++}
++
++static int
++nouveau_gpc_clock_read(struct nouveau_drm *drm)
++{
++	struct nvkm_device *device = nvxx_device(drm);
++
++	if (!device->clk)
++		return 0;
++
++	return nouveau_gpc_clock_scale(device->clk,
++				       nvkm_clk_read(device->clk, nv_clk_src_gpc));
++}
++
++static ssize_t
++gpu_clock_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct nouveau_drm *drm = dev_get_drvdata(dev);
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
++	struct nvkm_pstate *pstate;
++	int gpc, mem;
++
++	if (!clk)
++		return -ENODEV;
++	if (pm_runtime_suspended(dev))
++		return sysfs_emit(buf, "gpc:0 mem:0\n");
++
++	/* Report the cstate the governor actually applied (or the pstate's
++	 * highest cstate before the first program).  gpu_clock_measured
++	 * keeps the raw PLL readback.
++	 */
++	if (clk->pstate >= 0 && clk->cstate) {
++		gpc = nouveau_gpc_clock_scale(clk,
++					      clk->cstate->domain[nv_clk_src_gpc]);
++	} else if ((pstate = nouveau_current_pstate(clk))) {
++		gpc = nouveau_gpc_clock_scale(clk,
++					      nouveau_dynclk_core_max(pstate));
++	} else {
++		gpc = nouveau_gpc_clock_read(drm);
++	}
++	mem = nvkm_clk_read(clk, nv_clk_src_mem);
++	return sysfs_emit(buf, "gpc:%d mem:%d\n", max(gpc, 0), max(mem, 0));
++}
++static DEVICE_ATTR_RO(gpu_clock);
++
++static ssize_t
++gpu_clock_measured_show(struct device *dev, struct device_attribute *attr,
++			char *buf)
++{
++	struct nouveau_drm *drm = dev_get_drvdata(dev);
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
++	int gpc, mem;
++
++	if (!clk)
++		return -ENODEV;
++	if (pm_runtime_suspended(dev))
++		return sysfs_emit(buf, "gpc:0 mem:0\n");
++
++	gpc = nouveau_gpc_clock_read(drm);
++	mem = nvkm_clk_read(clk, nv_clk_src_mem);
++	return sysfs_emit(buf, "gpc:%d mem:%d\n", max(gpc, 0), max(mem, 0));
++}
++static DEVICE_ATTR_RO(gpu_clock_measured);
++
++static ssize_t
++gpu_pstate_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct nouveau_drm *drm = dev_get_drvdata(dev);
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
++	struct nvkm_pstate *pstate;
++
++	if (!clk || clk->pstate < 0)
++		return -ENODEV;
++
++	/* clk->pstate is the list index; expose the VBIOS state ID used by
++	 * the debugfs pstate node (for example 0f, not 02).
++	 */
++	pstate = nouveau_current_pstate(clk);
++	if (!pstate)
++		return -ENODEV;
++
++	return sysfs_emit(buf, "%02x\n", pstate->pstate);
++}
++static DEVICE_ATTR_RO(gpu_pstate);
++
+ static ssize_t
+ mem_info_vram_total_show(struct device *dev, struct device_attribute *attr, char *buf)
+ {
+@@ -861,6 +986,9 @@
+ 	&dev_attr_gpu_busy_percent.attr,
+ 	&dev_attr_gpu_busy_detail.attr,
+ 	&dev_attr_gpu_busy_signals.attr,
++	&dev_attr_gpu_clock.attr,
++	&dev_attr_gpu_clock_measured.attr,
++	&dev_attr_gpu_pstate.attr,
+ 	&dev_attr_mem_info_vram_total.attr,
+ 	&dev_attr_mem_info_vram_used.attr,
+ 	NULL,
+@@ -1677,8 +1805,9 @@
+ 		 */
+ 		if (drm->dynclk_pstate == high->pstate &&
+ 		    power_supply_is_system_supplied() != 0) {
+-			u32 want = nouveau_dynclk_core_max(high);
+-			int core = nvkm_clk_read(clk, nv_clk_src_gpc);
++			u32 want = nouveau_gpc_clock_scale(clk,
++							   nouveau_dynclk_core_max(high));
++			int core = nouveau_gpc_clock_read(drm);
+ 
+ 			if (core > 0 && want &&
+ 			    core < want * NOUVEAU_DYNCLK_HEAL_PCT / 100)
+diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
+--- a/nvkm/subdev/clk/base.c
++++ b/nvkm/subdev/clk/base.c
+@@ -421,6 +421,8 @@
+ 	if (ret == 0) {
+ 		ret = clk->func->prog(clk);
+ 		clk->func->tidy(clk);
++		if (ret == 0)
++			clk->cstate = cstate;
+ 	}
+ 
+ 	if (volt) {
+@@ -934,6 +936,7 @@
+ {
+ 	struct nvkm_clk *clk = nvkm_clk(subdev);
+ 	flush_work(&clk->work);
++	clk->cstate = NULL;
+ 	if (clk->func->fini)
+ 		clk->func->fini(clk);
+ 	return 0;
+@@ -1000,6 +1003,7 @@
+ 	clk->temp = 90; /* reasonable default value */
+ 	nvkm_pstate_calc(clk, true);
+ 	clk->pstate = -1;
++	clk->cstate = NULL;
+ 	return 0;
+ }
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/clk/gk104.c b/nvkm/subdev/clk/gk104.c
+--- a/nvkm/subdev/clk/gk104.c
++++ b/nvkm/subdev/clk/gk104.c
+@@ -67,6 +67,7 @@
+ 	u32 M = (coef & 0x000000ff) >> 0;
+ 	u32 sclk;
+ 	u16 fN = 0xf000;
++	bool sdm = false;
+ 
+ 	if (!(ctrl & 0x00000001))
+ 		return 0;
+@@ -90,6 +91,12 @@
+ 	case 0x137040:
+ 	case 0x1370e0:
+ 		sclk = read_div(clk, (pll & 0xff) / 0x20, 0x137120, 0x137140);
++		/* The GPCPLL feedback divider has a sigma-delta fractional
++		 * part in CFG2[7:0], active only while DVFS1[28] (EN_SDM) is
++		 * set.  CFG2[7:0] is a signed value centred on -16, so the
++		 * effective divider is N + (sdm + 16) / 32.
++		 */
++		sdm = !!(nvkm_rd32(device, pll + 0x14) & 0x10000000);
+ 		break;
+ 	default:
+ 		return 0;
+@@ -98,7 +105,13 @@
+ 	if (P == 0)
+ 		P = 1;
+ 
+-	sclk = (sclk * N) + (((u16)(fN + 4096) * sclk) >> 13);
++	if (sdm) {
++		s32 frac = (s8)nvkm_rd32(device, pll + 0x0c);
++
++		sclk = (sclk * N) + (((frac + 16) * sclk) / 32);
++	} else {
++		sclk = (sclk * N) + (((u16)(fN + 4096) * sclk) >> 13);
++	}
+ 	return sclk / (M * P);
+ }
+ 
+--- a/nouveau_drm.c
++++ b/nouveau_drm.c
+@@ -97,6 +97,7 @@
+ #define NOUVEAU_DYNCLK_UP_BUSY		20	/* % GR or CE */
+ #define NOUVEAU_DYNCLK_IDLE_MS		6000
+ #define NOUVEAU_DYNCLK_HEAL_PCT		85
++#define NOUVEAU_DYNCLK_KICK_MS		400	/* first-submit ramp window */
+ #define NOUVEAU_DYNCLK_TEMP_HIGH	92	/* degrees C */
+ #define NOUVEAU_DYNCLK_TEMP_LOW		87	/* degrees C */
+ #define NOUVEAU_DYNCLK_HF_CLOCK		135000	/* kHz pixel clock */
+@@ -1608,6 +1609,30 @@
+ 	return false;
+ }
+ 
++void
++nouveau_dynclk_kick(struct nouveau_drm *drm)
++{
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_pstate *high;
++
++	if (!nouveau_dynclk_enabled(drm))
++		return;
++	if (pm_runtime_suspended(drm->dev->dev))
++		return;
++
++	high = nouveau_dynclk_high(device->clk);
++	if (!high || READ_ONCE(drm->dynclk_pstate) == high->pstate)
++		return;
++
++	/* A submit arrived while the governor is parked at the low state.
++	 * Sample immediately and keep the top state for a short window so
++	 * a burst of short jobs does not fall back between polls.
++	 */
++	drm->dynclk_boost_until = jiffies +
++		msecs_to_jiffies(NOUVEAU_DYNCLK_KICK_MS);
++	schedule_delayed_work(&drm->dynclk_work, 0);
++}
++
+ static void
+ nouveau_clk_resume_work(struct work_struct *work)
+ {
+--- a/nouveau_drv.h
++++ b/nouveau_drv.h
+@@ -366,6 +366,7 @@
+ int nouveau_pmops_suspend(struct device *);
+ int nouveau_pmops_resume(struct device *);
+ bool nouveau_pmops_runtime(void);
++void nouveau_dynclk_kick(struct nouveau_drm *);
+ 
+ #include <nvkm/core/tegra.h>
+ 
+--- a/nouveau_exec.c
++++ b/nouveau_exec.c
+@@ -379,6 +379,11 @@
+ 	if (unlikely(atomic_read(&chan->killed)))
+ 		return nouveau_abi16_put(abi16, -ENODEV);
+ 
++	/* Ramp the dynamic pstate before the first push, not after the
++	 * next 250 ms poll; short jobs otherwise start on the low state.
++	 */
++	nouveau_dynclk_kick(nouveau_drm(dev));
++
+ 	if (chan->user.oclass < NV50_CHANNEL_GPFIFO)
+ 		return nouveau_abi16_put(abi16, -ENOSYS);
+ 
+--- a/nouveau_sched.h
++++ b/nouveau_sched.h
+@@ -31,6 +31,7 @@
+ 
+ 	enum dma_resv_usage resv_usage;
+ 	bool sync;
++	bool transfer_sync; /* take ownership of in_sync.s/out_sync.s */
+ 
+ 	struct {
+ 		struct drm_nouveau_sync *s;
+--- a/nouveau_sched.c
++++ b/nouveau_sched.c
+@@ -45,12 +45,14 @@
+ 		if (job->sync)
+ 			return -EINVAL;
+ 
+-		job->in_sync.data = kmemdup(args->in_sync.s,
+-					 sizeof(*args->in_sync.s) *
+-					 args->in_sync.count,
+-					 GFP_KERNEL);
+-		if (!job->in_sync.data)
+-			return -ENOMEM;
++		if (!args->transfer_sync) {
++			job->in_sync.data = kmemdup(args->in_sync.s,
++						 sizeof(*args->in_sync.s) *
++						 args->in_sync.count,
++						 GFP_KERNEL);
++			if (!job->in_sync.data)
++				return -ENOMEM;
++		}
+ 	}
+ 
+ 	job->out_sync.count = args->out_sync.count;
+@@ -60,13 +62,15 @@
+ 			goto err_free_in_sync;
+ 		}
+ 
+-		job->out_sync.data = kmemdup(args->out_sync.s,
+-					  sizeof(*args->out_sync.s) *
+-					  args->out_sync.count,
+-					  GFP_KERNEL);
+-		if (!job->out_sync.data) {
+-			ret = -ENOMEM;
+-			goto err_free_in_sync;
++		if (!args->transfer_sync) {
++			job->out_sync.data = kmemdup(args->out_sync.s,
++						  sizeof(*args->out_sync.s) *
++						  args->out_sync.count,
++						  GFP_KERNEL);
++			if (!job->out_sync.data) {
++				ret = -ENOMEM;
++				goto err_free_in_sync;
++			}
+ 		}
+ 
+ 		job->out_sync.objs = kcalloc(job->out_sync.count,
+@@ -92,6 +96,14 @@
+ 	if (ret)
+ 		goto err_free_chains;
+ 
++	/* Ownership transfer is the last step: on any earlier failure the
++	 * caller still owns its buffers and the job only frees its copies.
++	 */
++	if (args->transfer_sync) {
++		job->in_sync.data = args->in_sync.s;
++		job->out_sync.data = args->out_sync.s;
++	}
++
+ 	job->state = NOUVEAU_JOB_INITIALIZED;
+ 
+ 	return 0;
+@@ -131,8 +143,8 @@
+ void
+ nouveau_job_free(struct nouveau_job *job)
+ {
+-	kfree(job->in_sync.data);
+-	kfree(job->out_sync.data);
++	kvfree(job->in_sync.data);
++	kvfree(job->out_sync.data);
+ 	kfree(job->out_sync.objs);
+ 	kfree(job->out_sync.chains);
+ }
+--- a/nouveau_exec.c
++++ b/nouveau_exec.c
+@@ -173,7 +173,7 @@
+ 	nouveau_job_free(job);
+ 
+ 	kfree(exec_job->fence);
+-	kfree(exec_job->push.s);
++	kvfree(exec_job->push.s);
+ 	kfree(exec_job);
+ }
+ 
+@@ -225,14 +225,11 @@
+ 
+ 	job->push.count = __args->push.count;
+ 	if (__args->push.count) {
+-		job->push.s = kmemdup(__args->push.s,
+-				      sizeof(*__args->push.s) *
+-				      __args->push.count,
+-				      GFP_KERNEL);
+-		if (!job->push.s) {
+-			ret = -ENOMEM;
+-			goto err_free_job;
+-		}
++		/* The ucopy buffer is handed to the job; the ioctl frees it
++		 * through nouveau_exec_ufree() only when it is still owned.
++		 */
++		job->push.s = __args->push.s;
++		__args->push.s = NULL;
+ 	}
+ 
+ 	args.file_priv = __args->file_priv;
+@@ -248,6 +245,7 @@
+ 	args.out_sync.count = __args->out_sync.count;
+ 	args.out_sync.s = __args->out_sync.s;
+ 
++	args.transfer_sync = true;
+ 	args.ops = &nouveau_exec_job_ops;
+ 	args.resv_usage = DMA_RESV_USAGE_WRITE;
+ 
+@@ -255,11 +253,14 @@
+ 	if (ret)
+ 		goto err_free_pushs;
+ 
++	/* nouveau_job_init() took ownership of the sync arrays. */
++	__args->in_sync.s = NULL;
++	__args->out_sync.s = NULL;
++
+ 	return 0;
+ 
+ err_free_pushs:
+-	kfree(job->push.s);
+-err_free_job:
++	kvfree(job->push.s);
+ 	kfree(job);
+ 	*pjob = NULL;
+ 
+--- a/nouveau_uvmm.c
++++ b/nouveau_uvmm.c
+@@ -1705,6 +1705,7 @@
+ 	args.out_sync.s = __args->out_sync.s;
+ 
+ 	args.sync = !(__args->flags & DRM_NOUVEAU_VM_BIND_RUN_ASYNC);
++	args.transfer_sync = true;
+ 	args.ops = &nouveau_bind_job_ops;
+ 	args.resv_usage = DMA_RESV_USAGE_BOOKKEEP;
+ 
+@@ -1712,6 +1713,10 @@
+ 	if (ret)
+ 		goto err_free;
+ 
++	/* nouveau_job_init() took ownership of the sync arrays. */
++	__args->in_sync.s = NULL;
++	__args->out_sync.s = NULL;
++
+ 	*pjob = job;
+ 	return 0;
+ 
+--- a/nouveau_uvmm.h
++++ b/nouveau_uvmm.h
+@@ -49,6 +49,7 @@
+ 
+ 	/* struct bind_job_op */
+ 	struct list_head ops;
++	struct bind_job_op *ops_array;
+ };
+ 
+ struct nouveau_uvmm_bind_job_args {
+--- a/nouveau_uvmm.c
++++ b/nouveau_uvmm.c
+@@ -41,7 +41,6 @@
+ #define list_for_each_op(_op, _ops) list_for_each_entry(_op, _ops, entry)
+ #define list_for_each_op_from_reverse(_op, _ops) \
+ 	list_for_each_entry_from_reverse(_op, _ops, entry)
+-#define list_for_each_op_safe(_op, _n, _ops) list_for_each_entry_safe(_op, _n, _ops, entry)
+ 
+ enum vm_bind_op {
+ 	OP_MAP = DRM_NOUVEAU_VM_BIND_OP_MAP,
+@@ -1046,14 +1045,9 @@
+ {
+ 	struct nouveau_uvmm_bind_job *job =
+ 		container_of(kref, struct nouveau_uvmm_bind_job, kref);
+-	struct bind_job_op *op, *next;
+-
+-	list_for_each_op_safe(op, next, &job->ops) {
+-		list_del(&op->entry);
+-		kfree(op);
+-	}
+ 
+ 	nouveau_job_free(&job->base);
++	kfree(job->ops_array);
+ 	kfree(job);
+ }
+ 
+@@ -1624,16 +1618,9 @@
+ 	.free = nouveau_uvmm_bind_job_cleanup,
+ };
+ 
+-static int
+-bind_job_op_from_uop(struct bind_job_op **pop,
+-		     struct drm_nouveau_vm_bind_op *uop)
++static void
++bind_job_op_init(struct bind_job_op *op, struct drm_nouveau_vm_bind_op *uop)
+ {
+-	struct bind_job_op *op;
+-
+-	op = *pop = kzalloc(sizeof(*op), GFP_KERNEL);
+-	if (!op)
+-		return -ENOMEM;
+-
+ 	switch (uop->op) {
+ 	case OP_MAP:
+ 		op->op = uop->flags & DRM_NOUVEAU_VM_BIND_SPARSE ?
+@@ -1653,19 +1640,6 @@
+ 	op->va.range = uop->range;
+ 	op->gem.handle = uop->handle;
+ 	op->gem.offset = uop->bo_offset;
+-
+-	return 0;
+-}
+-
+-static void
+-bind_job_ops_free(struct list_head *ops)
+-{
+-	struct bind_job_op *op, *next;
+-
+-	list_for_each_op_safe(op, next, ops) {
+-		list_del(&op->entry);
+-		kfree(op);
+-	}
+ }
+ 
+ static int
+@@ -1683,11 +1657,18 @@
+ 
+ 	INIT_LIST_HEAD(&job->ops);
+ 
+-	for (i = 0; i < __args->op.count; i++) {
+-		ret = bind_job_op_from_uop(&op, &__args->op.s[i]);
+-		if (ret)
++	if (__args->op.count) {
++		job->ops_array = kcalloc(__args->op.count,
++					 sizeof(*job->ops_array), GFP_KERNEL);
++		if (!job->ops_array) {
++			ret = -ENOMEM;
+ 			goto err_free;
++		}
++	}
+ 
++	for (i = 0; i < __args->op.count; i++) {
++		op = &job->ops_array[i];
++		bind_job_op_init(op, &__args->op.s[i]);
+ 		list_add_tail(&op->entry, &job->ops);
+ 	}
+ 
+@@ -1721,7 +1702,7 @@
+ 	return 0;
+ 
+ err_free:
+-	bind_job_ops_free(&job->ops);
++	kfree(job->ops_array);
+ 	kfree(job);
+ 	*pjob = NULL;
+ 

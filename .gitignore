@@ -15,6 +15,9 @@ testing/*.raw
 testing/nvidia_full_reclock_trace.txt
 testing/nvidia_reclock_full.raw
 
+# Mesa companion patch queue (pinned tarball and build trees)
+mesa/upstream/
+
 # Local diagnostic reports, scratch, and binary driver analysis
 scratch/
 tmp/

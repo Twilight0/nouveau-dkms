@@ -1,0 +1,107 @@
+# Universal: allocate VM_BIND ops as one array, not one kzalloc per op
+--- a/nouveau_uvmm.h
++++ b/nouveau_uvmm.h
+@@ -49,6 +49,7 @@
+ 
+ 	/* struct bind_job_op */
+ 	struct list_head ops;
++	struct bind_job_op *ops_array;
+ };
+ 
+ struct nouveau_uvmm_bind_job_args {
+--- a/nouveau_uvmm.c
++++ b/nouveau_uvmm.c
+@@ -41,7 +41,6 @@
+ #define list_for_each_op(_op, _ops) list_for_each_entry(_op, _ops, entry)
+ #define list_for_each_op_from_reverse(_op, _ops) \
+ 	list_for_each_entry_from_reverse(_op, _ops, entry)
+-#define list_for_each_op_safe(_op, _n, _ops) list_for_each_entry_safe(_op, _n, _ops, entry)
+ 
+ enum vm_bind_op {
+ 	OP_MAP = DRM_NOUVEAU_VM_BIND_OP_MAP,
+@@ -1046,14 +1045,9 @@
+ {
+ 	struct nouveau_uvmm_bind_job *job =
+ 		container_of(kref, struct nouveau_uvmm_bind_job, kref);
+-	struct bind_job_op *op, *next;
+-
+-	list_for_each_op_safe(op, next, &job->ops) {
+-		list_del(&op->entry);
+-		kfree(op);
+-	}
+ 
+ 	nouveau_job_free(&job->base);
++	kfree(job->ops_array);
+ 	kfree(job);
+ }
+ 
+@@ -1624,16 +1618,9 @@
+ 	.free = nouveau_uvmm_bind_job_cleanup,
+ };
+ 
+-static int
+-bind_job_op_from_uop(struct bind_job_op **pop,
+-		     struct drm_nouveau_vm_bind_op *uop)
++static void
++bind_job_op_init(struct bind_job_op *op, struct drm_nouveau_vm_bind_op *uop)
+ {
+-	struct bind_job_op *op;
+-
+-	op = *pop = kzalloc(sizeof(*op), GFP_KERNEL);
+-	if (!op)
+-		return -ENOMEM;
+-
+ 	switch (uop->op) {
+ 	case OP_MAP:
+ 		op->op = uop->flags & DRM_NOUVEAU_VM_BIND_SPARSE ?
+@@ -1653,19 +1640,6 @@
+ 	op->va.range = uop->range;
+ 	op->gem.handle = uop->handle;
+ 	op->gem.offset = uop->bo_offset;
+-
+-	return 0;
+-}
+-
+-static void
+-bind_job_ops_free(struct list_head *ops)
+-{
+-	struct bind_job_op *op, *next;
+-
+-	list_for_each_op_safe(op, next, ops) {
+-		list_del(&op->entry);
+-		kfree(op);
+-	}
+ }
+ 
+ static int
+@@ -1683,11 +1657,18 @@
+ 
+ 	INIT_LIST_HEAD(&job->ops);
+ 
+-	for (i = 0; i < __args->op.count; i++) {
+-		ret = bind_job_op_from_uop(&op, &__args->op.s[i]);
+-		if (ret)
++	if (__args->op.count) {
++		job->ops_array = kcalloc(__args->op.count,
++					 sizeof(*job->ops_array), GFP_KERNEL);
++		if (!job->ops_array) {
++			ret = -ENOMEM;
+ 			goto err_free;
++		}
++	}
+ 
++	for (i = 0; i < __args->op.count; i++) {
++		op = &job->ops_array[i];
++		bind_job_op_init(op, &__args->op.s[i]);
+ 		list_add_tail(&op->entry, &job->ops);
+ 	}
+ 
+@@ -1721,7 +1702,7 @@
+ 	return 0;
+ 
+ err_free:
+-	bind_job_ops_free(&job->ops);
++	kfree(job->ops_array);
+ 	kfree(job);
+ 	*pjob = NULL;
+ 

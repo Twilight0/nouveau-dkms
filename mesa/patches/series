@@ -1,0 +1,39 @@
+# mesa-aliveos patch series
+#
+# One file name per line, applied in order with -p1 --fuzz=0 by:
+#   make -C mesa check
+#
+# Naming: NNNN-subsystem-short-description.patch
+# Keep the queue small and every patch upstreamable.
+#
+# Example:
+# 0001-nvk-enable-maxwell-compression.patch
+
+# Enable NVK/NIL image compression on Maxwell 1.  The kernel advertises
+# UVMM compression through the local NOUVEAU_GETPARAM_NVK_COMPRESSION
+# param; NVK_DEBUG=no_compression disables it for A/B testing.
+0001-nvk-enable-maxwell-compression.patch
+0002-nvk-skip-redundant-sync-exec.patch
+
+# Compress 32bpp nvc0 Gallium color resources at MS0 with the C32_2C
+# kind (0xd8).  Valid on the gf100/gk104 and gm200/gp100 MMU kind tables,
+# so Fermi through Pascal; Turing+ goes through tu102_choose_tiled_storage_type.
+# Scanout/shared/display-target surfaces stay tiled but uncompressed, because
+# the display engine does not advertise a compressed scanout modifier.
+# NVC0_NO_COMPRESSION=1 forces the uncompressed path for A/B testing.
+0003-nvc0-compress-32bpp-color.patch
+
+# Keep sub-2 MiB NVK images uncompressed: their 64K VA range cannot
+# satisfy the 128K compressed page on GM10x, and the UVMM fallback to
+# 4K faults a compressed PTE.
+0004-nvk-keep-small-images-uncompressed.patch
+
+# Move the Wayland dma-buf feedback proxy to the display event queue.
+# It otherwise inherits the default queue, so the private-queue roundtrip
+# never processes main_device/tranche events; NVK falls back to a slow
+# cross-GPU presentation path.
+0005-nvk-wayland-feedback-queue.patch
+
+# Skip explicit sync when the compositor runs on a different GPU; the
+# cross-GPU release timeline otherwise stalls Wayland presentation.
+0006-nvk-wayland-cross-gpu-explicit-sync.patch

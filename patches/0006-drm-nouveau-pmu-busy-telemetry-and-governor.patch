@@ -1,0 +1,910 @@
+# Universal: PPWR busy telemetry + in-kernel dynamic pstate governor (Fermi / Maxwell 1) + resume restore
+diff -ruN -x '*.orig' -x '*.rej' a/nouveau_drm.c b/nouveau_drm.c
+--- a/nouveau_drm.c
++++ b/nouveau_drm.c
+@@ -24,25 +24,35 @@
+ 
+ #include <linux/aperture.h>
+ #include <linux/delay.h>
++#include <linux/jiffies.h>
+ #include <linux/module.h>
+ #include <linux/pci.h>
+ #include <linux/pm_runtime.h>
++#include <linux/power_supply.h>
+ #include <linux/vga_switcheroo.h>
+ #include <linux/mmu_notifier.h>
+ #include <linux/dynamic_debug.h>
+ #include <linux/debugfs.h>
++#include <linux/math64.h>
++#include <linux/sysfs.h>
+ 
+ #include <drm/clients/drm_client_setup.h>
++#include <drm/drm_crtc.h>
+ #include <drm/drm_drv.h>
+ #include <drm/drm_fbdev_ttm.h>
+ #include <drm/drm_gem_ttm_helper.h>
+ #include <drm/drm_ioctl.h>
++#include <drm/drm_modes.h>
+ #include <drm/drm_vblank.h>
++#include <drm/ttm/ttm_device.h>
++#include <drm/ttm/ttm_resource.h>
+ 
+ #include <core/gpuobj.h>
+ #include <core/option.h>
+ #include <core/pci.h>
+ #include <core/tegra.h>
++#include <subdev/mc.h>
++#include <subdev/pci.h>
+ 
+ #include <nvif/driver.h>
+ #include <nvif/fifo.h>
+@@ -74,6 +84,32 @@
+ #include "nouveau_uvmm.h"
+ #include "nouveau_sched.h"
+ 
++/* In-kernel dynamic clock governor.
++ *
++ * Scope: Fermi (NV_C0) and Maxwell 1 (GM10x, chipset 0x110..0x11f).  Both
++ * run unsigned Falcon firmware and expose a host-programmable VBIOS pstate
++ * table.  Maxwell 2 (chipset >= 0x120) and newer load signed ACR/PMU images
++ * and must not be driven from the host, so they are deliberately excluded.
++ * Kepler (NV_E0) can be added once its generation module lands.
++ */
++#define NOUVEAU_DYNCLK_POLL_MS		250	/* fast enough to hide wake ramp */
++#define NOUVEAU_DYNCLK_BOOST_MS		2000	/* proactive boost after resume */
++#define NOUVEAU_DYNCLK_UP_BUSY		20	/* % GR or CE */
++#define NOUVEAU_DYNCLK_IDLE_MS		6000
++#define NOUVEAU_DYNCLK_HEAL_PCT		85
++#define NOUVEAU_DYNCLK_TEMP_HIGH	92	/* degrees C */
++#define NOUVEAU_DYNCLK_TEMP_LOW		87	/* degrees C */
++#define NOUVEAU_DYNCLK_HF_CLOCK		135000	/* kHz pixel clock */
++#define NOUVEAU_DYNCLK_HF_REFRESH	100	/* Hz */
++
++/* Slot order of nouveau_hw_busy_sample() */
++enum {
++	NOUVEAU_BUSY_GR = 0,
++	NOUVEAU_BUSY_FB,
++	NOUVEAU_BUSY_VDEC,
++	NOUVEAU_BUSY_CE,
++};
++
+ DECLARE_DYNDBG_CLASSMAP(drm_debug_classes, DD_CLASS_TYPE_DISJOINT_BITS, 0,
+ 			"DRM_UT_CORE",
+ 			"DRM_UT_DRIVER",
+@@ -586,12 +622,319 @@
+ 	.errorf = nouveau_drm_errorf,
+ };
+ 
++#define NOUVEAU_PPWR_IDLE_SIGNALS    0x10a500
++#define NOUVEAU_PPWR_IDLE_MASK(i)  (0x10a504 + ((i) * 0x10))
++#define NOUVEAU_PPWR_IDLE_COUNT(i) (0x10a508 + ((i) * 0x10))
++#define NOUVEAU_PPWR_IDLE_CTRL(i)  (0x10a50c + ((i) * 0x10))
++
++/* COUNTER_SIGNALS bits, as documented by envytools (rnndb/pm/pdaemon.xml).
++ * A set bit means the engine is idle; mode 2 (INCR_IF_NOT_ALL) counts when
++ * every selected bit is clear.
++ */
++#define NOUVEAU_PPWR_SIG_GR		0x00000001U /* PGRAPH */
++#define NOUVEAU_PPWR_SIG_PVLD		0x00000010U /* legacy MPEG VLD */
++#define NOUVEAU_PPWR_SIG_PPDEC		0x00000020U /* legacy MPEG PPDEC */
++#define NOUVEAU_PPWR_SIG_PPPP		0x00000040U /* legacy MPEG PPPP */
++#define NOUVEAU_PPWR_SIG_BFB_PART0	0x00000080U /* GF100+ FB partition request */
++#define NOUVEAU_PPWR_SIG_PCOPY(i)	(0x00080000U << (i))
++
++static void
++nouveau_hw_busy_masks(struct nvkm_device *device, u32 mask[4])
++{
++	int i;
++
++	mask[NOUVEAU_BUSY_GR] = NOUVEAU_PPWR_SIG_GR;
++
++	/* BFB_PART0_REQ is the memory-interface request signal on GF100+. */
++	mask[NOUVEAU_BUSY_FB] = NOUVEAU_PPWR_SIG_BFB_PART0;
++
++	/* Only arm the legacy video decoders nvkm actually bound.  Maxwell 1
++	 * no longer has PVLD/PPDEC/PPPP, and leaving those bits selected makes
++	 * the INCR_IF_NOT_ALL counter run on every cycle (a false 100%).
++	 * COUNTER_SIGNALS has no NVDEC idle bit at all; PVENC0 (bit 17) only
++	 * covers NVENC, so keep the slot off rather than mislabelling encode
++	 * activity as decode.
++	 */
++	mask[NOUVEAU_BUSY_VDEC] = 0;
++	if (device->msvld)
++		mask[NOUVEAU_BUSY_VDEC] |= NOUVEAU_PPWR_SIG_PVLD;
++	if (device->mspdec)
++		mask[NOUVEAU_BUSY_VDEC] |= NOUVEAU_PPWR_SIG_PPDEC;
++	if (device->msppp)
++		mask[NOUVEAU_BUSY_VDEC] |= NOUVEAU_PPWR_SIG_PPPP;
++
++	/* PCOPY0..2 are bits 19..21 and map 1:1 to the CE instance numbers.
++	 * Follow the instances nvkm bound: GM108 has CE0+CE2 only, not CE0+CE1.
++	 */
++	mask[NOUVEAU_BUSY_CE] = 0;
++	for (i = 0; i < 3; i++) {
++		if (device->ce[i])
++			mask[NOUVEAU_BUSY_CE] |= NOUVEAU_PPWR_SIG_PCOPY(i);
++	}
++}
++
++static void
++nouveau_hw_busy_arm_locked(struct nouveau_drm *drm, struct nvkm_device *device)
++{
++	u32 ctrl;
++	int i;
++
++	nouveau_hw_busy_masks(device, drm->hw_busy_mask);
++
++	/* Slot 0: free-running reference clock cycles (mode 3 = ALWAYS) */
++	nvkm_wr32(device, NOUVEAU_PPWR_IDLE_MASK(0), 0x00000000);
++	ctrl = nvkm_rd32(device, NOUVEAU_PPWR_IDLE_CTRL(0));
++	nvkm_wr32(device, NOUVEAU_PPWR_IDLE_CTRL(0), (ctrl & ~0x3U) | 0x3U);
++
++	/* Slots 1..4: per-engine busy cycle counters (mode 2 = BUSY) */
++	for (i = 0; i < 4; i++) {
++		nvkm_wr32(device, NOUVEAU_PPWR_IDLE_COUNT(i + 1), 0x80000000U);
++		if (!drm->hw_busy_mask[i]) {
++			/* No bound engine for this slot; keep it stopped so an
++			 * empty mask cannot count every cycle.
++			 */
++			nvkm_wr32(device, NOUVEAU_PPWR_IDLE_MASK(i + 1), 0);
++			ctrl = nvkm_rd32(device, NOUVEAU_PPWR_IDLE_CTRL(i + 1));
++			nvkm_wr32(device, NOUVEAU_PPWR_IDLE_CTRL(i + 1),
++				  ctrl & ~0x3U);
++			continue;
++		}
++		nvkm_wr32(device, NOUVEAU_PPWR_IDLE_MASK(i + 1),
++			  drm->hw_busy_mask[i]);
++		ctrl = nvkm_rd32(device, NOUVEAU_PPWR_IDLE_CTRL(i + 1));
++		nvkm_wr32(device, NOUVEAU_PPWR_IDLE_CTRL(i + 1),
++			  (ctrl & ~0x3U) | 0x2U);
++	}
++
++	drm->hw_busy_primed = false;
++	memset(drm->hw_busy_last_pct, 0, sizeof(drm->hw_busy_last_pct));
++}
++
++static void
++nouveau_hw_busy_sample(struct nouveau_drm *drm, u8 out_pct[4])
++{
++	struct drm_device *dev = drm->dev;
++	struct nvkm_device *device = nvxx_device(drm);
++	unsigned long flags;
++	u64 now_ns;
++	u32 ref, cnt[4], delta_ref;
++	int i;
++
++	memset(out_pct, 0, 4);
++	if (device->card_type < NV_C0 || !device->pmu)
++		return;
++	if (pm_runtime_suspended(dev->dev))
++		return;
++	if (!nvkm_mc_enabled(device, NVKM_SUBDEV_PMU, 0))
++		return;
++
++	spin_lock_irqsave(&drm->hw_busy_lock, flags);
++	if ((nvkm_rd32(device, NOUVEAU_PPWR_IDLE_CTRL(0)) & 0x3U) != 0x3U) {
++		nouveau_hw_busy_arm_locked(drm, device);
++		spin_unlock_irqrestore(&drm->hw_busy_lock, flags);
++		return;
++	}
++
++	now_ns = ktime_get_mono_fast_ns();
++	ref = nvkm_rd32(device, NOUVEAU_PPWR_IDLE_COUNT(0)) & 0x7fffffffU;
++	for (i = 0; i < 4; i++)
++		cnt[i] = nvkm_rd32(device, NOUVEAU_PPWR_IDLE_COUNT(i + 1)) & 0x7fffffffU;
++
++	/* Re-prime on first sample or after >5 s idle / S3 resume so the 31-bit
++	 * PPWR counter (~10.6 s wrap @ 202.5 MHz, ~5.3 s @ 405 MHz) never aliases.
++	 */
++	if (!drm->hw_busy_primed ||
++	    (now_ns - drm->hw_busy_last_ns) > 5ULL * NSEC_PER_SEC) {
++		drm->hw_busy_last_ref = ref;
++		drm->hw_busy_last_ns = now_ns;
++		for (i = 0; i < 4; i++)
++			drm->hw_busy_last_cnt[i] = cnt[i];
++		memset(drm->hw_busy_last_pct, 0, sizeof(drm->hw_busy_last_pct));
++		drm->hw_busy_primed = true;
++		spin_unlock_irqrestore(&drm->hw_busy_lock, flags);
++		return;
++	}
++
++	delta_ref = (ref - drm->hw_busy_last_ref) & 0x7fffffffU;
++	if (delta_ref >= 50000U) {
++		bool reset = false;
++
++		for (i = 0; i < 4; i++) {
++			u32 delta_cnt = (cnt[i] - drm->hw_busy_last_cnt[i]) & 0x7fffffffU;
++
++			if (delta_cnt > delta_ref + (delta_ref >> 4)) {
++				reset = true;
++				break;
++			}
++		}
++		if (reset) {
++			memset(drm->hw_busy_last_pct, 0, sizeof(drm->hw_busy_last_pct));
++			for (i = 0; i < 4; i++)
++				drm->hw_busy_last_cnt[i] = cnt[i];
++		} else {
++			for (i = 0; i < 4; i++) {
++				u32 delta_cnt = (cnt[i] - drm->hw_busy_last_cnt[i]) & 0x7fffffffU;
++				u32 pct = (u32)div64_u64((u64)delta_cnt * 100ULL, delta_ref);
++
++				drm->hw_busy_last_pct[i] = (u8)min_t(u32, 100U, pct);
++				drm->hw_busy_last_cnt[i] = cnt[i];
++			}
++		}
++		drm->hw_busy_last_ref = ref;
++		drm->hw_busy_last_ns = now_ns;
++	}
++	memcpy(out_pct, drm->hw_busy_last_pct, 4);
++	spin_unlock_irqrestore(&drm->hw_busy_lock, flags);
++}
++
++static ssize_t
++gpu_busy_percent_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct nouveau_drm *drm = dev_get_drvdata(dev);
++	u8 pct[4], peak = 0;
++	int i;
++
++	nouveau_hw_busy_sample(drm, pct);
++	for (i = 0; i < 4; i++) {
++		if (pct[i] > peak)
++			peak = pct[i];
++	}
++	return sysfs_emit(buf, "%u\n", peak);
++}
++static DEVICE_ATTR_RO(gpu_busy_percent);
++
++static ssize_t
++gpu_busy_detail_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct nouveau_drm *drm = dev_get_drvdata(dev);
++	u8 pct[4];
++
++	nouveau_hw_busy_sample(drm, pct);
++	return sysfs_emit(buf, "gr:%u fb:%u vdec:%u ce:%u\n",
++			  pct[0], pct[1], pct[2], pct[3]);
++}
++static DEVICE_ATTR_RO(gpu_busy_detail);
++
++static ssize_t
++gpu_busy_signals_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct nouveau_drm *drm = dev_get_drvdata(dev);
++	struct nvkm_device *device = nvxx_device(drm);
++	u32 signals = 0;
++
++	if (!pm_runtime_suspended(dev) &&
++	    nvkm_mc_enabled(device, NVKM_SUBDEV_PMU, 0))
++		signals = nvkm_rd32(device, NOUVEAU_PPWR_IDLE_SIGNALS);
++
++	return sysfs_emit(buf,
++			  "signals:%08x gr:%08x fb:%08x vdec:%08x ce:%08x\n",
++			  signals, drm->hw_busy_mask[NOUVEAU_BUSY_GR],
++			  drm->hw_busy_mask[NOUVEAU_BUSY_FB],
++			  drm->hw_busy_mask[NOUVEAU_BUSY_VDEC],
++			  drm->hw_busy_mask[NOUVEAU_BUSY_CE]);
++}
++static DEVICE_ATTR_RO(gpu_busy_signals);
++
++static ssize_t
++mem_info_vram_total_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct nouveau_drm *drm = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%llu\n",
++			  (unsigned long long)drm->client.device.info.ram_user);
++}
++static DEVICE_ATTR_RO(mem_info_vram_total);
++
++static ssize_t
++mem_info_vram_used_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct nouveau_drm *drm = dev_get_drvdata(dev);
++	struct ttm_resource_manager *man =
++		ttm_manager_type(&drm->ttm.bdev, TTM_PL_VRAM);
++	u64 used = man ? ttm_resource_manager_usage(man) : 0;
++
++	return sysfs_emit(buf, "%llu\n", (unsigned long long)used);
++}
++static DEVICE_ATTR_RO(mem_info_vram_used);
++
++static struct attribute *nouveau_telemetry_full_attrs[] = {
++	&dev_attr_gpu_busy_percent.attr,
++	&dev_attr_gpu_busy_detail.attr,
++	&dev_attr_gpu_busy_signals.attr,
++	&dev_attr_mem_info_vram_total.attr,
++	&dev_attr_mem_info_vram_used.attr,
++	NULL,
++};
++
++static const struct attribute_group nouveau_telemetry_full_group = {
++	.attrs = nouveau_telemetry_full_attrs,
++};
++
++static struct attribute *nouveau_telemetry_mem_attrs[] = {
++	&dev_attr_mem_info_vram_total.attr,
++	&dev_attr_mem_info_vram_used.attr,
++	NULL,
++};
++
++static const struct attribute_group nouveau_telemetry_mem_group = {
++	.attrs = nouveau_telemetry_mem_attrs,
++};
++
++static void
++nouveau_telemetry_init(struct drm_device *dev)
++{
++	struct nouveau_drm *drm = nouveau_drm(dev);
++	struct nvkm_device *device = nvxx_device(drm);
++	const struct attribute_group *grp;
++	int ret;
++
++	spin_lock_init(&drm->hw_busy_lock);
++	if (device->card_type >= NV_C0 && device->pmu) {
++		unsigned long flags;
++
++		if (nvkm_mc_enabled(device, NVKM_SUBDEV_PMU, 0)) {
++			spin_lock_irqsave(&drm->hw_busy_lock, flags);
++			nouveau_hw_busy_arm_locked(drm, device);
++			spin_unlock_irqrestore(&drm->hw_busy_lock, flags);
++		}
++		grp = &nouveau_telemetry_full_group;
++	} else {
++		grp = &nouveau_telemetry_mem_group;
++	}
++
++	ret = sysfs_create_group(&dev->dev->kobj, grp);
++	if (ret) {
++		NV_WARN(drm, "Failed to register sysfs telemetry: %d\n", ret);
++		return;
++	}
++	drm->sysfs_telemetry_registered = true;
++}
++
++static void
++nouveau_telemetry_fini(struct drm_device *dev)
++{
++	struct nouveau_drm *drm = nouveau_drm(dev);
++	struct nvkm_device *device = nvxx_device(drm);
++
++	if (!drm->sysfs_telemetry_registered)
++		return;
++
++	sysfs_remove_group(&dev->dev->kobj,
++			   (device->card_type >= NV_C0 && device->pmu) ?
++			   &nouveau_telemetry_full_group :
++			   &nouveau_telemetry_mem_group);
++	drm->sysfs_telemetry_registered = false;
++}
++
+ static void
+ nouveau_drm_device_fini(struct nouveau_drm *drm)
+ {
+ 	struct drm_device *dev = drm->dev;
+ 	struct nouveau_cli *cli, *temp_cli;
+ 
++	cancel_delayed_work_sync(&drm->clk_resume_work);
++	cancel_delayed_work_sync(&drm->dynclk_work);
++
+ 	if (nouveau_pmops_runtime()) {
+ 		pm_runtime_get_sync(dev->dev);
+ 		pm_runtime_forbid(dev->dev);
+@@ -600,6 +943,7 @@
+ 	nouveau_led_fini(dev);
+ 	nouveau_dmem_fini(drm);
+ 	nouveau_svm_fini(drm);
++	nouveau_telemetry_fini(dev);
+ 	nouveau_hwmon_fini(dev);
+ 	nouveau_debugfs_fini(drm);
+ 
+@@ -636,6 +980,11 @@
+ 	mutex_destroy(&drm->clients_lock);
+ }
+ 
++static void nouveau_clk_resume_work(struct work_struct *);
++static bool nouveau_dynclk_enabled(struct nouveau_drm *);
++static unsigned int nouveau_dynclk_poll_ms(struct nouveau_drm *);
++static void nouveau_dynclk_work(struct work_struct *);
++
+ static int
+ nouveau_drm_device_init(struct nouveau_drm *drm)
+ {
+@@ -654,6 +1003,8 @@
+ 	INIT_LIST_HEAD(&drm->clients);
+ 	mutex_init(&drm->clients_lock);
+ 	spin_lock_init(&drm->tile.lock);
++	INIT_DELAYED_WORK(&drm->clk_resume_work, nouveau_clk_resume_work);
++	INIT_DELAYED_WORK(&drm->dynclk_work, nouveau_dynclk_work);
+ 
+ 	/* workaround an odd issue on nvc1 by disabling the device's
+ 	 * nosnoop capability.  hopefully won't cause issues until a
+@@ -686,6 +1037,27 @@
+ 
+ 	nouveau_debugfs_init(drm);
+ 	nouveau_hwmon_init(dev);
++	nouveau_telemetry_init(dev);
++
++	drm->dynclk_pstate = -1;
++	drm->dynclk_idle_since = 0;
++	drm->dynclk_boost_until = 0;
++	drm->dynclk_thermal = false;
++	if (nouveau_dynclk_enabled(drm)) {
++		struct nvkm_device *device = nvxx_device(drm);
++
++		/* NvBoost=NONE is the generic upstream default and caps the
++		 * governor at the VBIOS base clock, leaving the validated
++		 * boost cstep unreachable.  Let the dynamic governor use the
++		 * VBIOS boost clock unless the user selected NvBoost.
++		 */
++		if (nvkm_longopt(device->cfgopt, "NvBoost", -1) < 0)
++			device->clk->boost_mode = NVKM_CLK_BOOST_BIOS;
++
++		schedule_delayed_work(&drm->dynclk_work,
++				      msecs_to_jiffies(nouveau_dynclk_poll_ms(drm)));
++	}
++
+ 	nouveau_svm_init(drm);
+ 	nouveau_dmem_init(drm);
+ 	nouveau_led_init(dev);
+@@ -1042,6 +1414,324 @@
+ 	return 0;
+ }
+ 
++static bool
++nouveau_dynclk_supported(struct nvkm_device *device)
++{
++	/* Fermi and Maxwell 1 run unsigned Falcon firmware and expose a
++	 * host-programmable VBIOS pstate table.  Maxwell 2 (chipset >= 0x120)
++	 * and newer use signed ACR/PMU images and must not be driven from
++	 * the host.  Kepler (NV_E0) can be added once its module lands.
++	 */
++	if (device->card_type == NV_C0)
++		return true;
++	if (device->card_type == GM100 &&
++	    device->chipset >= 0x110 && device->chipset <= 0x11f)
++		return true;
++	return false;
++}
++
++static bool
++nouveau_dynclk_enabled(struct nouveau_drm *drm)
++{
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
++
++	if (!nouveau_dynclk_supported(device))
++		return false;
++	if (!clk || !clk->allow_reclock || clk->state_nr < 2)
++		return false;
++	return nvkm_boolopt(device->cfgopt, "NvDynClkGov", true);
++}
++
++static unsigned int
++nouveau_dynclk_poll_ms(struct nouveau_drm *drm)
++{
++	struct nvkm_device *device = nvxx_device(drm);
++
++	return clamp_val(nvkm_longopt(device->cfgopt, "NvDynClkGovPollMs",
++				      NOUVEAU_DYNCLK_POLL_MS), 100, 5000);
++}
++
++static void
++nouveau_dynclk_tunables(struct nouveau_drm *drm, unsigned int *up_busy,
++			unsigned int *idle_ms, int *temp_high)
++{
++	struct nvkm_device *device = nvxx_device(drm);
++
++	*up_busy = clamp_val(nvkm_longopt(device->cfgopt, "NvDynClkGovUpBusy",
++					  NOUVEAU_DYNCLK_UP_BUSY), 1, 100);
++	*idle_ms = clamp_val(nvkm_longopt(device->cfgopt, "NvDynClkGovIdleMs",
++					  NOUVEAU_DYNCLK_IDLE_MS), 500, 60000);
++	*temp_high = clamp_val(nvkm_longopt(device->cfgopt, "NvDynClkGovTempC",
++					    NOUVEAU_DYNCLK_TEMP_HIGH), 40, 110);
++}
++
++static void
++nouveau_dynclk_pin_pcie(struct nouveau_drm *drm)
++{
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
++	struct nvkm_pci *pci = device->pci;
++	struct nvkm_pstate *pstate;
++
++	/* Maxwell 1 only: gk104_pcie_set_link() changes link speed without
++	 * touching lane width, so pinning every governed state to the maximum
++	 * speed removes the Gen1 <-> Gen3 retrain that would otherwise occur
++	 * on each 07 <-> 0f transition.  nvkm_pcie_set_link() clamps the
++	 * request to the card/bus maximum.  This applies on AC and battery:
++	 * the 940M VBIOS keeps Gen3 at its top state on DC, and the link is
++	 * powered down with the GPU when it runtime-suspends.
++	 */
++	if (device->card_type != GM100 ||
++	    device->chipset < 0x110 || device->chipset > 0x11f)
++		return;
++	if (!pci)
++		return;
++
++	list_for_each_entry(pstate, &clk->states, head)
++		pstate->pcie_speed = NVKM_PCIE_SPEED_8_0;
++}
++
++static u32
++nouveau_dynclk_mem(struct nvkm_pstate *pstate)
++{
++	return pstate->base.domain[nv_clk_src_mem];
++}
++
++static u32
++nouveau_dynclk_core(struct nvkm_pstate *pstate)
++{
++	return pstate->base.domain[nv_clk_src_gpc];
++}
++
++/* Lexicographic (memory, core) ordering. */
++static bool
++nouveau_dynclk_after(struct nvkm_pstate *a, struct nvkm_pstate *b)
++{
++	u32 am = nouveau_dynclk_mem(a), bm = nouveau_dynclk_mem(b);
++
++	return am > bm || (am == bm && nouveau_dynclk_core(a) > nouveau_dynclk_core(b));
++}
++
++static struct nvkm_pstate *
++nouveau_dynclk_low(struct nvkm_clk *clk)
++{
++	struct nvkm_pstate *pstate, *low = NULL;
++
++	list_for_each_entry(pstate, &clk->states, head)
++		if (!low || nouveau_dynclk_after(low, pstate))
++			low = pstate;
++	return low;
++}
++
++static struct nvkm_pstate *
++nouveau_dynclk_high(struct nvkm_clk *clk)
++{
++	struct nvkm_pstate *pstate, *high = NULL;
++
++	list_for_each_entry(pstate, &clk->states, head) {
++		/* 0x10 is the Fermi overclock state, never a default target. */
++		if (clk->subdev.device->card_type == NV_C0 &&
++		    pstate->pstate == 0x10)
++			continue;
++		if (!high || nouveau_dynclk_after(pstate, high))
++			high = pstate;
++	}
++	return high;
++}
++
++/* First state above the idle state; used as the high-refresh idle floor. */
++static struct nvkm_pstate *
++nouveau_dynclk_floor(struct nvkm_clk *clk, struct nvkm_pstate *low)
++{
++	struct nvkm_pstate *pstate, *floor = NULL;
++
++	list_for_each_entry(pstate, &clk->states, head) {
++		if (!nouveau_dynclk_after(pstate, low))
++			continue;
++		if (!floor || nouveau_dynclk_after(floor, pstate))
++			floor = pstate;
++	}
++	return floor;
++}
++
++static u32
++nouveau_dynclk_core_max(struct nvkm_pstate *pstate)
++{
++	struct nvkm_cstate *cstate;
++	u32 freq = nouveau_dynclk_core(pstate);
++
++	list_for_each_entry(cstate, &pstate->list, head)
++		freq = max(freq, cstate->domain[nv_clk_src_gpc]);
++	return freq;
++}
++
++static bool
++nouveau_dynclk_high_refresh(struct drm_device *dev)
++{
++	struct drm_crtc *crtc;
++
++	drm_for_each_crtc(crtc, dev) {
++		const struct drm_display_mode *mode;
++
++		if (!crtc->state || !crtc->state->active)
++			continue;
++		mode = &crtc->state->adjusted_mode;
++		if (mode->clock > NOUVEAU_DYNCLK_HF_CLOCK ||
++		    drm_mode_vrefresh(mode) >= NOUVEAU_DYNCLK_HF_REFRESH)
++			return true;
++	}
++	return false;
++}
++
++static void
++nouveau_clk_resume_work(struct work_struct *work)
++{
++	struct nouveau_drm *drm = container_of(work, struct nouveau_drm,
++					       clk_resume_work.work);
++	struct nvkm_device *device = nvxx_device(drm);
++	struct device *dev = drm->dev->dev;
++
++	/* nvkm_pstate_work() ignores the pending change when
++	 * pm_runtime_get_if_in_use() returns 0, which is the case for the
++	 * whole ->runtime_resume() callback (the device is still in
++	 * RPM_RESUMING).  Re-issue the request once the resume has settled.
++	 */
++	if (pm_runtime_suspended(dev))
++		return;
++
++	pm_runtime_get_noresume(dev);
++	nvkm_clk_pwrsrc(device);
++	pm_runtime_mark_last_busy(dev);
++	pm_runtime_put_autosuspend(dev);
++
++	/* A wake was triggered by a client: request the top state right away
++	 * instead of waiting for the busy counters to prime, and give the
++	 * ramp a short window before the idle hold-down can apply.
++	 */
++	if (nouveau_dynclk_enabled(drm)) {
++		drm->dynclk_boost_until = jiffies +
++			msecs_to_jiffies(NOUVEAU_DYNCLK_BOOST_MS);
++		schedule_delayed_work(&drm->dynclk_work, 0);
++	}
++}
++
++static void
++nouveau_dynclk_work(struct work_struct *work)
++{
++	struct nouveau_drm *drm = container_of(work, struct nouveau_drm,
++					       dynclk_work.work);
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
++	struct nvkm_pstate *low, *high, *floor;
++	struct device *dev = drm->dev->dev;
++	u8 pct[4] = {};
++	int temp = -ENODEV, target, ret, temp_high, temp_low;
++	unsigned int up_busy, idle_ms;
++	u32 load;
++	bool boost, heal = false;
++
++	if (!nouveau_dynclk_enabled(drm))
++		return;
++
++	nouveau_dynclk_tunables(drm, &up_busy, &idle_ms, &temp_high);
++	temp_low = max(temp_high - 5, 0);
++	nouveau_dynclk_pin_pcie(drm);
++	boost = time_before(jiffies, drm->dynclk_boost_until);
++
++	/* Park while the GPU is runtime-suspended. */
++	if (pm_runtime_suspended(dev))
++		return;
++
++	/* On these generations the VBIOS pstate is a V/F curve and the
++	 * memory clock moves with it, so one decision drives core and RAM.
++	 */
++	low = nouveau_dynclk_low(clk);
++	high = nouveau_dynclk_high(clk);
++	floor = nouveau_dynclk_floor(clk, low);
++	if (!low || !high || low == high)
++		goto arm;
++
++	nouveau_hw_busy_sample(drm, pct);
++	load = max(pct[NOUVEAU_BUSY_GR], pct[NOUVEAU_BUSY_CE]);
++
++	if (device->therm)
++		temp = nvkm_therm_temp_get(device->therm);
++	if (temp >= temp_high)
++		drm->dynclk_thermal = true;
++	else if (drm->dynclk_thermal && temp < temp_low)
++		drm->dynclk_thermal = false;
++
++	if (drm->dynclk_thermal) {
++		drm->dynclk_idle_since = 0;
++		target = low->pstate;
++	} else if (load >= up_busy || boost) {
++		drm->dynclk_idle_since = 0;
++		target = high->pstate;
++
++		/* A runtime resume can drop the reprogram while debugfs still
++		 * reports the state as selected; re-issue if the measured core
++		 * clock stayed at the boot value.  Skip on battery: the kernel
++		 * caps Fermi to 07 on DC, so the measured clock is expected to
++		 * be low and re-issuing would reprogram on every poll.
++		 */
++		if (drm->dynclk_pstate == high->pstate &&
++		    power_supply_is_system_supplied() != 0) {
++			u32 want = nouveau_dynclk_core_max(high);
++			int core = nvkm_clk_read(clk, nv_clk_src_gpc);
++
++			if (core > 0 && want &&
++			    core < want * NOUVEAU_DYNCLK_HEAL_PCT / 100)
++				heal = true;
++		}
++	} else {
++		if (!drm->dynclk_idle_since)
++			drm->dynclk_idle_since = jiffies;
++		if (time_after(jiffies, drm->dynclk_idle_since +
++			       msecs_to_jiffies(idle_ms))) {
++			/* High-refresh panels need more core at idle to keep
++			 * the display FIFO fed.  Only Fermi laptops drive the
++			 * panel themselves; muxless parts have no CRTCs here.
++			 */
++			if (floor && nouveau_dynclk_high_refresh(drm->dev))
++				target = floor->pstate;
++			else
++				target = low->pstate;
++		} else {
++			target = drm->dynclk_pstate;
++		}
++	}
++
++	if (target < 0 || (target == drm->dynclk_pstate && !heal))
++		goto arm;
++
++	nvkm_debug(&clk->subdev,
++		   "dynclk: %02x -> %02x (gr=%u ce=%u load=%u temp=%d%s)\n",
++		   drm->dynclk_pstate, target, (unsigned)pct[NOUVEAU_BUSY_GR],
++		   (unsigned)pct[NOUVEAU_BUSY_CE], load, temp,
++		   heal ? " heal" : "");
++
++	/* nvkm's worker only reprograms with a live usage reference.  Both
++	 * power sources are set; the kernel applies its own DC cap on Fermi.
++	 */
++	pm_runtime_get_noresume(dev);
++	ret = nvkm_clk_ustate(clk, target, 1);
++	if (ret >= 0)
++		ret = nvkm_clk_ustate(clk, target, 0);
++	pm_runtime_mark_last_busy(dev);
++	pm_runtime_put_autosuspend(dev);
++
++	if (ret < 0) {
++		NV_WARN(drm, "dynclk: pstate %02x failed: %d\n", target, ret);
++		goto arm;
++	}
++	drm->dynclk_pstate = target;
++
++arm:
++	schedule_delayed_work(&drm->dynclk_work,
++			      msecs_to_jiffies(nouveau_dynclk_poll_ms(drm)));
++}
++
+ int
+ nouveau_pmops_suspend(struct device *dev)
+ {
+@@ -1053,6 +1743,9 @@
+ 	    drm->dev->switch_power_state == DRM_SWITCH_POWER_DYNAMIC_OFF)
+ 		return 0;
+ 
++	cancel_delayed_work_sync(&drm->clk_resume_work);
++	cancel_delayed_work_sync(&drm->dynclk_work);
++
+ 	ret = nouveau_do_suspend(drm, false);
+ 	if (ret)
+ 		return ret;
+@@ -1087,6 +1780,9 @@
+ 	/* Monitors may have been connected / disconnected during suspend */
+ 	nouveau_display_hpd_resume(drm);
+ 
++	if (!ret)
++		schedule_delayed_work(&drm->clk_resume_work, msecs_to_jiffies(100));
++
+ 	return ret;
+ }
+ 
+@@ -1134,6 +1830,9 @@
+ 		return -EBUSY;
+ 	}
+ 
++	cancel_delayed_work_sync(&drm->clk_resume_work);
++	cancel_delayed_work_sync(&drm->dynclk_work);
++
+ 	nouveau_switcheroo_optimus_dsm();
+ 	ret = nouveau_do_suspend(drm, true);
+ 	pci_save_state(pdev);
+@@ -1177,6 +1876,10 @@
+ 	/* Monitors may have been connected / disconnected during suspend */
+ 	nouveau_display_hpd_resume(drm);
+ 
++	/* Re-apply the selected pstate and restart the governor once RPM has
++	 * settled (see nouveau_clk_resume_work). */
++	schedule_delayed_work(&drm->clk_resume_work, msecs_to_jiffies(100));
++
+ 	return ret;
+ }
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/nouveau_drv.h b/nouveau_drv.h
+--- a/nouveau_drv.h
++++ b/nouveau_drv.h
+@@ -38,6 +38,7 @@
+  */
+ 
+ #include <linux/notifier.h>
++#include <linux/workqueue.h>
+ 
+ #include <nvif/client.h>
+ #include <nvif/device.h>
+@@ -293,6 +294,24 @@
+ 	struct nouveau_hwmon *hwmon;
+ 	struct nouveau_debugfs *debugfs;
+ 
++	/* hardware sysfs telemetry */
++	bool sysfs_telemetry_registered;
++	spinlock_t hw_busy_lock;
++	u64 hw_busy_last_ns;
++	u32 hw_busy_last_ref;
++	u32 hw_busy_last_cnt[4];
++	u32 hw_busy_mask[4];
++	u8 hw_busy_last_pct[4];
++	bool hw_busy_primed;
++
++	/* Dynamic clock governor (Fermi / Maxwell 1) and resume restore. */
++	struct delayed_work clk_resume_work;
++	struct delayed_work dynclk_work;
++	int dynclk_pstate;		/* requested state, -1 = none yet */
++	unsigned long dynclk_idle_since;/* jiffies of first idle poll, 0 = busy */
++	unsigned long dynclk_boost_until;/* jiffies until proactive boost ends */
++	bool dynclk_thermal;
++
+ 	/* led management */
+ 	struct nouveau_led *led;
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
+--- a/nvkm/subdev/clk/base.c
++++ b/nvkm/subdev/clk/base.c
+@@ -77,7 +77,7 @@
+  *****************************************************************************/
+ static bool
+ nvkm_cstate_valid(struct nvkm_clk *clk, struct nvkm_cstate *cstate,
+-		  u32 max_volt, int temp)
++		  u32 max_volt)
+ {
+ 	const struct nvkm_domain *domain = clk->domains;
+ 	struct nvkm_volt *volt = clk->subdev.device->volt;
+@@ -102,7 +102,13 @@
+ 	if (!volt)
+ 		return true;
+ 
+-	voltage = nvkm_volt_map(volt, cstate->voltage, temp);
++	/* Accept a cstate when the board can supply at least its minimum
++	 * vmap voltage.  The nominal vmap value can sit above the board limit
++	 * on parts whose fused curve tops out below it; nvkm_volt_set_id()
++	 * clamps the requested value to the board maximum, so rejecting the
++	 * state would only drop the governor to a lower cstep.
++	 */
++	voltage = nvkm_volt_map_min(volt, cstate->voltage);
+ 	if (voltage < 0)
+ 		return false;
+ 	return voltage <= min(max_volt, volt->max_uv);
+@@ -134,7 +140,7 @@
+ 			       nvkm_volt_map(volt, volt->max2_id, clk->temp));
+ 
+ 	list_for_each_entry_from_reverse(cstate, &pstate->list, head) {
+-		if (nvkm_cstate_valid(clk, cstate, max_volt, clk->temp))
++		if (nvkm_cstate_valid(clk, cstate, max_volt))
+ 			return cstate;
+ 	}
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/volt/base.c b/nvkm/subdev/volt/base.c
+--- a/nvkm/subdev/volt/base.c
++++ b/nvkm/subdev/volt/base.c
+@@ -167,7 +167,17 @@
+ 
+ 	ret = nvkm_volt_map(volt, id, temp);
+ 	if (ret >= 0) {
+-		int prev = nvkm_volt_get(volt);
++		int prev;
++
++		/* The vmap nominal can exceed the board limit; the regulator
++		 * can only reach its fused range, so clamp to it.
++		 */
++		if (volt->max_uv && ret > volt->max_uv)
++			ret = volt->max_uv;
++		if (volt->min_uv && ret < volt->min_uv)
++			ret = volt->min_uv;
++
++		prev = nvkm_volt_get(volt);
+ 		if (!condition || prev < 0 ||
+ 		    (condition < 0 && ret < prev) ||
+ 		    (condition > 0 && ret > prev)) {

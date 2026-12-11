@@ -1,0 +1,236 @@
+--- a/nouveau_uvmm.c
++++ b/nouveau_uvmm.c
+@@ -85,6 +85,7 @@
+ 	u64 addr;
+ 	u64 range;
+ 	u8 kind;
++	u8 page_shift;
+ };
+ 
+ static int
+@@ -107,35 +108,35 @@
+ 
+ static int
+ nouveau_uvmm_vmm_get(struct nouveau_uvmm *uvmm,
+-		     u64 addr, u64 range)
++		     u64 addr, u64 range, u8 page_shift)
+ {
+ 	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
+ 
+-	return nvif_vmm_raw_get(vmm, addr, range, PAGE_SHIFT);
++	return nvif_vmm_raw_get(vmm, addr, range, page_shift);
+ }
+ 
+ static int
+ nouveau_uvmm_vmm_put(struct nouveau_uvmm *uvmm,
+-		     u64 addr, u64 range)
++		     u64 addr, u64 range, u8 page_shift)
+ {
+ 	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
+ 
+-	return nvif_vmm_raw_put(vmm, addr, range, PAGE_SHIFT);
++	return nvif_vmm_raw_put(vmm, addr, range, page_shift);
+ }
+ 
+ static int
+ nouveau_uvmm_vmm_unmap(struct nouveau_uvmm *uvmm,
+-		       u64 addr, u64 range, bool sparse)
++		       u64 addr, u64 range, u8 page_shift, bool sparse)
+ {
+ 	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
+ 
+-	return nvif_vmm_raw_unmap(vmm, addr, range, PAGE_SHIFT, sparse);
++	return nvif_vmm_raw_unmap(vmm, addr, range, page_shift, sparse);
+ }
+ 
+ static int
+ nouveau_uvmm_vmm_map(struct nouveau_uvmm *uvmm,
+ 		     u64 addr, u64 range,
+-		     u64 bo_offset, u8 kind,
++		     u8 page_shift, u64 bo_offset, u8 kind,
+ 		     struct nouveau_mem *mem)
+ {
+ 	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
+@@ -163,7 +164,7 @@
+ 		return -ENOSYS;
+ 	}
+ 
+-	return nvif_vmm_raw_map(vmm, addr, range, PAGE_SHIFT,
++	return nvif_vmm_raw_map(vmm, addr, range, page_shift,
+ 				&args, argc,
+ 				&mem->mem, bo_offset);
+ }
+@@ -182,8 +183,9 @@
+ {
+ 	u64 addr = uvma->va.va.addr;
+ 	u64 range = uvma->va.va.range;
++	u8 page_shift = uvma->page_shift;
+ 
+-	return nouveau_uvmm_vmm_put(to_uvmm(uvma), addr, range);
++	return nouveau_uvmm_vmm_put(to_uvmm(uvma), addr, range, page_shift);
+ }
+ 
+ static int
+@@ -193,9 +195,10 @@
+ 	u64 addr = uvma->va.va.addr;
+ 	u64 offset = uvma->va.gem.offset;
+ 	u64 range = uvma->va.va.range;
++	u8 page_shift = uvma->page_shift;
+ 
+ 	return nouveau_uvmm_vmm_map(to_uvmm(uvma), addr, range,
+-				    offset, uvma->kind, mem);
++				    page_shift, offset, uvma->kind, mem);
+ }
+ 
+ static int
+@@ -203,12 +206,14 @@
+ {
+ 	u64 addr = uvma->va.va.addr;
+ 	u64 range = uvma->va.va.range;
++	u8 page_shift = uvma->page_shift;
+ 	bool sparse = !!uvma->region;
+ 
+ 	if (drm_gpuva_invalidated(&uvma->va))
+ 		return 0;
+ 
+-	return nouveau_uvmm_vmm_unmap(to_uvmm(uvma), addr, range, sparse);
++	return nouveau_uvmm_vmm_unmap(to_uvmm(uvma), addr, range,
++				       page_shift, sparse);
+ }
+ 
+ static int
+@@ -501,7 +506,8 @@
+ 
+ 			if (vmm_get_range)
+ 				nouveau_uvmm_vmm_put(uvmm, vmm_get_start,
+-						     vmm_get_range);
++						     vmm_get_range,
++						     new->map->page_shift);
+ 			break;
+ 		}
+ 		case DRM_GPUVA_OP_REMAP: {
+@@ -538,7 +544,8 @@
+ 				u64 vmm_get_range = ustart - vmm_get_start;
+ 
+ 				nouveau_uvmm_vmm_put(uvmm, vmm_get_start,
+-						     vmm_get_range);
++						     vmm_get_range,
++						     uvma_from_va(va)->page_shift);
+ 			}
+ 			vmm_get_start = uend;
+ 			break;
+@@ -577,6 +584,47 @@
+ 	nouveau_uvmm_sm_prepare_unwind(uvmm, new, ops, last, NULL);
+ }
+ 
++static bool
++op_map_aligned_to_page_shift(const struct drm_gpuva_op_map *op, u8 page_shift)
++{
++	u64 non_page_bits = (1ULL << page_shift) - 1;
++
++	return (op->va.addr & non_page_bits) == 0 &&
++	       (op->va.range & non_page_bits) == 0 &&
++	       (op->gem.offset & non_page_bits) == 0;
++}
++
++static u8
++select_page_shift(struct nouveau_uvmm *uvmm, struct drm_gpuva_op_map *op)
++{
++	struct nouveau_bo *nvbo = nouveau_gem_object(op->gem.obj);
++	struct nouveau_mem *mem = nouveau_mem(nvbo->bo.resource);
++	struct nvif_vmm *vmm = &uvmm->vmm.vmm;
++	int i;
++
++	/* Prefer the BO's page size (128K for compressed Maxwell buffers).
++	 * If the VA/offset cannot satisfy it, fall back to a smaller page size
++	 * that fits, preserving compatibility with older bind granularity.
++	 */
++	if (op_map_aligned_to_page_shift(op, nvbo->page))
++		return nvbo->page;
++
++	for (i = 0; i < vmm->page_nr; i++) {
++		if (vmm->page[i].shift >= nvbo->page)
++			continue;
++		if ((mem->mem.type & NVIF_MEM_VRAM) && !vmm->page[i].vram)
++			continue;
++		if ((mem->mem.type & NVIF_MEM_HOST) &&
++		    (!vmm->page[i].host || vmm->page[i].shift > PAGE_SHIFT))
++			continue;
++		if (op_map_aligned_to_page_shift(op, vmm->page[i].shift))
++			return vmm->page[i].shift;
++	}
++
++	pr_warn_once("nouveau: could not find an appropriate UVMM page size\n");
++	return PAGE_SHIFT;
++}
++
+ static int
+ op_map_prepare(struct nouveau_uvmm *uvmm,
+ 	       struct nouveau_uvma **puvma,
+@@ -592,6 +640,8 @@
+ 
+ 	uvma->region = args->region;
+ 	uvma->kind = args->kind;
++	uvma->page_shift = args->page_shift ? args->page_shift :
++		select_page_shift(uvmm, op);
+ 
+ 	drm_gpuva_map(&uvmm->base, &uvma->va, op);
+ 
+@@ -633,7 +683,8 @@
+ 
+ 			if (vmm_get_range) {
+ 				ret = nouveau_uvmm_vmm_get(uvmm, vmm_get_start,
+-							   vmm_get_range);
++							   vmm_get_range,
++							   new->map->page_shift);
+ 				if (ret) {
+ 					op_map_prepare_unwind(new->map);
+ 					goto unwind;
+@@ -648,6 +699,7 @@
+ 			struct uvmm_map_args remap_args = {
+ 				.kind = uvma_from_va(va)->kind,
+ 				.region = uvma_from_va(va)->region,
++				.page_shift = uvma_from_va(va)->page_shift,
+ 			};
+ 			u64 ustart = va->va.addr;
+ 			u64 urange = va->va.range;
+@@ -704,7 +756,8 @@
+ 				u64 vmm_get_range = ustart - vmm_get_start;
+ 
+ 				ret = nouveau_uvmm_vmm_get(uvmm, vmm_get_start,
+-							   vmm_get_range);
++							   vmm_get_range,
++							   uvma_from_va(va)->page_shift);
+ 				if (ret) {
+ 					op_unmap_prepare_unwind(va);
+ 					goto unwind;
+@@ -802,7 +855,8 @@
+ 	bool sparse = !!uvma->region;
+ 
+ 	if (!drm_gpuva_invalidated(u->va))
+-		nouveau_uvmm_vmm_unmap(to_uvmm(uvma), addr, range, sparse);
++		nouveau_uvmm_vmm_unmap(to_uvmm(uvma), addr, range,
++				       uvma->page_shift, sparse);
+ }
+ 
+ static void
+@@ -893,7 +947,8 @@
+ 				if (n)
+ 					end = n->va.addr;
+ 
+-				nouveau_uvmm_vmm_put(uvmm, addr, end - addr);
++				nouveau_uvmm_vmm_put(uvmm, addr, end - addr,
++						     uvma->page_shift);
+ 			}
+ 
+ 			nouveau_uvma_gem_put(uvma);
+--- a/nouveau_uvmm.h
++++ b/nouveau_uvmm.h
+@@ -33,6 +33,7 @@
+ 
+ 	struct nouveau_uvma_region *region;
+ 	u8 kind;
++	u8 page_shift;
+ };
+ 
+ #define uvmm_from_gpuvm(x) container_of((x), struct nouveau_uvmm, base)

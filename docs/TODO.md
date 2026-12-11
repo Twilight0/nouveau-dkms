@@ -125,7 +125,8 @@ graph TD
   - `gf100_ram_init()` resets `fexec_resident_running = false` on every subdev reinit/resume/D3cold wake-up (verified on Optimus `GF108M` `D3cold` wake-ups).
 - [ ] **Dynamic PCIe Link Scaling, `VarBusLinkWidth = 0` Parity, `CorrErr` W1C Clear & Kepler / Maxwell 1 Support (`v3.2.0`)**:
   - **Prevent PCIe lane-width narrowing (`VarBusLinkWidth = 0`, 526x OEM notebook INFs in `391.35`):** Keep full physical link width instead of passing narrower `03` VBIOS `pstate->pcie_width` values to `nvkm_pcie_set_link()` (`0010`), ensuring speed-only `Gen1 <-> Gen2/Gen3` scaling with zero width-retrain stalls on laptops.
-  - **Extend AC/DC PCIe pin, LIFO order & battery `07` cap to Kepler (`NV_E0`) and Maxwell 1 (`NV_110`):** Generalize `0010`'s `card_type == NV_C0` gate so Kepler (`GK104`–`GK208`) and Maxwell 1 (`GM107`–`GM108`) stay pinned at Gen2/Gen3 across active P-states on AC, scale LIFO outside memory reclocks, and inherit the battery `07` cap and `pstate < 0` `kworker` guard.
+  - **Extend AC/DC PCIe pin, LIFO order & battery `07` cap to Kepler (`NV_E0`):** Generalize `0010`'s `card_type == NV_C0` gate so Kepler (`GK104`–`GK208`) stays pinned at Gen2/Gen3 across active P-states on AC, scales LIFO outside memory reclocks, and inherits the `pstate < 0` `kworker` guard. **Maxwell 1 is chipset `0x110..0x11f` (`card_type == GM100`), not `NV_110`.**
+  - [x] **Maxwell 1 (`GM107`/`GM108`) link-speed pin (`0006`):** The in-kernel `NvDynClkGov` governor pins every governed state's `pcie_speed` to `NVKM_PCIE_SPEED_8_0` on AC; `nvkm_pcie_set_link()` clamps it to the card/bus maximum, so `07 <-> 0f` no longer retrains `Gen1 <-> Gen3`. `gk104_pcie_set_link()` changes speed only, so lane width is never narrowed. Applied on AC and battery alike: the 940M VBIOS keeps Gen3 at its top state on DC, and the link powers down with the GPU when it runtime-suspends. Kepler, LIFO ordering and PMU-offloaded switching remain open.
   - [x] **Clear `PCIe DevSta` `CorrErr` (`PCI_EXP_DEVSTA_CED`, W1C) after speed changes (`0005`):** Clears `CorrErr+` via `pcie_capability_write_word(pci->pdev, PCI_EXP_DEVSTA, PCI_EXP_DEVSTA_CED)` in `nvkm_pcie_set_link()` across Tesla/Fermi/Kepler/Maxwell.
   - **PMU-offloaded PCIe Gen switching (`RMPcieGenSwitchOnPmu`, `470.256.02` `.text+0xa25a2`):** When porting the resident Falcon executor to Kepler/Maxwell 1, evaluate offloading `Gen1 <-> Gen2 <-> Gen3` link retraining to the PMU Falcon to eliminate host CPU wait stalls.
 - [ ] **Desktop PWM Fan Control & Hardware Power Sensors (`hwmon`)**:
@@ -159,7 +160,8 @@ graph TD
 - [ ] **Extract & Program Fermi BLCG / SLCG Clock-Gating Tables**:
   - Extract the static per-chip Block-Level and Second-Level Clock Gating tables from `.rodata` in `nv-kernel.o_binary` for `GF100`–`GF119` and program them during `gr`, `fb`, `copy`, and `therm` init to cut idle power by `2–4 W`. (`nouveau-fix` `gf114-state-diff.md` also catalogs ~18 clock-gating register diffs, e.g. `0x42/0x44` vs `0x00f00000`, and `node-atlas.md` notes `CLK26/27` `0x1371c8`/`0x1371cc = 0x30000` at NVIDIA driver init.)
 - [x] **Hardware GPU Engine Utilization Counters (`0x10a504..0x10a54c`, `PPWR_IDLE_MASK/COUNT/CTRL`)**:
-  - Disassembled `_nv028626rm` (`0x49c450`), `_nv028221rm` (`0x49c830`), and `_nv028219rm` (`0x49c920`) in `390.157` (`0x10a600..0x10a610` are `MEMIF.PORT[0..4]`; the real idle counters are at `0x10a504 + i*0x10`). Configured Slot 0 (`ALWAYS` ref clock), Slot 1 (`0x1` GR), Slot 2 (`0x80` FB), Slot 3 (`0x70` VDEC), and Slot 4 (`0x180000` CE) in `0019-drm-nouveau-pmu-hw-busy-sysfs.patch` and exposed `gpu_busy_percent` / `gpu_busy_detail` via sysfs.
+  - Disassembled `_nv028626rm` (`0x49c450`), `_nv028221rm` (`0x49c830`), and `_nv028219rm` (`0x49c920`) in `390.157` (`0x10a600..0x10a610` are `MEMIF.PORT[0..4]`; the real idle counters are at `0x10a504 + i*0x10`). Configured Slot 0 (`ALWAYS` ref clock), Slot 1 (`0x1` GR), Slot 2 (`0x80` FB), Slot 3 (legacy VDEC only when `msvld`/`mspdec`/`msppp` are bound), and Slot 4 (one PCOPY bit per bound CE instance: GM108 CE0+CE2 -> `0x280000`, Tegra GK20A/GM20B CE2 -> `0x200000`, GF100/GF104/GF110 CE0+CE1 -> `0x180000`) in `0006-drm-nouveau-pmu-busy-telemetry-and-governor.patch` and exposed `gpu_busy_percent` / `gpu_busy_detail` via sysfs; the same counters now drive the in-kernel `NvDynClkGov` governor.
+  - [x] **Per-generation mask derivation:** PPWR masks are derived from the engines nvkm binds. VDEC slots are armed only for bound legacy decoders, CE slots reflect the bound copy engines, and unbound slots are stopped instead of counting an empty mask. `gpu_busy_signals` exposes the raw `0x10a500` idle map and the armed masks.
   - [x] **31-Bit Wrap & S3 Reset Hardening (`0006`):** Hardened `nouveau_hw_busy_sample()` with a `5 s` `ktime_get_mono_fast_ns()` staleness re-prime (before 31-bit wrap even at 405 MHz) and counter-reset anomaly guard (`delta_cnt > delta_ref + (delta_ref >> 4)`).
 
 ### 5. Closing the Performance Parity Gap & Core/Voltage/Ordering Stability with NVIDIA 390.157
@@ -190,11 +192,84 @@ graph TD
     - Parse VBIOS perf entry **byte 14** (cold-chip voltage, when `!= 0x0f`) and **byte 16** (temp threshold °C, `+5 °C` hysteresis) and dynamically adjust voltage within the active P-state on temperature transitions (fixes `20–30 mV` cold undervolting on `GT 630M`, `NVS 5200M`, `Quadro 600`, `NVS 315` — also trigger recheck outside governor loops so manual static P-states update on warm-up).
     - Add **PWM voltage regulator support** in `nvkm/subdev/volt/gf100.c` for mobile `GF108M`/`GF117M`/`GF119M` boards lacking discrete GPIO VID pins.
     - Mask ALL VBIOS-table VID GPIO lines across `0x00e104`, `0x00e108`, and `0x00e280` in memory scripts (`Quadro 600` puts VID1/VID2 on GPIO 16–17 in `0x00e280`; never leave unmasked GPIO writes that drop voltage before core downclocking). Also add PTHERM hardware slowdown (`T2`/`CRIT`, e.g., `0x204c0`/`0x20480`) + progressive `nouveau-dynclockd` step-down (`10` → `0f` at `78 °C` → `0a` at `82 °C` → `07` at `86 °C`) for shared single-blower laptops (XPS L702X).
-- [ ] **Kernel `TAGRAM` Allocation for Z-Cull & Tile Depth Compression (`PLTCG` `0x140000` / `PGRAPH`)**:
-  - Audit and decompile `_nv010721rm` / `_nv031754rm` (`objseq` raster config) so the kernel allocates and exposes `TAGRAM` backing buffers for userspace Mesa (`mesa-aliveos`) to bind Z-Cull and ROP color tile compression tags.
-  - *1080p `GF106M` (`0f`, `590/1181/902 MHz`) benchmark signal:* `terrain` (`60 FPS`), `refract` (`124 FPS`), and `effect2d` (`941 FPS`) saturate the GPU at `95%` HW busy (`60 °C`, `20 °C` below throttle limit) on `43.2 GB/s` DDR3 — hardware Z-Cull + tile compression is the highest-impact remaining kernel-side GPU-bound win (~20–40% DDR3 traffic reduction).
-- [ ] **Fine-Grained BLCG / SLCG Hardware Clock Gating (`0x00020xxx`)**:
-  - Extract `.rodata` tables from `nv-kernel.o_binary` and program them during `gr`/`fb`/`therm` init, cutting idle leakage by `2–4 W` and providing dynamic power/thermal headroom so the core maintains maximum boost frequency without thermal throttling.
+- [x] **ZCULL info ioctl and non-GSP geometry (`0035`)**:
+  - `DRM_IOCTL_NOUVEAU_GET_ZCULL_INFO` is registered and `nvkm_gr_zcull_info` is filled for GF100..GM2xx from the GR topology: `width/subregion align = tpc_total * 16`, `pixel_squares_by_aliquots = 4 * 256` (`NUM_ACTIVE_BANKS=4` in `gf100/gf117_gr_init_zcull`), 16 subregions, 5120 aliquots, 128 B/aliquot, 224/1344 headers.
+  - GM108 validation: `chipset=118 tpc=3 size=0 enable=1`, ioctl returns 0; NVK `vkmark` cube/effect2d/shading/texture run clean at 1920x1080.
+  - The FECS `size_zcull` query returns 0 on GM108; `ctxsw_size` is informational, and NVK allocates the ZCULL plane in the depth image itself.
+  - GSP RM `GET_ZCULL_INFO` is backported to r535/r570. `NvZcullInfo` gates the non-GSP fallback (default on Maxwell 1, opt-in elsewhere).
+  - [ ] Performance A/B on GM108 and Fermi/Kepler: compare `NvZcullInfo=true/false` on `terrain`/`refract`/`effect2d` and record FPS/bandwidth/temperature (the original GF106M signal targeted ~20-40% DDR3 traffic reduction).
+  - [ ] GP100+ LTC TAGRAM: `gp100_ltc` still needs the PMU LS TAGRAM setup.
+- [x] **Maxwell 1 BLCG / SLCG Clock Gating (`0031`/`0032`, GM107/GM108)**:
+  - Extracted the 580.196.07 RM `{reg,value}` BLCG tables from `nvidia.ko` `.data` and verified them against the GM108 mmiotrace capture (102,603 BAR0 writes). The GM107 values are not the GK104 table: `0x40590c`/`0x418500`/`0x418c70`/... use `0x4044`, `0x407000` uses `0x4041`, `0x419cd4`/`0x419cdc`/`0x419f90` use `0x00000002`, and `0x419acc`/`0x419ccc` are absent.
+  - `nvkm/engine/gr/gm107.c` now has the `gm107_clkgate_pack` and `.clkgate_pack`; `nvkm/subdev/therm/gm107.c` switches only `ENG_CLK` to AUTO on GR/CE0/CE1 (`0x20200`/`0x20210`/`0x20214`, `0x...45`), leaving `ENG_MANT/ENG_FILTER` and the `0x20288/0x2028c` idle filter untouched (the GK104 helper does not match this chip).
+  - `0032` adds the RM's separate `{mask,reg+4,value}` half: the shared tuple grew a `mask` field, `gm107_clkgate_init()` does `nvkm_mask()` when the mask is nonzero (0 means a full write), and the GR pack now carries the GPC/ROP/main mask entries (`0x41871c`, `0x418bc0`, `0x41986c`, `0x41be2c`, `0x408a84`.., `0x4041f4`, ...).
+  - `0032` also wires the RM's FB/LTC/CE entries: `gm107_fb` gets the `0x100d10..`/`0x17e030..`/`0x17e3e0`/`0x17e3c8` pack with masks (`0x100d14`, `0x17e050`, `0x17e35c`, `0x13c824`, `0x13cbe4`), and the GR/CE/PMU registers (`0x08e000`, `0x0884e8`, `0x10aa70`) are applied from `gm107_clkgate_enable()` because the CE engine has no clkgate hook.
+  - Gated by the existing `NvPmEnableGating` option (default false).
+  - [x] Measured `NvPmEnableGating=true` on GM108 (`vkmark` cube, 10 s, 1280x720): gating off `300 FPS` / `48 C`; gating on `325`, `306`, `300 FPS` / `44`, `45`, `49 C`. Clocks and pstate are unchanged. No performance regression and no measurable power win; there is no `power1_input` on this board, so temperature is the only proxy. Keep the driver default `false`; enabling it in the local boot config is safe on this GM108.
+  - Do not obtain the A/B by unbinding `0000:06:00.0`. Unbinding with an open nouveau ABI16 channel oopses `nouveau_fence_emit()` during `nouveau_drm_device_remove()`; see [`PCI_UNBIND_ABI16_TEARDOWN.md`](research/PCI_UNBIND_ABI16_TEARDOWN.md). Use a logged-out session or a reboot with the option instead.
+- [ ] **Fermi / Kepler BLCG / SLCG Tables**:
+  - Source the RM `{reg,value}` and `{mask,reg+4,value}` packs from the same `580.196.07` `nvidia.ko` `.data` blob used for Maxwell 1 (`0031`/`0032`), then verify each pack against a per-chip mmiotrace before enabling it.
+  - Cover GF100/GF104/GF106/GF108/GF110/GF114/GF116/GF119 and GK104/106/107/110/208; the tables are per-chip, not a shared Fermi/Kepler pack.
+  - Wire `.clkgate_pack` in `nvkm/engine/gr/gf100.c` / `gk104.c`, plus the FB/LTC/CE entries where the RM writes them; add `*_clkgate_enable()`/`fini()` only for engines that lack a clkgate hook.
+  - Keep the result opt-in under `NvPmEnableGating` (default false) and measure idle power/temperature on a board with a power sensor where available.
+
+#### Compression & Clock-Gating Applicability (evidence, per technique)
+
+| Technique | Hardware | Kernel (`nvkm`) today | Userspace | Verdict |
+|---|---|---|---|---|
+| Texture format compression (BC1–7/RGTC) | All | n/a (format) | Mesa advertises `GL_EXT_texture_compression_*` | Works, same hardware for both drivers |
+| ZBC (compressed clears, color/depth/stencil) | Fermi+ | Implemented: `gm107_ltc` `zbc_color = 16`, `zbc_depth = 16`, `gf100_gr_zbc` | Mesa programs the clear entries | Available; nothing left to add in-kernel |
+| Framebuffer/display compression (FBC) + block-linear `Compression` modifiers | Kepler+ | `dispnv50` format modifiers | Wayland/compositor | Irrelevant: muxless, dGPU never scans out |
+| Delta Color Compression (DCC) | Fermi+ | `NVKM_VMM_PAGE_COMP`; `0033` permits UVMM comp kinds and comp pages; `0034` selects the 128K UVMM page instead of 4K | NVK: `0001` + kernel capability. nvc0 GL: `0003` 32bpp MS0 kind `0xd8`, scanout/shared excluded, `NVC0_NO_COMPRESSION` opt-out | NVK on Maxwell A+; nvc0 GL on Fermi-Pascal. A/B: `NVK_DEBUG=no_compression`, `NVC0_NO_COMPRESSION=1` |
+| Lossless memory compression | Turing+ | n/a | n/a | Not present |
+| Tiling/swizzling (page kinds) | Fermi+ | Layout modifiers exposed | Mesa chooses layouts | Userspace decision |
+| `TAGRAM`/Z-Cull + tile depth compression | Fermi+ | LTC compression tags implemented for GF100..GM200 (`gf100_ltc_oneinit_tag_ram`). ZCULL geometry is exposed by `0035` for non-GSP GF100..GM2xx; GP100+ TAGRAM TBD. | NVK allocates the ZCULL plane in the depth image and programs `0x7c0..0x7f4`. | GM108 validated; performance A/B and Fermi/Kepler remain |
+| BLCG/SLCG clock gating | Fermi–Maxwell 1 | Maxwell 1 implemented in `0031`/`0032` (RM BLCG values+masks, FB/LTC/CE packs, GR/CE0/CE1 `ENG_CLK`); Fermi/Kepler still need per-chip packs | n/a | Power-only; opt-in with `NvPmEnableGating=true`. Mask-aware iterator and FB/LTC/CE packs are in `0032` |
+
+- [ ] **Test nvc0 32bpp MS0 on Fermi (`mesa/patches/0003`)**:
+  - GL only: NVK requires Kepler A+, so Fermi stays on nvc0 Gallium.
+  - On GF100/GF106/GF108/GF110/GF116/GF119, compare `NVC0_NO_COMPRESSION=1` with the default on a 32bpp GL workload (on-screen and offscreen FBO).
+  - Check the legacy VMM 64K/128K `xVxC` comp page, no `gf100_vmm_valid()` `-EINVAL` or corruption, and that scanout/shared surfaces stay uncompressed.
+  - Check the PPWR masks: VDEC `0x70`; CE0+CE1 on GF100/GF104/GF110, CE0 on GF106/GF108/GF116/GF119.
+  - Record FPS/temperature under `scratch/bench` and update this table.
+
+- [x] **Zink + NVK compression stability (`0004`)**:
+  - Images below 2 MiB stay uncompressed; NVK aligns them to 64K, which cannot satisfy the 128K comp page on GM10x, and the UVMM 4K fallback faults the compressed PTE.
+  - GM108 `glmark2` via Zink+NVK with compression on: `222` (jellyfish `290`, terrain `36`, refract `66`, shadow `224`, texture `501`); no device lost. Native nvc0 `393`; proprietary `1622`.
+  - Zink on NVK is functional but not yet a native GL replacement.
+
+- [x] **Compressed-map validation (`0036`) and small comp BO guard (`0037`)**:
+  - `0036` rejects a compressed UVMM kind when `select_page_shift()` lands on a non-comp-capable page. The bind now fails with `-EINVAL` before the GPUVA is registered, instead of `gf100_vmm_valid()` failing after registration and surfacing as a device-lost.
+  - `0037` skips a compressed page larger than the BO in `nouveau_bo_alloc()`; compression is cleared and the uncompressed kind maps through a fitting page. This protects the legacy VMM/nvc0 GL path from the same 128K-page/small-image mismatch.
+  - Both compile-tested against 7.3.8; the Mesa small-image guard (`0004`) remains the default NVK fix.
+
+- [x] **Compressed-page shift, clock telemetry and submit-path overhead (`0038`–`0042`)**:
+  - `0038` exposes `NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT` (`0x1001`): the largest comp-capable VRAM page shift, or `0` when none. NVK can align a compressed image to the real page instead of using a fixed size threshold.
+  - `0039` adds unprivileged `gpu_clock` (the cstate the governor applied), `gpu_clock_measured` (GPC PLL readback) and `gpu_pstate` (`%02x` VBIOS state ID) sysfs nodes so benchmarks can verify the governor without root. The GPC domain divider is read from the domain table instead of a chipset check, and the GPCPLL SDM fraction is decoded when `EN_SDM` is set. On GM108 the governor selects the VBIOS boost cstep: `gpc:1176000` target, `gpc:1164375` integer PLL readback, `0f`, 1.2 V and 48-50 C under a 60 s load. `vkmark` cube is memory/WSI-bound and stays at 309-317 FPS (1280x720) / 128-130 FPS (1920x1080); the value is correct clock selection and telemetry.
+  - `0040` kicks the governor from `DRM_NOUVEAU_EXEC` before the first push and holds the top state for `400 ms`, removing the cold-start poll latency.
+  - `0041` transfers the `vmemdup_user()` push/sync buffers to the exec/bind job instead of `kmemdup()`-ing them; `0042` allocates all VM_BIND ops as one array. Together they drop the duplicate push/sync copies and replace N per-op allocations per VM_BIND with one.
+  - Hardware validated on GM108 (`C2F7CBE8308932BF52AB502`): the governor ramps `405 -> 1176 MHz` (target; integer readback `1164 MHz` with the boost cstep), NVK `vkmark` cube runs clean, and Zink+NVK no longer loses the device. All patches apply with `--fuzz=0` and compile against 7.3.8.
+  - [x] Proprietary Vulkan reference (`NVIDIA 580.196.07`, `vkmark` cube, 1280x720, immediate): `429`/`428`/`412 FPS` (mean `423`) at `1176 MHz` core / `900 MHz` mem. NVK GM108: `300-325 FPS` (mean ~`310`) at the boost cstep. Proprietary is ~`1.36x`; after normalising for the core clock, ~`1.23x`.
+  - [x] Batched PTE updates: profiled on GM108 with `ftrace` (8 s NVK `vkmark` cube): 5,128 `DRM_NOUVEAU_EXEC` ioctls but only 61 `DRM_NOUVEAU_VM_BIND` ioctls, and `nvif_vmm_raw_map()`/`nouveau_uvmm_vmm_map()` did not reach the top 40. Keep one map per GPUVA; a batch API is not justified.
+  - [x] Submit profile: `nouveau_exec_ioctl_exec` averages `26.3 us` (5,128 calls), with `nouveau_job_submit` at `20.7 us`, `drm_gpuvm_exec_lock` `4.1 us`, `nouveau_dynclk_kick` `1.9 us`. At 641 exec/s that is about 1.7% of one CPU; the dominant measured time is blocking `drm_syncobj_array_wait_timeout`/`drm_syncobj_timeline_wait_ioctl`, not CPU. `0041`/`0042` are sufficient for the kernel side; the next useful target is the NVK/WSI syncobj churn (16.8k create + 16.8k destroy + 11.2k handle-to-fd ioctls in the same 8 s).
+  - [x] Clock-path audit: the VBIOS vpstate table defines a base cstep (2143 MHz internal; 1063 MHz core after the integer GPC PLL) and a boost cstep (2352 MHz internal; 1164 MHz core after the integer PLL). The dynamic governor selects the boost cstep unless `NvBoost` is set; `nvkm_cstate_valid()` accepts a cstep when the board can supply its minimum vmap voltage, and the voltage is clamped to the board maximum. The proprietary `1176/900` uses the same core and lower memory. Resolution sweep on XCB/Xwayland: `640x360` `1010 FPS` / GR `57%`, `1280x720` `318 FPS` / GR `82%`, `1920x1080` `130 FPS` / GR `77%`. Native Wayland is compositor-limited: `0005` moves the dma-buf feedback proxy to the display queue, and `0006` falls back to implicit sync for the cross-GPU topology, presenting at `41-73 FPS` (typically `50-55`) on the 60 Hz eDP panel. XCB/Xwayland remains the high-throughput fallback at about `310 FPS`. See [`NVIDIA_GM108_CLOCK_ALGORITHM.md`](research/NVIDIA_GM108_CLOCK_ALGORITHM.md).
+
+- [ ] **GM108 NVDEC/NVENC**:
+  - NVIDIA documents GM108 as the Maxwell 1 exception without any video encode/decode hardware (NVENC/NVDEC matrix: "Except GM108"). There is nothing to bind; `.nvdec`/`.nvenc` stay absent from `nv118_chipset`, and video stays on the iGPU.
+
+- [x] **Compression bandwidth audit (GM108)**:
+  - Raw DRAM fill/copy is `14.8 GB/s` of the `16.0 GB/s` DDR3-2002 ceiling (92%). DCC is active for NVK color/depth/storage images; the offscreen render test is ROP/L2-fill-bound, not DRAM-bound.
+  - Compression is limited to the color/depth/storage image kinds. Raw buffers and sampled-only textures do not use the compressed PTE kinds, Maxwell 1 has no generic lossless memory compression, and FBC is irrelevant because this muxless dGPU never scans out.
+  - Remaining compression work is limited to a compressed DRM modifier plus a same-GPU compositor, or a GPU-side compressed texture-upload path; neither raises the raw DRAM ceiling.
+
+**Bottom line:** the MMU/`nvkm` compression plumbing exists on Fermi+.
+NVK uses it on Maxwell A+ (kernel `0033`/`0034` + Mesa `0001`); nvc0
+GL uses it from Fermi through Pascal (Mesa `0003`). `TAGRAM`: LTC
+compression tags are implemented through GM200; the ZCULL geometry is
+exposed by `0035` and NVK binds the ZCULL plane. GP100+ TAGRAM and the
+performance A/B remain. BLCG/SLCG is implemented
+for Maxwell 1 (`0031`/`0032`, opt-in via `NvPmEnableGating`); the
+Fermi/Kepler packs still need vendor-table extraction (see above).
 
 ### 6. Hardware Quirk & Device Profile Database (`quirks.h`)
 - [x] **Unified `quirks.h` Subsystem Table (`include/nvkm/core/quirks.h` & `0005` patch)**:
@@ -246,6 +321,11 @@ graph TD
 ---
 
 ## Dynamic Governor Modernization
+
+> `NvDynClkGov` (universal `0006`) is the active governor for Fermi (`NV_C0`)
+> and Maxwell 1 (chipset `0x110..0x11f`); signed-Falcon Maxwell 2+ is excluded.
+> `nouveau-utils` provides telemetry/control only. The items below record the
+> design rationale from the userspace prototype.
 
 - [x] **Replace `/proc` CPU-Tick Scanning with Hardware GPU Load Counters (`0x10a504..0x10a54c`)**:
   - Replaced `get_monitored_app_ticks()` `/proc` scanning with a single `< 0.05 ms` read of hardware `GR %`, `FB %`, `VDEC %`, and `CE %` utilization counters via `/sys/class/drm/card*/device/gpu_busy_detail` (with automatic fallback to `/proc` on pre-3.0.0 kernels).
@@ -359,10 +439,15 @@ Because upstream Linux's new Rust driver (`Nova`) exclusively supports Turing (`
     - **`0020`–`0029` — Kepler (`GK104`–`GK208`) Reclocking & Hardware Boost**:
       - `0020-drm-nouveau-kepler-pstate-tables.patch` (`clk/gk104.c`, `clk/gk20a.c`)
       - `0021-drm-nouveau-kepler-ram-timings.patch` (`fb/ramgk104.c` mobile `GK107M`/`GK208M` DDR3 fix bypassing GDDR5 link training)
-    - **`0030`–`0039` — Maxwell 1 (`GM107`–`GM108`) Reclocking (Unsigned PMU)**:
-      - `0030-drm-nouveau-maxwell1-pmu-falcon.patch` (`pmu/gm107.c`, `clk/gm107.c`, `fb/ramgm107.c`)
-    - **`0040`–`0049` — Tesla (`GT215`–`GT218`) PDAEMON Reclocking**:
-      - `0040-drm-nouveau-gt215-pdaemon-clk.patch` (`clk/gt215.c`, `fb/ramgt215.c`)
+    - **`0030`–`0038` — Maxwell 1 (`GM107`–`GM108`) Reclocking (Unsigned PMU)**:
+      - `0030-drm-nouveau-maxwell1-therm-fuse-fallback.patch` (`therm/gm107.c` PTherm read when fuse strap `0x1a8` is clear; exposes `temp1` + real `clk->temp`)
+      - Dynamic scaling lives in the universal in-kernel governor (`0006`): Fermi `NV_C0` + Maxwell 1 chipset `0x110..0x11f`, signed-Falcon Maxwell 2+ excluded. The old `nouveau-dynclockd.py` userspace governor is retired.
+      - Planned: `pmu/gm107.c`, `clk/gm107.c`, `fb/ramgm107.c` pstate/DDR3 coordination (upstream `gk104_ram_calc_sddr3` already drives DDR3, verified on GM108)
+      - **`0f` clock policy (verified on GM108):** the V/F ladder tops out at the boost cstep (`2352 MHz` internal, `1176` displayed). The base cstep is `2143 MHz` internal and the integer GPC PLL lands at `1063 MHz` core; the boost cstep lands at `1164 MHz` core. The dynamic governor uses the VBIOS boost entry by default, `nvkm_cstate_valid()` accepts a cstep when the board can supply its minimum vmap voltage, and `nvkm_volt_set_id()` clamps the request to the board maximum (`1.2 V`). There is no board-specific vmap quirk or overvolt.
+    - **`0039`–`0042` — Universal extensions (`universal_ext`)**:
+      - Clock telemetry, selected-cstate reporting, GPCPLL SDM decode, governor kick and submit-path allocation trimming.
+    - **`0043`–`0049` — Tesla (`GT215`–`GT218`) PDAEMON Reclocking**:
+      - `0043-drm-nouveau-gt215-pdaemon-clk.patch` (`clk/gt215.c`, `fb/ramgt215.c`)
   - **Generation Isolation & Portability**:
     - Universal patches apply cleanly across all GPUs.
     - Generation-specific patches touch isolated subdev paths (`clk/gk104.c` vs `clk/gf100.c`, `fb/ramgk104.c` vs `fb/ramgf100.c`), ensuring changes to one generation can never regress or conflict with another.
@@ -372,7 +457,7 @@ Because upstream Linux's new Rust driver (`Nova`) exclusively supports Turing (`
   - Allows the same unified driver tree to compile out-of-tree without modifications across `6.18 LTS`, `7.2` Arch, and `7.3` CachyOS Clang.
 - [x] **Multi-Generation Chip Matrix Builder (`tools/nouveau-matrix-builder.py` & `testing/test-kernel-matrix.sh`)**:
   - Automated builder supporting generation profiling (`universal`, `fermi`, `kepler`, `maxwell1`, `tesla`, `all`).
-  - Implements `--check-isolation`, standalone monolithic patch synthesis (`--build-patch <gen>`), independent tree construction (`--build-tree <gen>`), and 2D compilation testing against installed kernels.
+  - Implements `check-isolation`, standalone monolithic patch synthesis (`build-patch <gen>`), independent tree construction (`build-tree <gen>`), and 2D compilation testing against installed kernels (`test-generation`/`test-matrix`).
   - Accommodates Kepler and Maxwell 1 "hybrid" V/F Boost reclocking curves and mobile DDR3 bypass (detailed in `RECLOCKING_NOTES.md` §11).
 - [ ] **Upstream Ingestion & Dual-Branch Tracking Workflow (Transition to Owned C Source Tree)**:
   - Move from the `nouveau-source.tar.gz` + `patches/` + `nouveau.patch` patch-stack model to an owned, git-tracked C source tree under `src/`:
@@ -418,9 +503,9 @@ User-space tools are decoupled into [Twilight0/nouveau-utils](https://github.com
 - [x] `nouveau-dynclockd.py` 2.4.0 (hysteresis hold timers, 120 Hz display floor, `/run/nouveau/mode` zero-sudo coordination, `/etc/nouveau-dynclockd.d/*.conf` per-app profiles, hardware `PPWR` sysfs utilization scaling, `/run/nouveau/` telemetry snapshots).
 - [x] `nouveau-ctrl`, `nouveau-tui`, and `tools/nouveau-fermi-diag.py`.
 - [x] Expose `BUSY_HIGH_THRESHOLD` / `BUSY_LOW_THRESHOLD` / `LOAD_2D_STATE` configuration in `nouveau-ctrl` and `nouveau-tui` (`nouveau-utils 2.4.1`, updating `/etc/nouveau-dynclockd.conf`, matching `set_throttle_temp`).
-- [ ] 5-tier ladder completion with synthetic P3 state `0a` (and verify Fermi `FB` `IDLE_MASK` bit).
+- [ ] 5-tier ladder completion with synthetic P3 state `0a` (and verify Fermi `FB` `IDLE_MASK` bit). The in-kernel governor uses lowest/top with a one-step high-refresh floor; a mid-state ladder would need per-generation validation (on Maxwell the mid state still reclocks DDR3).
 - [x] Real-time ASCII sparkline activity history, $P_{est}$, per-client `fdinfo` VRAM/GTT, and battery `07` cap alignment in `nouveau-tui` and `nouveau-ctrl` (`nouveau-utils 2.5.0`).
-- [ ] Multi-GPU / dynamic PCI BDF & DRM card discovery (`card0`/`card1`/`dri/128`) in `nouveau-ctrl`, `nouveau-tui`, and `nouveau-dynclockd.py` for Optimus and multi-GPU systems.
+- [ ] Multi-GPU / dynamic PCI BDF & DRM card discovery (`card0`/`card1`/`dri/128`) in `nouveau-ctrl` and `nouveau-tui` for Optimus and multi-GPU systems.
 - [ ] `nv3dvision-ir` USB emitter synchronization daemon (`0955:0007`) and `nouveau-extract-fw` PureVideo HD / MSENC firmware extractor.
 
 ### Upstream User-Space Strategy (`Twilight0/mesa-aliveos`)

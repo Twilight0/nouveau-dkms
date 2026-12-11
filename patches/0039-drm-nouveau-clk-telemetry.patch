@@ -1,0 +1,236 @@
+# Universal: unprivileged clock telemetry + selected cstate + GPCPLL fractional decode
+diff -ruN -x '*.orig' -x '*.rej' a/include/nvkm/subdev/clk.h b/include/nvkm/subdev/clk.h
+--- a/include/nvkm/subdev/clk.h
++++ b/include/nvkm/subdev/clk.h
+@@ -95,6 +95,7 @@
+ 
+ 	int pwrsrc;
+ 	int pstate; /* current */
++	struct nvkm_cstate *cstate; /* cstate applied for pstate */
+ 	int ustate_ac; /* user-requested (-1 disabled, -2 perfmon) */
+ 	int ustate_dc; /* user-requested (-1 disabled, -2 perfmon) */
+ 	int astate; /* perfmon adjustment (base) */
+diff -ruN -x '*.orig' -x '*.rej' a/nouveau_drm.c b/nouveau_drm.c
+--- a/nouveau_drm.c
++++ b/nouveau_drm.c
+@@ -835,6 +835,131 @@
+ }
+ static DEVICE_ATTR_RO(gpu_busy_signals);
+ 
++static u32 nouveau_dynclk_core_max(struct nvkm_pstate *);
++
++static struct nvkm_pstate *
++nouveau_current_pstate(struct nvkm_clk *clk)
++{
++	struct nvkm_pstate *pstate;
++	int idx = 0;
++
++	if (!clk || clk->pstate < 0)
++		return NULL;
++
++	list_for_each_entry(pstate, &clk->states, head) {
++		if (idx++ == clk->pstate)
++			return pstate;
++	}
++
++	return NULL;
++}
++
++static int
++nouveau_gpc_clock_scale(struct nvkm_clk *clk, int freq)
++{
++	const struct nvkm_domain *domain;
++
++	if (freq <= 0)
++		return freq;
++
++	/* cstate->domain[gpc] and the GPC PLL readback use the domain
++	 * divider (mdiv 2000 on GF100/GK104/GM10x, 1000 on GK20A);
++	 * convert the value to core kHz.
++	 */
++	for (domain = clk->domains; domain->name != nv_clk_src_max; domain++) {
++		if (domain->name == nv_clk_src_gpc && domain->mdiv >= 1000)
++			return freq / (domain->mdiv / 1000);
++	}
++
++	return freq;
++}
++
++static int
++nouveau_gpc_clock_read(struct nouveau_drm *drm)
++{
++	struct nvkm_device *device = nvxx_device(drm);
++
++	if (!device->clk)
++		return 0;
++
++	return nouveau_gpc_clock_scale(device->clk,
++				       nvkm_clk_read(device->clk, nv_clk_src_gpc));
++}
++
++static ssize_t
++gpu_clock_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct nouveau_drm *drm = dev_get_drvdata(dev);
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
++	struct nvkm_pstate *pstate;
++	int gpc, mem;
++
++	if (!clk)
++		return -ENODEV;
++	if (pm_runtime_suspended(dev))
++		return sysfs_emit(buf, "gpc:0 mem:0\n");
++
++	/* Report the cstate the governor actually applied (or the pstate's
++	 * highest cstate before the first program).  gpu_clock_measured
++	 * keeps the raw PLL readback.
++	 */
++	if (clk->pstate >= 0 && clk->cstate) {
++		gpc = nouveau_gpc_clock_scale(clk,
++					      clk->cstate->domain[nv_clk_src_gpc]);
++	} else if ((pstate = nouveau_current_pstate(clk))) {
++		gpc = nouveau_gpc_clock_scale(clk,
++					      nouveau_dynclk_core_max(pstate));
++	} else {
++		gpc = nouveau_gpc_clock_read(drm);
++	}
++	mem = nvkm_clk_read(clk, nv_clk_src_mem);
++	return sysfs_emit(buf, "gpc:%d mem:%d\n", max(gpc, 0), max(mem, 0));
++}
++static DEVICE_ATTR_RO(gpu_clock);
++
++static ssize_t
++gpu_clock_measured_show(struct device *dev, struct device_attribute *attr,
++			char *buf)
++{
++	struct nouveau_drm *drm = dev_get_drvdata(dev);
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
++	int gpc, mem;
++
++	if (!clk)
++		return -ENODEV;
++	if (pm_runtime_suspended(dev))
++		return sysfs_emit(buf, "gpc:0 mem:0\n");
++
++	gpc = nouveau_gpc_clock_read(drm);
++	mem = nvkm_clk_read(clk, nv_clk_src_mem);
++	return sysfs_emit(buf, "gpc:%d mem:%d\n", max(gpc, 0), max(mem, 0));
++}
++static DEVICE_ATTR_RO(gpu_clock_measured);
++
++static ssize_t
++gpu_pstate_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct nouveau_drm *drm = dev_get_drvdata(dev);
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
++	struct nvkm_pstate *pstate;
++
++	if (!clk || clk->pstate < 0)
++		return -ENODEV;
++
++	/* clk->pstate is the list index; expose the VBIOS state ID used by
++	 * the debugfs pstate node (for example 0f, not 02).
++	 */
++	pstate = nouveau_current_pstate(clk);
++	if (!pstate)
++		return -ENODEV;
++
++	return sysfs_emit(buf, "%02x\n", pstate->pstate);
++}
++static DEVICE_ATTR_RO(gpu_pstate);
++
+ static ssize_t
+ mem_info_vram_total_show(struct device *dev, struct device_attribute *attr, char *buf)
+ {
+@@ -861,6 +986,9 @@
+ 	&dev_attr_gpu_busy_percent.attr,
+ 	&dev_attr_gpu_busy_detail.attr,
+ 	&dev_attr_gpu_busy_signals.attr,
++	&dev_attr_gpu_clock.attr,
++	&dev_attr_gpu_clock_measured.attr,
++	&dev_attr_gpu_pstate.attr,
+ 	&dev_attr_mem_info_vram_total.attr,
+ 	&dev_attr_mem_info_vram_used.attr,
+ 	NULL,
+@@ -1677,8 +1805,9 @@
+ 		 */
+ 		if (drm->dynclk_pstate == high->pstate &&
+ 		    power_supply_is_system_supplied() != 0) {
+-			u32 want = nouveau_dynclk_core_max(high);
+-			int core = nvkm_clk_read(clk, nv_clk_src_gpc);
++			u32 want = nouveau_gpc_clock_scale(clk,
++							   nouveau_dynclk_core_max(high));
++			int core = nouveau_gpc_clock_read(drm);
+ 
+ 			if (core > 0 && want &&
+ 			    core < want * NOUVEAU_DYNCLK_HEAL_PCT / 100)
+diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
+--- a/nvkm/subdev/clk/base.c
++++ b/nvkm/subdev/clk/base.c
+@@ -421,6 +421,8 @@
+ 	if (ret == 0) {
+ 		ret = clk->func->prog(clk);
+ 		clk->func->tidy(clk);
++		if (ret == 0)
++			clk->cstate = cstate;
+ 	}
+ 
+ 	if (volt) {
+@@ -934,6 +936,7 @@
+ {
+ 	struct nvkm_clk *clk = nvkm_clk(subdev);
+ 	flush_work(&clk->work);
++	clk->cstate = NULL;
+ 	if (clk->func->fini)
+ 		clk->func->fini(clk);
+ 	return 0;
+@@ -1000,6 +1003,7 @@
+ 	clk->temp = 90; /* reasonable default value */
+ 	nvkm_pstate_calc(clk, true);
+ 	clk->pstate = -1;
++	clk->cstate = NULL;
+ 	return 0;
+ }
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/clk/gk104.c b/nvkm/subdev/clk/gk104.c
+--- a/nvkm/subdev/clk/gk104.c
++++ b/nvkm/subdev/clk/gk104.c
+@@ -67,6 +67,7 @@
+ 	u32 M = (coef & 0x000000ff) >> 0;
+ 	u32 sclk;
+ 	u16 fN = 0xf000;
++	bool sdm = false;
+ 
+ 	if (!(ctrl & 0x00000001))
+ 		return 0;
+@@ -90,6 +91,12 @@
+ 	case 0x137040:
+ 	case 0x1370e0:
+ 		sclk = read_div(clk, (pll & 0xff) / 0x20, 0x137120, 0x137140);
++		/* The GPCPLL feedback divider has a sigma-delta fractional
++		 * part in CFG2[7:0], active only while DVFS1[28] (EN_SDM) is
++		 * set.  CFG2[7:0] is a signed value centred on -16, so the
++		 * effective divider is N + (sdm + 16) / 32.
++		 */
++		sdm = !!(nvkm_rd32(device, pll + 0x14) & 0x10000000);
+ 		break;
+ 	default:
+ 		return 0;
+@@ -98,7 +105,13 @@
+ 	if (P == 0)
+ 		P = 1;
+ 
+-	sclk = (sclk * N) + (((u16)(fN + 4096) * sclk) >> 13);
++	if (sdm) {
++		s32 frac = (s8)nvkm_rd32(device, pll + 0x0c);
++
++		sclk = (sclk * N) + (((frac + 16) * sclk) / 32);
++	} else {
++		sclk = (sclk * N) + (((u16)(fN + 4096) * sclk) >> 13);
++	}
+ 	return sclk / (M * P);
+ }
+ 
