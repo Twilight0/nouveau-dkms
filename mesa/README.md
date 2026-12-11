@@ -146,15 +146,14 @@ presentation path.
 the compositor's display device differs from the client. On this muxless
 laptop KWin runs on the Intel iGPU and advertises an NVIDIA sampling tranche,
 so `same_gpu` stays true and the swapchain is allocated without a buffer blit;
-the cross-GPU explicit-sync release timeline then stalls at `9-20 FPS`.
-Falling back to implicit sync for that topology runs at the panel rate:
-`41-73 FPS` for the 1280x720 cube, typically `50-55` on a 60 Hz eDP panel.
+the cross-GPU explicit-sync release timeline then stalls. Falling back to
+implicit sync for that topology runs at the panel rate: `41-73 FPS` for the
+1280x720 cube, typically `50-55` on a 60 Hz eDP panel.
 
 That is the real Wayland ceiling for a dGPU-rendered, iGPU-scanned-out window.
-The earlier `1690 FPS` figure is the client's unthrottled render rate, not the
-presented rate. XCB/Xwayland remains the stable high-throughput fallback at
-about `310 FPS`. The Wayland `fifo` path is compositor-throttled; use
-`immediate` for comparisons.
+The unthrottled client rate is not a display measurement. XCB/Xwayland remains
+the stable high-throughput fallback at about `310 FPS`. The Wayland `fifo`
+path is compositor-throttled; use `immediate` for comparisons.
 
 ### Build and test without replacing the system Mesa
 

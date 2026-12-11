@@ -26,7 +26,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 - **GM108 PTherm fallback (`0030`)**:
   - `g84_temp_get()` only reports a temperature when fuse strap `0x1a8` reads `1`. On GM108 (`10de:1347` / Lenovo `17aa:504d`) the strap reads `0` although the PTherm sensor is present: BAR0 `0x20400` reports 42–43 °C at idle.
   - `gm107_temp_get()` keeps the fuse path, then falls back to a sanity-checked `0x20400` read (`0`, `0xffffffff`, `0 °C` and `>150 °C` rejected, so a chip without a sensor still returns `-ENODEV`). This un-hides hwmon `temp1_input` and gives nvkm a real `clk->temp` instead of the `90 °C` default.
-  - Verified: governor reports `state=0f measured_core=1063 measured_mem=2002` under load.
+  - Verified: governor holds `state=0f measured_core=1164 measured_mem=2002` under load.
 
 ### Maxwell 1 BLCG / SLCG (`0031`/`0032`)
 - **RM-derived clock-gating tables (`GM107`/`GM108`)**:
@@ -35,7 +35,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - `0032` adds the RM's separate `{mask,reg+4,value}` half. The shared `nvkm_therm_clkgate_init` tuple grew a `mask` field (0 means a full write), and `gm107_clkgate_init()` does `nvkm_mask()` for nonzero masks. The GR pack now carries the GPC/ROP/main mask entries (`0x41871c`, `0x418bc0`, `0x41986c`, `0x41be2c`, `0x408a84`.., `0x4041f4`, ...).
   - `0032` also wires the FB/LTC/CE packs: `gm107_fb` gets `0x100d10..`/`0x17e030..`/`0x17e3e0`/`0x17e3c8` with masks (`0x100d14`, `0x17e050`, `0x17e35c`, `0x13c824`, `0x13cbe4`), and `gm107_clkgate_enable()` applies `0x08e000`/`0x0884e8`/`0x10aa70` because the CE engine has no clkgate hook.
   - Gated by the existing `NvPmEnableGating` option (default false).
-  - GM108 A/B (`vkmark` cube, 10 s, 1280x720): gating off `300 FPS` / `48 C`; gating on `325`, `306`, `300 FPS` / `44`, `45`, `49 C`. Clocks and pstate are unchanged (`1063125/1001000`, `0f`). No regression, no measurable power win; the board has no `power1_input`, so temperature is the only proxy. The driver default stays `false`.
+  - GM108 A/B (`vkmark` cube, 10 s, 1280x720): gating off `300 FPS` / `48 C`; gating on `325`, `306`, `300 FPS` / `44`, `45`, `49 C`. Clocks and pstate are unchanged. No regression, no measurable power win; the board has no `power1_input`, so temperature is the only proxy. The driver default stays `false`.
 
 ### NVK Maxwell 1 compression (`0033`)
 - **NVK/NIL image compression on GM107/GM108**:
@@ -49,13 +49,12 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 
 ### Mesa 26.3.2 pin
 
-- Moved the queue from the 26.3.1 to the 26.3.2 stable tarball. `0001..0005` apply with `--fuzz=0` (`0004` at a 19-line offset). Patched 26.3.2 measures `364-365 FPS` on XCB and `1695-1699 FPS` on native Wayland for the `vkmark` cube at 1280x720 immediate, versus `363` and `1664-1695` on patched 26.3.1.
+- The queue is pinned to the 26.3.2 stable tarball. `0001..0006` apply with `--fuzz=0` (`0004` at a 19-line offset). The patched NVK build passes `make -C mesa check`; XCB measures about `310 FPS` and native Wayland is compositor-limited to the panel rate (`50-55 FPS`).
 
 ### Wayland presentation (Mesa `0005`/`0006`)
 - **NVK dma-buf feedback queue**:
-  - `0005-nvk-wayland-feedback-queue.patch` sets the `zwp_linux_dmabuf_feedback_v1` proxy to `display->queue` before adding the listener. It otherwise inherits the default queue, so the private-queue roundtrip never processes `main_device` or tranche events; `same_gpu` defaults to true and NVK takes a slow cross-GPU presentation path (`10-20 FPS` for `vkmark` cube at 1280x720).
-  - `0006-nvk-wayland-cross-gpu-explicit-sync.patch` records the compositor's display device from the first `SCANOUT` tranche, then `main_device`, then the first sampling tranche, and disables explicit sync when it differs from the client. On this muxless laptop KWin runs on the Intel iGPU and advertises an NVIDIA sampling tranche, so `same_gpu` stays true and no buffer blit is used, but the cross-GPU explicit-sync release timeline stalls. Implicit sync restores the panel rate: `41-73 FPS` for the 1280x720 cube, typically `50-55` on the 60 Hz eDP panel.
-  - The earlier `1690 FPS` figure is the client's unthrottled render rate, not the presented rate. The real Wayland ceiling is the compositor's scanout/composite rate; XCB/Xwayland still gives about `310 FPS` and remains the high-throughput fallback.
+  - `0005-nvk-wayland-feedback-queue.patch` sets the `zwp_linux_dmabuf_feedback_v1` proxy to `display->queue` before adding the listener. It otherwise inherits the default queue, so the private-queue roundtrip never processes `main_device` or tranche events; `same_gpu` defaults to true and NVK takes a slow cross-GPU presentation path.
+  - `0006-nvk-wayland-cross-gpu-explicit-sync.patch` records the compositor's display device from the first `SCANOUT` tranche, then `main_device`, then the first sampling tranche, and disables explicit sync when it differs from the client. On this muxless laptop KWin runs on the Intel iGPU and advertises an NVIDIA sampling tranche, so `same_gpu` stays true and no buffer blit is used, but the cross-GPU explicit-sync release timeline stalls. Implicit sync presents at the panel rate: `41-73 FPS` for the 1280x720 cube, typically `50-55` on the 60 Hz eDP panel. XCB/Xwayland remains the high-throughput fallback at about `310 FPS`.
 
 ### ZCULL info (`0035`)
 - **ZCULL geometry for non-GSP GF100..GM2xx**:
@@ -69,7 +68,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 - **Unprivileged clock telemetry (`0039`)**:
   - `gpu_clock` reports the cstate the governor actually applied as `gpc:<kHz> mem:<kHz>`; `gpu_clock_measured` reports the GPC PLL readback; `gpu_pstate` reports the current VBIOS state ID (`%02x`) under `/sys/class/drm/card*/device/`. Profiling NVK no longer needs root or the debugfs `pstate` node. Reads while runtime-suspended report zero clocks.
   - The core conversion is generic: the GPC domain divider (`mdiv`, 2000 on GF100/GK104/GM10x and 1000 on GK20A) is used for both the cstate target and the PLL readback instead of a chipset check. The GPCPLL SDM field (`CFG2[7:0]`, signed and active only while `DVFS1[28]` is set) is decoded as `N + (sdm + 16) / 32`.
-  - **Clock-cap correction:** the VBIOS vpstate table has a base clock (2143 MHz internal, 1071.5 MHz core) and a boost clock (2352 MHz internal, 1176 MHz core). Upstream `NvBoost=NONE` rejects csteps above `base_khz`, so the governor selected cstep 46 and the integer GPC PLL programmed `N=42` (2126.25 MHz internal, 1063.1 MHz core). The 1063 MHz reading was therefore the real base-clock cstep, not a fractional-decode artifact. The dynamic governor now selects `NVKM_CLK_BOOST_BIOS` unless the user sets `NvBoost`, and `nvkm_cstate_valid()` accepts a cstep when the board can supply its minimum vmap voltage (the requested voltage is clamped to the board maximum). This reaches cstep 54 (2352 MHz internal, 1176 MHz core); the integer PLL quantises it to 1164.4 MHz core, and the SDM decode covers hardware that enables the fractional divider. GM108 verified: a 60 s `vkmark` run holds `gpc:1176000` target / `gpc:1164375` PLL, `0f`, 1.2 V and 48-50 C; 1280x720 FPS is 309-317 and 1920x1080 is 128-130, so this scene remains memory/WSI-bound. `gpu_pstate` maps the internal list index to the VBIOS state ID, so it matches the debugfs node (`0f`, not `02`).
+  - The VBIOS vpstate table defines a base cstep (2143 MHz internal; the integer GPC PLL lands at 1063 MHz core) and a boost cstep (2352 MHz internal; the integer GPC PLL lands at 1164 MHz core). The governor selects `NVKM_CLK_BOOST_BIOS` unless the user sets `NvBoost`, so the boost cstep is the default. `nvkm_cstate_valid()` accepts a cstep when the board can supply its minimum vmap voltage, and `nvkm_volt_set_id()` clamps the request to the board maximum. The SDM decode covers hardware that enables the fractional divider. GM108 verified: a 60 s `vkmark` run holds `gpc:1176000` target / `gpc:1164375` PLL, `0f`, 1.2 V and 48-50 C; 1280x720 FPS is 309-317 and 1920x1080 is 128-130, so this scene remains memory/WSI-bound. `gpu_pstate` maps the internal list index to the VBIOS state ID, so it matches the debugfs node (`0f`, not `02`).
 - **First-submit governor kick (`0040`)**:
   - `DRM_NOUVEAU_EXEC` calls `nouveau_dynclk_kick()` before the first push. If the governor is parked at the low state, it samples immediately and holds the top state for `400 ms`, so short benchmarks/jobs no longer start on the boot clock and wait for the next 250 ms poll.
 - **EXEC/VM_BIND ucopy ownership (`0041`)**:

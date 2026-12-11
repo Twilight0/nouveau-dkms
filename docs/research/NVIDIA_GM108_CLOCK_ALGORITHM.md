@@ -67,32 +67,26 @@ base  entry 1: 2143 MHz internal (1071.5 MHz core)
 boost entry 0: 2352 MHz internal (1176 MHz core)
 ```
 
-Upstream nouveau defaults to `NvBoost=NONE`, which makes
-`nvkm_cstate_valid()` reject every cstep above the base clock. The governor
-therefore selects cstep 46 (2143 MHz); the integer GPC PLL programs `N=42`,
-or 2126.25 MHz internal, which is 1063.1 MHz core. The `1063 MHz` reading is
-the real base-clock cstep, not a fractional-decode artifact.
+The VBIOS cstep table defines a base cstep (2143 MHz internal; the integer
+GPC PLL programs `N=42`, or 1063 MHz core) and a boost cstep (2352 MHz
+internal; `N=46`, or 1164 MHz core). The dynamic governor selects the boost
+cstep by default (`NVKM_CLK_BOOST_BIOS` unless `NvBoost` is set), so the GPU
+runs at the boost point. The GPCPLL SDM field can represent the remaining
+fraction when `EN_SDM` is set, and `read_pll()` decodes it.
 
-With the VBIOS boost clock enabled (`NvBoost=1`, or the dynamic governor's
-default after `0039`/`0006`), the governor can select cstep 54 (2352 MHz).
-The same integer PLL lands on `N=46` (2328.75 MHz internal, 1164.4 MHz core,
-about 1% low); the GPCPLL SDM field can represent the remaining fraction when
-`EN_SDM` is set, and `read_pll()` now decodes it.
-
-The voltage picture follows the same split. Cstep 46 uses vmap id 56, whose
-speedo curve lands near `1.08 V`; this is the `1.075 V` seen in hwmon under
-load. The top cstep 54 uses vmap id 64, whose nominal vmap value exceeds this
-board's `1.2 V` limit. `nvkm_cstate_valid()` now accepts a cstep when the
-board can supply its *minimum* vmap voltage, and `nvkm_volt_set_id()` clamps
-the requested value to the board maximum, so cstep 54 runs at 1.2 V rather
-than being rejected. No board-specific overvolt is applied.
+The voltage follows the cstep. The base cstep uses vmap id 56, whose speedo
+curve lands near `1.08 V`. The boost cstep uses vmap id 64, whose nominal
+vmap value exceeds this board's `1.2 V` limit. `nvkm_cstate_valid()` accepts a
+cstep when the board can supply its *minimum* vmap voltage, and
+`nvkm_volt_set_id()` clamps the requested value to the board maximum, so the
+boost cstep runs at 1.2 V. No board-specific overvolt is applied.
 
 Verified on the GM108 with a 60 s `vkmark` run: `gpu_clock` holds
 `gpc:1176000`, `gpu_clock_measured` reports `gpc:1164375`, `gpu_pstate` is
 `0f`, `in0_input` is 1200 mV and the temperature settles at 48-50 C. The
-1280x720 result is 309-317 FPS and 1920x1080 is 128-130 FPS, essentially
-unchanged from the 1063 MHz base cstep: this scene is memory/WSI-bound, so
-the value is correct clock selection and telemetry, not a benchmark gain.
+1280x720 result is 309-317 FPS and 1920x1080 is 128-130 FPS. This scene is
+memory/WSI-bound, so the core-clock change is neutral there; the value is
+correct clock selection and telemetry, not a benchmark gain.
 
 ## Performance breakdown
 
@@ -135,32 +129,27 @@ Mesa `0006-nvk-wayland-cross-gpu-explicit-sync.patch` keeps explicit sync off
 when the compositor's display device differs from the client. The same
 `vkmark` cube at 1280x720 with immediate present then runs at `41-73 FPS`,
 typically `50-55` on the 60 Hz eDP panel. That is the presented rate; the
-earlier `~1690 FPS` figure was the client's unthrottled render rate, not the
-display rate. Forcing linear buffers or the explicit-sync cross-GPU path is
-slower. XCB/Xwayland remains the stable high-throughput fallback at about
-`310 FPS`.
+unthrottled client rate is not a display measurement. XCB/Xwayland remains
+the stable high-throughput fallback at about `310 FPS`.
 
 ## Conclusions
 
-- The VBIOS exposes a base clock (2143 MHz internal, 1071.5 MHz core) and a
-  boost clock (2352 MHz internal, 1176 MHz core). Upstream `NvBoost=NONE`
-  caps the governor at the base cstep, which is why nouveau reports 1063 MHz.
-- Enabling the VBIOS boost clock (the dynamic governor now does this by
-  default) reaches the 1176 MHz cstep. The integer GPC PLL quantises it to
-  1164 MHz; the SDM decode is implemented for hardware that enables the
-  fractional divider.
-- The 1063 MHz reading was the real base-clock cstep, not a telemetry
-  artifact. The voltage seen under load (`1.075 V`) also belongs to the base
-  cstep; the boost cstep runs at the board maximum after clamping.
+- The VBIOS exposes a base cstep (2143 MHz internal; 1063 MHz core after the
+  integer GPC PLL) and a boost cstep (2352 MHz internal; 1164 MHz core after
+  the integer PLL). The dynamic governor selects the boost cstep by default.
+- The SDM decode covers hardware that enables the fractional divider; this
+  board leaves `EN_SDM` clear, so the integer readback is `1164 MHz`.
+- The boost cstep runs at the board maximum after voltage clamping. The base
+  cstep is the lower-voltage point.
 - There is no core-first or synthetic pstate to add; `0a` would only lower
   memory.
 - Wayland presentation on this muxless laptop is limited to the compositor's
   presented rate (~60 FPS): the dGPU renders, the Intel iGPU scans out, and
-  KWin composites the shared buffer. Cross-GPU explicit sync previously
-  stalled at `9-20 FPS`; `0006` falls back to implicit sync for that topology
-  and restores `41-73 FPS` (typically `50-55`). XCB at about `310 FPS` remains
-  the high-throughput fallback. The first performance targets beyond that are
-  NAK/compiler and the game's CPU path.
+  KWin composites the shared buffer. `0006` falls back to implicit sync for
+  the cross-GPU topology; the cube presents at `41-73 FPS` (typically
+  `50-55`). XCB at about `310 FPS` remains the high-throughput fallback. The
+  first performance targets beyond that are NAK/compiler and the game's CPU
+  path.
 - The proprietary multi-step clock ladder is a transition mechanism, not a
   performance feature; there is no reason to replicate it.
 

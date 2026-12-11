@@ -115,7 +115,7 @@ options nouveau modeset=1 vblank_continuous=1 config=NvFermiMemReclock=true
 
 ## 5. Options Particularly Useful for `nouveau-utils`
 
-These options directly affect or complement **`nouveau-ctrl`**, **`nouveau-tui`** and the in-kernel clock governor. `nouveau-dynclockd` is retired: dynamic scaling is now done by the kernel (`NvDynClkGov`), so `nouveau-utils` is telemetry/control only.
+These options directly affect or complement **`nouveau-ctrl`**, **`nouveau-tui`** and the in-kernel clock governor. Dynamic scaling is handled by the kernel (`NvDynClkGov`), so `nouveau-utils` is telemetry/control only.
 
 1. **`config=NvDynClkGov=true`** *(default)*
    - In-kernel dynamic pstate governor for Fermi (`NV_C0`) and Maxwell 1 (`GM10x`, chipset `0x110..0x11f`). It reads the same PPWR busy counters and applies the same `07`/`0f` policy the userspace daemon used. Set `false` to hand control back to manual `pstate` writes.

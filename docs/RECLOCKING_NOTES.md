@@ -53,7 +53,7 @@ This document is the unified hardware, kernel, and reverse-engineering reference
 | **Dynamic PCIe Gen1 ↔ Gen2 Scaling** | **Working (`v2.0.1+`)** | Automatically scales between PCIe Gen1 (`2.5 GT/s x16`) in `03`/`07` and Gen2 (`5.0 GT/s x16`, `8.0 GB/s`) in `0f`/`10`. See §8.4. |
 | **Live TTM VRAM Telemetry & Battery Cap** | **Working (`v2.1.0+`)** | Exact TTM `VRAM:` readout in debugfs + `/run/nouveau/vram` snapshot and `BATTERY_CAP` AC/DC profile awareness. |
 | **Zero-Flash VBlank Memory Reclocking** | **Root Cause Solved (§10.4)** | Host-side `gf100_ram_wait_vblank()` landed in `v2.1.0`; full zero-flash requires moving `WAIT_VBLANK` inside `memx_exec_custom.fuc` + `ISOHUB` watermark boost (`_nv031916rm`). |
-| **Dynamic Clock Governor (`NvDynClkGov`, formerly `nouveau-dynclockd`)** | **Working** | Automatically scales P-states (`03`/`07` ↔ `0f`) with thermal protection and resume boost; userspace `nouveau-dynclockd` retired. |
+| **Dynamic Clock Governor (`NvDynClkGov`)** | **Working** | Automatically scales P-states (`03`/`07` ↔ `0f`) with thermal protection and resume boost; userspace provides telemetry/control only. |
 | **Backlight & Fan RPM Telemetry** | **Working** | ACPI EC hotkey driver (`dell-xps-brightness-dkms`) and `dell_smm_hwmon` RPM monitoring in `nouveau-ctrl` / `nouveau-tui`. |
 
 ---
