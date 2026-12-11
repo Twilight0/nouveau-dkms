@@ -82,6 +82,21 @@ The kernel submit path is not the bottleneck: the ftrace profile showed
 The userspace syncobj churn is much larger: 16.8k create + 16.8k destroy +
 11.2k handle-to-fd + 33.9k array-find in 8 s.
 
+### Wayland vs XCB
+
+NVK was rebuilt with `platforms=x11,wayland`; `VK_KHR_wayland_surface` is
+present and `vulkaninfo` lists the 940M NVK device for it. The same
+`vkmark` cube at 1280x720 with immediate present:
+
+| Winsys | Runs | Frame time |
+|---|---:|---:|
+| Wayland | `19`, `20`, `10 FPS` | `50-100 ms` |
+| XCB / Xwayland | `307`, `320`, `321 FPS` | `3.1-3.3 ms` |
+
+Native Wayland is far slower on this muxless setup. Stay on XCB/Xwayland;
+the ~18% GR headroom is not an Xwayland penalty. The Wayland path is a
+separate cross-GPU presentation problem and is not the next optimization.
+
 ## Conclusions
 
 - The governor already selects the correct top VBIOS state (`0f`): 1176 MHz
@@ -90,8 +105,9 @@ The userspace syncobj churn is much larger: 16.8k create + 16.8k destroy +
 - The measured `1063 MHz` is a telemetry artifact, not a real clock deficit.
 - There is no core-first or synthetic pstate to add; `0a` would only lower
   memory.
-- The first performance target is the NVK/WSI CPU path (syncobj/present),
-  then NAK/compiler for the remaining ~10%.
+- The first performance target is the XCB/syncobj path (syncobj/present),
+  then NAK/compiler for the remaining ~10%. Native Wayland is slower, so the
+  XCB/Xwayland path stays.
 - The proprietary multi-step clock ladder is a transition mechanism, not a
   performance feature; there is no reason to replicate it.
 
