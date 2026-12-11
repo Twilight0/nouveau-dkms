@@ -140,14 +140,21 @@ The kernel side is shared where the paths overlap:
 `zwp_linux_dmabuf_feedback_v1` proxy to the WSI display event queue. It
 otherwise inherits the default queue, so the private-queue roundtrip never
 processes `main_device` or tranche events; NVK falls back to a slow cross-GPU
-presentation path and the benchmark collapses to 10-20 FPS.
+presentation path.
 
-Wayland presentation is compositor-state dependent on this muxless laptop:
-the same build alternates between `9-15 FPS` and about `1690 FPS` with
-explicit sync enabled, and disabling explicit sync ranges from `5` to
-`1700 FPS`. No automatic driver policy is applied. XCB/Xwayland stays the
-stable fallback at about `310 FPS`. The Wayland `fifo` path is
-compositor-throttled; use `immediate` for comparisons.
+`0006-nvk-wayland-cross-gpu-explicit-sync.patch` keeps explicit sync off when
+the compositor's display device differs from the client. On this muxless
+laptop KWin runs on the Intel iGPU and advertises an NVIDIA sampling tranche,
+so `same_gpu` stays true and the swapchain is allocated without a buffer blit;
+the cross-GPU explicit-sync release timeline then stalls at `9-20 FPS`.
+Falling back to implicit sync for that topology runs at the panel rate:
+`41-73 FPS` for the 1280x720 cube, typically `50-55` on a 60 Hz eDP panel.
+
+That is the real Wayland ceiling for a dGPU-rendered, iGPU-scanned-out window.
+The earlier `1690 FPS` figure is the client's unthrottled render rate, not the
+presented rate. XCB/Xwayland remains the stable high-throughput fallback at
+about `310 FPS`. The Wayland `fifo` path is compositor-throttled; use
+`immediate` for comparisons.
 
 ### Build and test without replacing the system Mesa
 

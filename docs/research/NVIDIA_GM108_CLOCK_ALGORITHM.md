@@ -126,14 +126,19 @@ on the default event queue, so the WSI private-queue roundtrip never processed
 slow cross-GPU presentation path.
 
 Mesa `0005-nvk-wayland-feedback-queue.patch` moves the feedback proxy to
-`display->queue`. With the feedback processed, the same `vkmark` cube at
-1280x720 with immediate present:
+`display->queue`. The feedback then reports the compositor's Intel display
+device and an NVIDIA sampling tranche, so `same_gpu` stays true and no buffer
+blit is used. Explicit sync is still cross-GPU (KWin runs on the Intel iGPU)
+and its release timeline stalls at `9-20 FPS`.
 
-Presentation remains compositor-state dependent: the same build alternates
-between `9-15 FPS` and about `1690 FPS` with explicit sync enabled, and
-disabling explicit sync ranges from `5` to `1700 FPS`. Forcing linear buffers
-or the cross-GPU path made it slower. No automatic driver policy is applied;
-XCB/Xwayland remains the stable fallback at about `310 FPS`.
+Mesa `0006-nvk-wayland-cross-gpu-explicit-sync.patch` keeps explicit sync off
+when the compositor's display device differs from the client. The same
+`vkmark` cube at 1280x720 with immediate present then runs at `41-73 FPS`,
+typically `50-55` on the 60 Hz eDP panel. That is the presented rate; the
+earlier `~1690 FPS` figure was the client's unthrottled render rate, not the
+display rate. Forcing linear buffers or the explicit-sync cross-GPU path is
+slower. XCB/Xwayland remains the stable high-throughput fallback at about
+`310 FPS`.
 
 ## Conclusions
 
@@ -149,10 +154,13 @@ XCB/Xwayland remains the stable fallback at about `310 FPS`.
   cstep; the boost cstep runs at the board maximum after clamping.
 - There is no core-first or synthetic pstate to add; `0a` would only lower
   memory.
-- Wayland presentation is compositor-state dependent (`9-15` to about
-  `1690 FPS` with explicit sync, `5-1700 FPS` without); there is no safe
-  automatic policy. XCB at about `310 FPS` is the stable fallback. The
-  first performance targets remain NAK/compiler and the compositor path.
+- Wayland presentation on this muxless laptop is limited to the compositor's
+  presented rate (~60 FPS): the dGPU renders, the Intel iGPU scans out, and
+  KWin composites the shared buffer. Cross-GPU explicit sync previously
+  stalled at `9-20 FPS`; `0006` falls back to implicit sync for that topology
+  and restores `41-73 FPS` (typically `50-55`). XCB at about `310 FPS` remains
+  the high-throughput fallback. The first performance targets beyond that are
+  NAK/compiler and the game's CPU path.
 - The proprietary multi-step clock ladder is a transition mechanism, not a
   performance feature; there is no reason to replicate it.
 

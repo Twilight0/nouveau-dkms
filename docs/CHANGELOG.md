@@ -51,10 +51,11 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 
 - Moved the queue from the 26.3.1 to the 26.3.2 stable tarball. `0001..0005` apply with `--fuzz=0` (`0004` at a 19-line offset). Patched 26.3.2 measures `364-365 FPS` on XCB and `1695-1699 FPS` on native Wayland for the `vkmark` cube at 1280x720 immediate, versus `363` and `1664-1695` on patched 26.3.1.
 
-### Wayland presentation (Mesa `0005`)
+### Wayland presentation (Mesa `0005`/`0006`)
 - **NVK dma-buf feedback queue**:
   - `0005-nvk-wayland-feedback-queue.patch` sets the `zwp_linux_dmabuf_feedback_v1` proxy to `display->queue` before adding the listener. It otherwise inherits the default queue, so the private-queue roundtrip never processes `main_device` or tranche events; `same_gpu` defaults to true and NVK takes a slow cross-GPU presentation path (`10-20 FPS` for `vkmark` cube at 1280x720).
-  - Wayland presentation remains compositor-state dependent: the same build alternates between `9-15 FPS` and about `1690 FPS` with explicit sync enabled (`vkmark` cube, 1280x720 immediate), and disabling explicit sync ranges from `5` to `1700 FPS`. No automatic driver policy is applied; XCB/Xwayland stays the stable fallback at about `310 FPS`. The compositor interaction remains open.
+  - `0006-nvk-wayland-cross-gpu-explicit-sync.patch` records the compositor's display device from `main_device`/the first sampling tranche and disables explicit sync when it differs from the client. On this muxless laptop KWin runs on the Intel iGPU and advertises an NVIDIA sampling tranche, so `same_gpu` stays true and no buffer blit is used, but the cross-GPU explicit-sync release timeline stalls. Implicit sync restores the panel rate: `41-73 FPS` for the 1280x720 cube, typically `50-55` on the 60 Hz eDP panel.
+  - The earlier `1690 FPS` figure is the client's unthrottled render rate, not the presented rate. The real Wayland ceiling is the compositor's scanout/composite rate; XCB/Xwayland still gives about `310 FPS` and remains the high-throughput fallback.
 
 ### ZCULL info (`0035`)
 - **ZCULL geometry for non-GSP GF100..GM2xx**:

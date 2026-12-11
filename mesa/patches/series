@@ -33,3 +33,7 @@
 # never processes main_device/tranche events; NVK falls back to a slow
 # cross-GPU presentation path.
 0005-nvk-wayland-feedback-queue.patch
+
+# Skip explicit sync when the compositor runs on a different GPU; the
+# cross-GPU release timeline otherwise stalls Wayland presentation.
+0006-nvk-wayland-cross-gpu-explicit-sync.patch
