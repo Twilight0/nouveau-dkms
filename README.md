@@ -46,7 +46,7 @@ Out-of-tree **Nouveau DKMS kernel module** providing core, shader, voltage, PCIe
   - The old userspace `nouveau-dynclockd` governor is retired; `nouveau-utils` is now telemetry/control only.
 
 - **Live TTM VRAM & Engine Telemetry (`nouveau-ctrl` & `nouveau-tui`)**:
-  - Kernel-level TTM VRAM accounting and `PPWR` engine utilization counters (`sysfs` `gpu_busy_percent`, `gpu_busy_detail`, `gpu_busy_signals`, `gpu_clock`, `gpu_pstate`, `mem_info_vram_total`, `mem_info_vram_used`, `drm_show_fdinfo`, plus `VRAM:` in debugfs `pstate`), paired with fan RPM, link status, and temperature monitoring.
+  - Kernel-level TTM VRAM accounting and `PPWR` engine utilization counters (`sysfs` `gpu_busy_percent`, `gpu_busy_detail`, `gpu_busy_signals`, `gpu_clock`, `gpu_clock_measured`, `gpu_pstate`, `mem_info_vram_total`, `mem_info_vram_used`, `drm_show_fdinfo`, plus `VRAM:` in debugfs `pstate`), paired with fan RPM, link status, and temperature monitoring.
 
 ---
 

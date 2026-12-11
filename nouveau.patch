@@ -10361,10 +10361,29 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gs
  		return -EINVAL;
 --- a/nouveau_drm.c
 +++ b/nouveau_drm.c
-@@ -835,6 +835,70 @@
+@@ -835,6 +835,116 @@
  }
  static DEVICE_ATTR_RO(gpu_busy_signals);
  
++static u32 nouveau_dynclk_core_max(struct nvkm_pstate *);
++
++static struct nvkm_pstate *
++nouveau_current_pstate(struct nvkm_clk *clk)
++{
++	struct nvkm_pstate *pstate;
++	int idx = 0;
++
++	if (!clk || clk->pstate < 0)
++		return NULL;
++
++	list_for_each_entry(pstate, &clk->states, head) {
++		if (idx++ == clk->pstate)
++			return pstate;
++	}
++
++	return NULL;
++}
++
 +static int
 +nouveau_gpc_clock_read(struct nouveau_drm *drm)
 +{
@@ -10392,6 +10411,35 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gs
 +	struct nouveau_drm *drm = dev_get_drvdata(dev);
 +	struct nvkm_device *device = nvxx_device(drm);
 +	struct nvkm_clk *clk = device->clk;
++	struct nvkm_pstate *pstate;
++	int gpc, mem;
++
++	if (!clk)
++		return -ENODEV;
++	if (pm_runtime_suspended(dev))
++		return sysfs_emit(buf, "gpc:0 mem:0\n");
++
++	/* The integer PLL readback is low on GM108 because the fractional
++	 * registers are not decoded.  Report the selected pstate's highest
++	 * cstate as the target; gpu_clock_measured keeps the raw estimate.
++	 */
++	pstate = nouveau_current_pstate(clk);
++	if (pstate)
++		gpc = nouveau_dynclk_core_max(pstate);
++	else
++		gpc = nouveau_gpc_clock_read(drm);
++	mem = nvkm_clk_read(clk, nv_clk_src_mem);
++	return sysfs_emit(buf, "gpc:%d mem:%d\n", max(gpc, 0), max(mem, 0));
++}
++static DEVICE_ATTR_RO(gpu_clock);
++
++static ssize_t
++gpu_clock_measured_show(struct device *dev, struct device_attribute *attr,
++			char *buf)
++{
++	struct nouveau_drm *drm = dev_get_drvdata(dev);
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
 +	int gpc, mem;
 +
 +	if (!clk)
@@ -10403,7 +10451,7 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gs
 +	mem = nvkm_clk_read(clk, nv_clk_src_mem);
 +	return sysfs_emit(buf, "gpc:%d mem:%d\n", max(gpc, 0), max(mem, 0));
 +}
-+static DEVICE_ATTR_RO(gpu_clock);
++static DEVICE_ATTR_RO(gpu_clock_measured);
 +
 +static ssize_t
 +gpu_pstate_show(struct device *dev, struct device_attribute *attr, char *buf)
@@ -10412,7 +10460,6 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gs
 +	struct nvkm_device *device = nvxx_device(drm);
 +	struct nvkm_clk *clk = device->clk;
 +	struct nvkm_pstate *pstate;
-+	int idx = 0;
 +
 +	if (!clk || clk->pstate < 0)
 +		return -ENODEV;
@@ -10420,28 +10467,28 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gs
 +	/* clk->pstate is the list index; expose the VBIOS state ID used by
 +	 * the debugfs pstate node (for example 0f, not 02).
 +	 */
-+	list_for_each_entry(pstate, &clk->states, head) {
-+		if (idx++ == clk->pstate)
-+			return sysfs_emit(buf, "%02x\n", pstate->pstate);
-+	}
++	pstate = nouveau_current_pstate(clk);
++	if (!pstate)
++		return -ENODEV;
 +
-+	return -ENODEV;
++	return sysfs_emit(buf, "%02x\n", pstate->pstate);
 +}
 +static DEVICE_ATTR_RO(gpu_pstate);
 +
  static ssize_t
  mem_info_vram_total_show(struct device *dev, struct device_attribute *attr, char *buf)
  {
-@@ -861,6 +925,8 @@
+@@ -861,6 +971,9 @@
  	&dev_attr_gpu_busy_percent.attr,
  	&dev_attr_gpu_busy_detail.attr,
  	&dev_attr_gpu_busy_signals.attr,
 +	&dev_attr_gpu_clock.attr,
++	&dev_attr_gpu_clock_measured.attr,
 +	&dev_attr_gpu_pstate.attr,
  	&dev_attr_mem_info_vram_total.attr,
  	&dev_attr_mem_info_vram_used.attr,
  	NULL,
-@@ -1667,7 +1733,7 @@
+@@ -1667,7 +1780,7 @@
  		if (drm->dynclk_pstate == high->pstate &&
  		    power_supply_is_system_supplied() != 0) {
  			u32 want = nouveau_dynclk_core_max(high);

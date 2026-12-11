@@ -1,0 +1,104 @@
+# GM108 clock behaviour: nouveau vs NVIDIA 580.196.07
+
+Hardware: Lenovo GeForce 940M, GM108 (`10de:1347`), 2 GB DDR3.
+Nouveau: `nouveau-dkms` 3.1.1 branch, kernel 7.3.8.
+NVIDIA: 580.196.07.
+
+## VBIOS pstate table
+
+`/sys/kernel/debug/dri/*/pstate` on nouveau:
+
+```text
+07: core 405 MHz          memory 810 MHz   AC DC *
+0a: core 270-1176 MHz     memory 1600 MHz
+0f: core 270-1176 MHz     memory 2002 MHz
+```
+
+The governor selects `0f`, the highest-memory state. Its core range reaches
+`1176 MHz`, matching the NVIDIA P0 core clock.
+
+## Observable NVIDIA behaviour
+
+`nvidia-smi` sampling during all `vkmark` and `glmark2` scenes:
+
+```text
+3D load:  1176 MHz core / 900 MHz memory, P0, 97-99% GPU, no throttle
+idle:     823 MHz / 800 MHz (P5) -> 250-405 MHz / 405 MHz (P8)
+temp:     45-55 C
+```
+
+Every 3D scene stays at the same P0 point; there is no workload-specific
+clock choice at this thermal headroom. `glmark2 texture` reaches 100% memory
+utilization and still stays at 900 MHz memory.
+
+## mmiotrace
+
+Load-time trace: 113 CLK/REFPLL writes in one init burst, 1 PFB write, 8 PMU
+writes.
+
+Workload trace (all scenes plus idle gaps): 468 CLK/REFPLL writes in 11
+bursts over ~30 s, no PFB or PMU writes. Each burst reprograms the clock tree:
+source muxes (`0x137100`, `0x137168`, `0x13717c`), SYS/REF PLLs
+(`0x137040`/`0x137044`, `0x1370e0`/`0x1370e4`), GPC PLL
+(`0x137004`/`0x137010`/`0x137014`/`0x13701c`), and dividers
+(`0x137148`, `0x13715c`, `0x1371d8`).
+
+Decoding the GPC integer coefficients against the known 1176 MHz endpoint
+(`0x12208`, P=1 N=34 M=8) gives a ladder:
+
+```text
+0x21408  345.9 MHz
+0x21808  415.1 MHz
+0x11408  691.8 MHz
+0x11808  830.1 MHz   (matches the observed P5 823 MHz)
+0x11c08  968.5 MHz
+0x12208  1176.0 MHz
+```
+
+The proprietary driver steps through these points during its periodic
+clock-tree updates and lands on 1176 MHz. The fractional registers are not
+decoded by nouveau's `gk104_clk_read()`, which is why `gpu_clock` measured
+`1063 MHz` instead of the 1176 MHz target.
+
+## Performance breakdown
+
+`vkmark` cube, NVK GM108, 5 s per resolution:
+
+| Resolution | FPS | GR busy | FB busy |
+|---|---:|---:|---:|
+| 640x360 | 1010 | 57% | 2% |
+| 1280x720 | 318 | 82% | 4% |
+| 1920x1080 | 130 | 77% | 3% |
+
+NVIDIA at 1280x720: `423 FPS`, `97-99%` GPU utilization.
+
+At 1280x720 the GPU is only 82% busy, so roughly 18% is CPU/WSI/submit
+overhead. Normalizing NVK to the NVIDIA utilization (318 * 98/82 = 380 FPS)
+leaves about 10% per-GPU-cycle efficiency, i.e. NAK/compiler. At 640x360 the
+CPU/WSI path caps near 1000 FPS (57% GR).
+
+The kernel submit path is not the bottleneck: the ftrace profile showed
+`nouveau_exec_ioctl_exec` at 26.3 us, about 1.7% of one CPU at 641 exec/s.
+The userspace syncobj churn is much larger: 16.8k create + 16.8k destroy +
+11.2k handle-to-fd + 33.9k array-find in 8 s.
+
+## Conclusions
+
+- The governor already selects the correct top VBIOS state (`0f`): 1176 MHz
+  core and 1001 MHz memory. NVIDIA's P0 uses the same core clock and a lower
+  memory clock (900 MHz).
+- The measured `1063 MHz` is a telemetry artifact, not a real clock deficit.
+- There is no core-first or synthetic pstate to add; `0a` would only lower
+  memory.
+- The first performance target is the NVK/WSI CPU path (syncobj/present),
+  then NAK/compiler for the remaining ~10%.
+- The proprietary multi-step clock ladder is a transition mechanism, not a
+  performance feature; there is no reason to replicate it.
+
+## Reproduction
+
+- Telemetry: `/sys/class/drm/card*/device/{gpu_clock,gpu_clock_measured,gpu_pstate}`.
+- Resolution sweep: `vkmark -b cube -s <res> --present-mode immediate`.
+- `gpu_busy_detail` sampled alongside the run.
+- Mmiotrace: `scratch/mmiotrace-nvidia-session.sh` (local helper), raw trace
+  in `scratch/bench/mmiotrace-nvidia-session-20261211-103939/`.

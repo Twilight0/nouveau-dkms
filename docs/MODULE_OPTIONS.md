@@ -144,4 +144,4 @@ These options directly affect or complement **`nouveau-ctrl`**, **`nouveau-tui`*
 13. **`drm.edid_firmware=<conn>:<file>`** *(kernel DRM parameter, honored by [`0017`](../patches/0017-drm-nouveau-disp-detect-edid-override-fallback.patch) in `v2.4.2+`)*
    - Enables displays with missing/broken EDID EEPROMs without `video=<conn>:e`, allowing userspace and telemetry to read accurate display modes/refresh rates.
 14. **Unprivileged clock telemetry (`0039`)**
-   - `gpu_clock` reports `gpc:<kHz> mem:<kHz>` and `gpu_pstate` reports the current state (`%02x`) next to the existing `gpu_busy_*` and `mem_info_vram_*` nodes. Use these to confirm a benchmark is running at `0f` before comparing scores; no root or debugfs access is needed.
+   - `gpu_clock` reports the selected pstate target as `gpc:<kHz> mem:<kHz>`; `gpu_clock_measured` reports the integer-PLL estimate; `gpu_pstate` reports the current VBIOS state (`%02x`). On GM108 the measured GPC value is low (`1063 MHz`) because the fractional PLL registers are not decoded; the target is `1176 MHz` on `0f`. Use `gpu_pstate`/`gpu_clock` to confirm the governor state; no root or debugfs access is needed.
