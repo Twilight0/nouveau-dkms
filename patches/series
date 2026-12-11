@@ -38,7 +38,7 @@
 # Expose the comp-capable page shift so userspace can align a compressed
 # image instead of relying on a fixed size threshold.
 0038-drm-nouveau-comp-page-shift.patch
-# Unprivileged gpu_clock / gpu_pstate sysfs telemetry.
+# Unprivileged clock telemetry, selected cstate and GPCPLL fractional decode.
 0039-drm-nouveau-clk-telemetry.patch
 # Ramp the dynamic governor on the first exec submit instead of the next poll.
 0040-drm-nouveau-dynclk-kick.patch

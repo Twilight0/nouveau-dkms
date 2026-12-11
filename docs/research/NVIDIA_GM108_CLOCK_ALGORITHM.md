@@ -56,16 +56,36 @@ Decoding the GPC integer coefficients against the known 1176 MHz endpoint
 ```
 
 The proprietary driver steps through these points during its periodic
-clock-tree updates and lands on 1176 MHz. The fractional registers are not
-decoded by nouveau's `gk104_clk_read()`, which is why `gpu_clock_measured`
-reports `1063 MHz` instead of 1176 MHz.
+clock-tree updates and lands on 1176 MHz. The GPC PLL integer ladder is
+approximately `f = 405 MHz * N / (8 * P)`; the 1063 MHz end point is `N=42`
+and the 1176 MHz end point uses the boost cstep.
 
-The selected cstate is not capped at 1124 MHz. The top cstep uses vmap id
-`64`, and the speedo-dependent vmap formula lands on that entry's `1.075 V`
-minimum on this board, so `nvkm_cstate_valid()` accepts it. Under load hwmon
-`in0_input` reads `1.075 V`, matching the programmed voltage, and the GPC
-PLL carries the 1176 MHz coefficients. The 1063 reading is the coarse
-readback, not a second cap.
+The VBIOS vpstate table separates a **base** clock from a **boost** clock:
+
+```text
+base  entry 1: 2143 MHz internal (1071.5 MHz core)
+boost entry 0: 2352 MHz internal (1176 MHz core)
+```
+
+Upstream nouveau defaults to `NvBoost=NONE`, which makes
+`nvkm_cstate_valid()` reject every cstep above the base clock. The governor
+therefore selects cstep 46 (2143 MHz); the integer GPC PLL programs `N=42`,
+or 2126.25 MHz internal, which is 1063.1 MHz core. The `1063 MHz` reading is
+the real base-clock cstep, not a fractional-decode artifact.
+
+With the VBIOS boost clock enabled (`NvBoost=1`, or the dynamic governor's
+default after `0039`/`0006`), the governor can select cstep 54 (2352 MHz).
+The same integer PLL lands on `N=46` (2328.75 MHz internal, 1164.4 MHz core,
+about 1% low); the GPCPLL SDM field can represent the remaining fraction when
+`EN_SDM` is set, and `read_pll()` now decodes it.
+
+The voltage picture follows the same split. Cstep 46 uses vmap id 56, whose
+speedo curve lands near `1.08 V`; this is the `1.075 V` seen in hwmon under
+load. The top cstep 54 uses vmap id 64, whose nominal vmap value exceeds this
+board's `1.2 V` limit. `nvkm_cstate_valid()` now accepts a cstep when the
+board can supply its *minimum* vmap voltage, and `nvkm_volt_set_id()` clamps
+the requested value to the board maximum, so cstep 54 runs at 1.2 V rather
+than being rejected. No board-specific overvolt is applied.
 
 ## Performance breakdown
 
@@ -110,11 +130,16 @@ XCB/Xwayland remains the stable fallback at about `310 FPS`.
 
 ## Conclusions
 
-- The governor already selects the correct top VBIOS state (`0f`): 1176 MHz
-  core and 1001 MHz memory. NVIDIA's P0 uses the same core clock and a lower
-  memory clock (900 MHz).
-- The actual clock is 1176 MHz at the 1.075 V vmap minimum; the measured
-  `1063 MHz` is a telemetry artifact, not a real clock deficit.
+- The VBIOS exposes a base clock (2143 MHz internal, 1071.5 MHz core) and a
+  boost clock (2352 MHz internal, 1176 MHz core). Upstream `NvBoost=NONE`
+  caps the governor at the base cstep, which is why nouveau reports 1063 MHz.
+- Enabling the VBIOS boost clock (the dynamic governor now does this by
+  default) reaches the 1176 MHz cstep. The integer GPC PLL quantises it to
+  1164 MHz; the SDM decode is implemented for hardware that enables the
+  fractional divider.
+- The 1063 MHz reading was the real base-clock cstep, not a telemetry
+  artifact. The voltage seen under load (`1.075 V`) also belongs to the base
+  cstep; the boost cstep runs at the board maximum after clamping.
 - There is no core-first or synthetic pstate to add; `0a` would only lower
   memory.
 - Wayland presentation is compositor-state dependent (`9-15` to about

@@ -81,7 +81,7 @@ options nouveau modeset=1 vblank_continuous=1 config=NvFermiMemReclock=true
 | `NvClkMode` | `str` | unset | `clk/base.c` | Set initial/target clock mode (`auto`, `disabled`, or pstate hex ID). |
 | `NvClkModeAC` | `str` | unset | `clk/base.c` | Clock mode when on AC power. |
 | `NvClkModeDC` | `str` | unset | `clk/base.c` | Clock mode when on battery (DC). |
-| `NvBoost` | `long` | `0` | `clk/base.c` | Clock boost mode (`0`–`2`). |
+| `NvBoost` | `long` | `0` | `clk/base.c` | Clock boost mode (`0` = VBIOS base clock, `1` = VBIOS boost clock, `2` = full). When `NvDynClkGov` is active and the option is not set, the governor selects `1` so the top VBIOS cstep is reachable. |
 | `NvMemExec` | `bool` | `true` | `ramnv50.c`, `ramgt215.c`, `ramgf100.c`, `ramgk104.c` | Execute memory reclock writes (`false` = dry-run calculation without committing DRAM changes). |
 | `NvPowerChecks` | `bool` | `true` | `gpio/base.c` | Enforce external power-connector/PSU checks. |
 | `NvFanPWM` | `bool` | VBIOS | `therm/fanpwm.c` | Enable/disable PWM fan control. |
@@ -130,7 +130,7 @@ These options directly affect or complement **`nouveau-ctrl`**, **`nouveau-tui`*
 6. **`config=NvClkMode=...` / `NvClkModeAC=...` / `NvClkModeDC=...`**
    - Sets the initial boot, AC, and battery P-state before the governor takes over, and acts as a kernel-level fallback when `NvDynClkGov=false`.
 7. **`config=NvBoost=0|1|2`**
-   - Controls kernel boost level on architectures that support boost states.
+   - Controls kernel boost level on architectures that support boost states. The in-kernel governor selects `1` (VBIOS boost clock) by default when the option is unset, so the validated boost cstep is not blocked by the upstream `NvBoost=NONE` base-clock cap. Set `NvBoost=0` to restore the base-clock behavior.
 8. **`config=NvMemExec=false`**
    - Safe dry-run switch when testing new **Tesla / Fermi / Kepler** pstate paths without committing DRAM register writes.
 9. **`config=NvFermiDiag=true`**
@@ -144,4 +144,4 @@ These options directly affect or complement **`nouveau-ctrl`**, **`nouveau-tui`*
 13. **`drm.edid_firmware=<conn>:<file>`** *(kernel DRM parameter, honored by [`0017`](../patches/0017-drm-nouveau-disp-detect-edid-override-fallback.patch) in `v2.4.2+`)*
    - Enables displays with missing/broken EDID EEPROMs without `video=<conn>:e`, allowing userspace and telemetry to read accurate display modes/refresh rates.
 14. **Unprivileged clock telemetry (`0039`)**
-   - `gpu_clock` reports the selected pstate target as `gpc:<kHz> mem:<kHz>`; `gpu_clock_measured` reports the integer-PLL estimate; `gpu_pstate` reports the current VBIOS state (`%02x`). On GM108 the measured GPC value is low (`1063 MHz`) because the fractional PLL registers are not decoded; the target is `1176 MHz` on `0f`. Use `gpu_pstate`/`gpu_clock` to confirm the governor state; no root or debugfs access is needed.
+   - `gpu_clock` reports the cstate the governor applied as `gpc:<kHz> mem:<kHz>`; `gpu_clock_measured` reports the GPC PLL readback; `gpu_pstate` reports the current VBIOS state (`%02x`). On GM108 the base cstep is `1063 MHz`; with the boost cstep enabled the target is `1176 MHz` and the integer PLL readback is `1164 MHz`. The GPCPLL SDM fraction is decoded when `EN_SDM` is set. Use `gpu_pstate`/`gpu_clock` to confirm the governor state; no root or debugfs access is needed.

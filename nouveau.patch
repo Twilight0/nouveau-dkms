@@ -1057,7 +1057,7 @@ diff -ruN -x '*.orig' -x '*.rej' a/nouveau_drm.c b/nouveau_drm.c
  
  	/* workaround an odd issue on nvc1 by disabling the device's
  	 * nosnoop capability.  hopefully won't cause issues until a
-@@ -686,6 +1037,16 @@
+@@ -686,6 +1037,27 @@
  
  	nouveau_debugfs_init(drm);
  	nouveau_hwmon_init(dev);
@@ -1067,14 +1067,25 @@ diff -ruN -x '*.orig' -x '*.rej' a/nouveau_drm.c b/nouveau_drm.c
 +	drm->dynclk_idle_since = 0;
 +	drm->dynclk_boost_until = 0;
 +	drm->dynclk_thermal = false;
-+	if (nouveau_dynclk_enabled(drm))
++	if (nouveau_dynclk_enabled(drm)) {
++		struct nvkm_device *device = nvxx_device(drm);
++
++		/* NvBoost=NONE is the generic upstream default and caps the
++		 * governor at the VBIOS base clock, leaving the validated
++		 * boost cstep unreachable.  Let the dynamic governor use the
++		 * VBIOS boost clock unless the user selected NvBoost.
++		 */
++		if (nvkm_longopt(device->cfgopt, "NvBoost", -1) < 0)
++			device->clk->boost_mode = NVKM_CLK_BOOST_BIOS;
++
 +		schedule_delayed_work(&drm->dynclk_work,
 +				      msecs_to_jiffies(nouveau_dynclk_poll_ms(drm)));
++	}
 +
  	nouveau_svm_init(drm);
  	nouveau_dmem_init(drm);
  	nouveau_led_init(dev);
-@@ -1042,6 +1403,324 @@
+@@ -1042,6 +1414,324 @@
  	return 0;
  }
  
@@ -1399,7 +1410,7 @@ diff -ruN -x '*.orig' -x '*.rej' a/nouveau_drm.c b/nouveau_drm.c
  int
  nouveau_pmops_suspend(struct device *dev)
  {
-@@ -1053,6 +1732,9 @@
+@@ -1053,6 +1743,9 @@
  	    drm->dev->switch_power_state == DRM_SWITCH_POWER_DYNAMIC_OFF)
  		return 0;
  
@@ -1409,7 +1420,7 @@ diff -ruN -x '*.orig' -x '*.rej' a/nouveau_drm.c b/nouveau_drm.c
  	ret = nouveau_do_suspend(drm, false);
  	if (ret)
  		return ret;
-@@ -1087,6 +1769,9 @@
+@@ -1087,6 +1780,9 @@
  	/* Monitors may have been connected / disconnected during suspend */
  	nouveau_display_hpd_resume(drm);
  
@@ -1419,7 +1430,7 @@ diff -ruN -x '*.orig' -x '*.rej' a/nouveau_drm.c b/nouveau_drm.c
  	return ret;
  }
  
-@@ -1134,6 +1819,9 @@
+@@ -1134,6 +1830,9 @@
  		return -EBUSY;
  	}
  
@@ -1429,7 +1440,7 @@ diff -ruN -x '*.orig' -x '*.rej' a/nouveau_drm.c b/nouveau_drm.c
  	nouveau_switcheroo_optimus_dsm();
  	ret = nouveau_do_suspend(drm, true);
  	pci_save_state(pdev);
-@@ -1177,6 +1865,10 @@
+@@ -1177,6 +1876,10 @@
  	/* Monitors may have been connected / disconnected during suspend */
  	nouveau_display_hpd_resume(drm);
  
@@ -1476,6 +1487,64 @@ diff -ruN -x '*.orig' -x '*.rej' a/nouveau_drv.h b/nouveau_drv.h
  	/* led management */
  	struct nouveau_led *led;
  
+diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
+--- a/nvkm/subdev/clk/base.c
++++ b/nvkm/subdev/clk/base.c
+@@ -77,7 +77,7 @@
+  *****************************************************************************/
+ static bool
+ nvkm_cstate_valid(struct nvkm_clk *clk, struct nvkm_cstate *cstate,
+-		  u32 max_volt, int temp)
++		  u32 max_volt)
+ {
+ 	const struct nvkm_domain *domain = clk->domains;
+ 	struct nvkm_volt *volt = clk->subdev.device->volt;
+@@ -102,7 +102,13 @@
+ 	if (!volt)
+ 		return true;
+ 
+-	voltage = nvkm_volt_map(volt, cstate->voltage, temp);
++	/* Accept a cstate when the board can supply at least its minimum
++	 * vmap voltage.  The nominal vmap value can sit above the board limit
++	 * on parts whose fused curve tops out below it; nvkm_volt_set_id()
++	 * clamps the requested value to the board maximum, so rejecting the
++	 * state would only drop the governor to a lower cstep.
++	 */
++	voltage = nvkm_volt_map_min(volt, cstate->voltage);
+ 	if (voltage < 0)
+ 		return false;
+ 	return voltage <= min(max_volt, volt->max_uv);
+@@ -134,7 +140,7 @@
+ 			       nvkm_volt_map(volt, volt->max2_id, clk->temp));
+ 
+ 	list_for_each_entry_from_reverse(cstate, &pstate->list, head) {
+-		if (nvkm_cstate_valid(clk, cstate, max_volt, clk->temp))
++		if (nvkm_cstate_valid(clk, cstate, max_volt))
+ 			return cstate;
+ 	}
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/volt/base.c b/nvkm/subdev/volt/base.c
+--- a/nvkm/subdev/volt/base.c
++++ b/nvkm/subdev/volt/base.c
+@@ -167,7 +167,17 @@
+ 
+ 	ret = nvkm_volt_map(volt, id, temp);
+ 	if (ret >= 0) {
+-		int prev = nvkm_volt_get(volt);
++		int prev;
++
++		/* The vmap nominal can exceed the board limit; the regulator
++		 * can only reach its fused range, so clamp to it.
++		 */
++		if (volt->max_uv && ret > volt->max_uv)
++			ret = volt->max_uv;
++		if (volt->min_uv && ret < volt->min_uv)
++			ret = volt->min_uv;
++
++		prev = nvkm_volt_get(volt);
+ 		if (!condition || prev < 0 ||
+ 		    (condition < 0 && ret < prev) ||
+ 		    (condition > 0 && ret > prev)) {
 --- a/nouveau_drm.c	2026-12-01 19:53:10.419795099 +0200
 +++ b/nouveau_drm.c	2026-12-01 19:53:52.647768935 +0200
 @@ -1533,6 +1533,51 @@
@@ -10359,6 +10428,18 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gs
  	default:
  		NV_PRINTK(dbg, cli, "unknown parameter %lld\n", getparam->param);
  		return -EINVAL;
+diff -ruN -x '*.orig' -x '*.rej' a/include/nvkm/subdev/clk.h b/include/nvkm/subdev/clk.h
+--- a/include/nvkm/subdev/clk.h
++++ b/include/nvkm/subdev/clk.h
+@@ -95,6 +95,7 @@
+ 
+ 	int pwrsrc;
+ 	int pstate; /* current */
++	struct nvkm_cstate *cstate; /* cstate applied for pstate */
+ 	int ustate_ac; /* user-requested (-1 disabled, -2 perfmon) */
+ 	int ustate_dc; /* user-requested (-1 disabled, -2 perfmon) */
+ 	int astate; /* perfmon adjustment (base) */
+diff -ruN -x '*.orig' -x '*.rej' a/nouveau_drm.c b/nouveau_drm.c
 --- a/nouveau_drm.c
 +++ b/nouveau_drm.c
 @@ -835,6 +835,131 @@
@@ -10385,24 +10466,35 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gs
 +}
 +
 +static int
++nouveau_gpc_clock_scale(struct nvkm_clk *clk, int freq)
++{
++	const struct nvkm_domain *domain;
++
++	if (freq <= 0)
++		return freq;
++
++	/* cstate->domain[gpc] and the GPC PLL readback use the domain
++	 * divider (mdiv 2000 on GF100/GK104/GM10x, 1000 on GK20A);
++	 * convert the value to core kHz.
++	 */
++	for (domain = clk->domains; domain->name != nv_clk_src_max; domain++) {
++		if (domain->name == nv_clk_src_gpc && domain->mdiv >= 1000)
++			return freq / (domain->mdiv / 1000);
++	}
++
++	return freq;
++}
++
++static int
 +nouveau_gpc_clock_read(struct nouveau_drm *drm)
 +{
 +	struct nvkm_device *device = nvxx_device(drm);
-+	int gpc;
 +
 +	if (!device->clk)
 +		return 0;
 +
-+	gpc = nvkm_clk_read(device->clk, nv_clk_src_gpc);
-+
-+	/* GM108 reports the GPC PLL at twice the core clock because the
-+	 * fixed post-divider is not represented in 0x137250.  Normalise it
-+	 * so telemetry and the governor resume-heal see real kHz.
-+	 */
-+	if (gpc > 0 && device->card_type == GM100 && device->chipset == 0x118)
-+		gpc /= 2;
-+
-+	return gpc;
++	return nouveau_gpc_clock_scale(device->clk,
++				       nvkm_clk_read(device->clk, nv_clk_src_gpc));
 +}
 +
 +static ssize_t
@@ -10419,27 +10511,16 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gs
 +	if (pm_runtime_suspended(dev))
 +		return sysfs_emit(buf, "gpc:0 mem:0\n");
 +
-+	/* The integer PLL readback is low on GM108 because the fractional
-+	 * registers are not decoded.  Report the selected pstate's highest
-+	 * cstate as the target; gpu_clock_measured keeps the raw estimate.
++	/* Report the cstate the governor actually applied (or the pstate's
++	 * highest cstate before the first program).  gpu_clock_measured
++	 * keeps the raw PLL readback.
 +	 */
-+	pstate = nouveau_current_pstate(clk);
-+	if (pstate) {
-+		const struct nvkm_domain *domain;
-+
-+		gpc = nouveau_dynclk_core_max(pstate);
-+		/* cstate->domain[gpc] uses the gpc domain divider (mdiv
-+		 * 2000 on GF100/GK104/GM10x, 1000 on GK20A); convert the
-+		 * value to core kHz.
-+		 */
-+		for (domain = clk->domains; domain->name != nv_clk_src_max;
-+		     domain++) {
-+			if (domain->name == nv_clk_src_gpc &&
-+			    domain->mdiv >= 1000) {
-+				gpc /= domain->mdiv / 1000;
-+				break;
-+			}
-+		}
++	if (clk->pstate >= 0 && clk->cstate) {
++		gpc = nouveau_gpc_clock_scale(clk,
++					      clk->cstate->domain[nv_clk_src_gpc]);
++	} else if ((pstate = nouveau_current_pstate(clk))) {
++		gpc = nouveau_gpc_clock_scale(clk,
++					      nouveau_dynclk_core_max(pstate));
 +	} else {
 +		gpc = nouveau_gpc_clock_read(drm);
 +	}
@@ -10503,15 +10584,85 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gs
  	&dev_attr_mem_info_vram_total.attr,
  	&dev_attr_mem_info_vram_used.attr,
  	NULL,
-@@ -1667,7 +1795,7 @@
+@@ -1677,8 +1805,9 @@
+ 		 */
  		if (drm->dynclk_pstate == high->pstate &&
  		    power_supply_is_system_supplied() != 0) {
- 			u32 want = nouveau_dynclk_core_max(high);
+-			u32 want = nouveau_dynclk_core_max(high);
 -			int core = nvkm_clk_read(clk, nv_clk_src_gpc);
++			u32 want = nouveau_gpc_clock_scale(clk,
++							   nouveau_dynclk_core_max(high));
 +			int core = nouveau_gpc_clock_read(drm);
  
  			if (core > 0 && want &&
  			    core < want * NOUVEAU_DYNCLK_HEAL_PCT / 100)
+diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
+--- a/nvkm/subdev/clk/base.c
++++ b/nvkm/subdev/clk/base.c
+@@ -421,6 +421,8 @@
+ 	if (ret == 0) {
+ 		ret = clk->func->prog(clk);
+ 		clk->func->tidy(clk);
++		if (ret == 0)
++			clk->cstate = cstate;
+ 	}
+ 
+ 	if (volt) {
+@@ -934,6 +936,7 @@
+ {
+ 	struct nvkm_clk *clk = nvkm_clk(subdev);
+ 	flush_work(&clk->work);
++	clk->cstate = NULL;
+ 	if (clk->func->fini)
+ 		clk->func->fini(clk);
+ 	return 0;
+@@ -1000,6 +1003,7 @@
+ 	clk->temp = 90; /* reasonable default value */
+ 	nvkm_pstate_calc(clk, true);
+ 	clk->pstate = -1;
++	clk->cstate = NULL;
+ 	return 0;
+ }
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/clk/gk104.c b/nvkm/subdev/clk/gk104.c
+--- a/nvkm/subdev/clk/gk104.c
++++ b/nvkm/subdev/clk/gk104.c
+@@ -67,6 +67,7 @@
+ 	u32 M = (coef & 0x000000ff) >> 0;
+ 	u32 sclk;
+ 	u16 fN = 0xf000;
++	bool sdm = false;
+ 
+ 	if (!(ctrl & 0x00000001))
+ 		return 0;
+@@ -90,6 +91,12 @@
+ 	case 0x137040:
+ 	case 0x1370e0:
+ 		sclk = read_div(clk, (pll & 0xff) / 0x20, 0x137120, 0x137140);
++		/* The GPCPLL feedback divider has a sigma-delta fractional
++		 * part in CFG2[7:0], active only while DVFS1[28] (EN_SDM) is
++		 * set.  CFG2[7:0] is a signed value centred on -16, so the
++		 * effective divider is N + (sdm + 16) / 32.
++		 */
++		sdm = !!(nvkm_rd32(device, pll + 0x14) & 0x10000000);
+ 		break;
+ 	default:
+ 		return 0;
+@@ -98,7 +105,13 @@
+ 	if (P == 0)
+ 		P = 1;
+ 
+-	sclk = (sclk * N) + (((u16)(fN + 4096) * sclk) >> 13);
++	if (sdm) {
++		s32 frac = (s8)nvkm_rd32(device, pll + 0x0c);
++
++		sclk = (sclk * N) + (((frac + 16) * sclk) / 32);
++	} else {
++		sclk = (sclk * N) + (((u16)(fN + 4096) * sclk) >> 13);
++	}
+ 	return sclk / (M * P);
+ }
+ 
 --- a/nouveau_drm.c
 +++ b/nouveau_drm.c
 @@ -97,6 +97,7 @@
