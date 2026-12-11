@@ -142,14 +142,12 @@ otherwise inherits the default queue, so the private-queue roundtrip never
 processes `main_device` or tranche events; NVK falls back to a slow cross-GPU
 presentation path and the benchmark collapses to 10-20 FPS.
 
-`0006-wsi-wayland-no-explicit-sync-debug.patch` adds
-`MESA_VK_WSI_DEBUG=no_explicit_sync`, a diagnostic opt-out for the
-`wp_linux_drm_syncobj` path. Explicit sync correlates with `9-15 FPS`
-stalls on this muxless laptop, but the implicit-fence fallback is not
-consistently fast (`5-1700 FPS` depending on the compositor's
-`same_gpu`/tranche state). The opt-out is not enabled by default;
-XCB/Xwayland stays the stable fallback at about `310 FPS`. The Wayland
-`fifo` path is compositor-throttled; use `immediate` for comparisons.
+Wayland presentation is compositor-state dependent on this muxless laptop:
+the same build alternates between `9-15 FPS` and about `1690 FPS` with
+explicit sync enabled, and disabling explicit sync ranges from `5` to
+`1700 FPS`. No automatic driver policy is applied. XCB/Xwayland stays the
+stable fallback at about `310 FPS`. The Wayland `fifo` path is
+compositor-throttled; use `immediate` for comparisons.
 
 ### Build and test without replacing the system Mesa
 

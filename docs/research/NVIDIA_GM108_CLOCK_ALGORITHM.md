@@ -102,13 +102,11 @@ Mesa `0005-nvk-wayland-feedback-queue.patch` moves the feedback proxy to
 `display->queue`. With the feedback processed, the same `vkmark` cube at
 1280x720 with immediate present:
 
-The remaining `9-15 FPS` collapses correlate with the
-`wp_linux_drm_syncobj` explicit-sync path, but the implicit-fence fallback is
-not consistently fast: repeated runs range from `5` to `1700 FPS` depending on
-the compositor's `same_gpu`/tranche state. Forcing linear buffers or the
-cross-GPU path made it slower. Mesa `0006` therefore adds a diagnostic
-`MESA_VK_WSI_DEBUG=no_explicit_sync` control instead of changing the default
-policy. XCB/Xwayland remains the stable fallback at about `310 FPS`.
+Presentation remains compositor-state dependent: the same build alternates
+between `9-15 FPS` and about `1690 FPS` with explicit sync enabled, and
+disabling explicit sync ranges from `5` to `1700 FPS`. Forcing linear buffers
+or the cross-GPU path made it slower. No automatic driver policy is applied;
+XCB/Xwayland remains the stable fallback at about `310 FPS`.
 
 ## Conclusions
 
@@ -119,11 +117,10 @@ policy. XCB/Xwayland remains the stable fallback at about `310 FPS`.
   `1063 MHz` is a telemetry artifact, not a real clock deficit.
 - There is no core-first or synthetic pstate to add; `0a` would only lower
   memory.
-- Wayland presentation is compositor-state dependent (`5-1700 FPS` at
-  1280x720 immediate); explicit sync is implicated, but there is no safe
-  automatic policy yet. `0006` keeps the opt-out diagnostic. XCB at about
-  `310 FPS` is the stable fallback. The first performance targets remain
-  NAK/compiler and the compositor cross-GPU path.
+- Wayland presentation is compositor-state dependent (`9-15` to about
+  `1690 FPS` with explicit sync, `5-1700 FPS` without); there is no safe
+  automatic policy. XCB at about `310 FPS` is the stable fallback. The
+  first performance targets remain NAK/compiler and the compositor path.
 - The proprietary multi-step clock ladder is a transition mechanism, not a
   performance feature; there is no reason to replicate it.
 

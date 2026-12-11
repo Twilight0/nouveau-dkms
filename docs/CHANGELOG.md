@@ -47,10 +47,10 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - Kernel `0036-drm-nouveau-uvmm-comp-page.patch` rejects a compressed UVMM kind when `select_page_shift()` lands on a non-comp-capable page, so the bind fails with `-EINVAL` before the GPUVA is registered. `0037-drm-nouveau-bo-small-comp.patch` skips a compressed page larger than the BO in `nouveau_bo_alloc()` and maps the uncompressed kind through a fitting page, protecting the legacy VMM/nvc0 GL path.
   - A/B with `NVK_DEBUG=no_compression` and `vkmark` (two runs per mode; see `mesa/tools/ab-compression.sh`).
 
-### Wayland presentation (Mesa `0005`, `0006`)
+### Wayland presentation (Mesa `0005`)
 - **NVK dma-buf feedback queue**:
   - `0005-nvk-wayland-feedback-queue.patch` sets the `zwp_linux_dmabuf_feedback_v1` proxy to `display->queue` before adding the listener. It otherwise inherits the default queue, so the private-queue roundtrip never processes `main_device` or tranche events; `same_gpu` defaults to true and NVK takes a slow cross-GPU presentation path (`10-20 FPS` for `vkmark` cube at 1280x720).
-  - `0006-wsi-wayland-no-explicit-sync-debug.patch` adds the `MESA_VK_WSI_DEBUG=no_explicit_sync` control. It is diagnostic: explicit sync correlates with `9-15 FPS` stalls on this GM108, but the implicit-fence path is not consistently fast either (`5-1700 FPS` depending on the compositor's `same_gpu`/tranche state). It is not enabled by default; Wayland and XCB baseline around `350-380 FPS`. The compositor interaction remains open.
+  - Wayland presentation remains compositor-state dependent: the same build alternates between `9-15 FPS` and about `1690 FPS` with explicit sync enabled (`vkmark` cube, 1280x720 immediate), and disabling explicit sync ranges from `5` to `1700 FPS`. No automatic driver policy is applied; XCB/Xwayland stays the stable fallback at about `310 FPS`. The compositor interaction remains open.
 
 ### ZCULL info (`0035`)
 - **ZCULL geometry for non-GSP GF100..GM2xx**:
