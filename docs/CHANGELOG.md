@@ -50,7 +50,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 ### Wayland presentation (Mesa `0005`)
 - **NVK dma-buf feedback queue**:
   - `0005-nvk-wayland-feedback-queue.patch` sets the `zwp_linux_dmabuf_feedback_v1` proxy to `display->queue` before adding the listener. It otherwise inherits the default queue, so the private-queue roundtrip never processes `main_device` or tranche events; `same_gpu` defaults to true and NVK takes a slow cross-GPU presentation path (`10-20 FPS` for `vkmark` cube at 1280x720).
-  - After the fix, `vkmark` cube at 1280x720 with immediate present: Wayland `1699 FPS` (`0.589 ms`) vs XCB/Xwayland `369 FPS` (`2.710 ms`). Wayland is now the faster NVK path; XCB remains the fallback. Wayland `fifo` is compositor-throttled in this session, so use `immediate` for benchmark comparisons.
+  - After the fix, repeated `vkmark` cube runs at 1280x720 with immediate present land around `350-380 FPS` on both Wayland and XCB/Xwayland. An earlier `1699 FPS` Wayland reading was not reproducible across compositor restarts and is not used as a claim. The Wayland path also intermittently collapses to `10-50 FPS` when the window is throttled or the tranche selection changes; use `immediate` for comparisons.
 
 ### ZCULL info (`0035`)
 - **ZCULL geometry for non-GSP GF100..GM2xx**:
