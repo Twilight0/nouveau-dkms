@@ -86,6 +86,7 @@ struct opts {
     uint32_t height;
     uint32_t layers;
     double duration;
+    bool no_blend;
 };
 
 static void
@@ -108,8 +109,10 @@ parse_opts(int argc, char **argv, struct opts *o)
             o->layers = (uint32_t)strtoul(argv[++i], NULL, 10);
         } else if (!strcmp(argv[i], "--duration") && i + 1 < argc) {
             o->duration = strtod(argv[++i], NULL);
+        } else if (!strcmp(argv[i], "--no-blend")) {
+            o->no_blend = true;
         } else {
-            fprintf(stderr, "usage: %s [--size WxH] [--layers N] [--duration S]\n",
+            fprintf(stderr, "usage: %s [--size WxH] [--layers N] [--duration S] [--no-blend]\n",
                     argv[0]);
             exit(1);
         }
@@ -267,7 +270,7 @@ main(int argc, char **argv)
         .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
     };
     VkPipelineColorBlendAttachmentState cb_att = {
-        .blendEnable = VK_TRUE,
+        .blendEnable = opt.no_blend ? VK_FALSE : VK_TRUE,
         .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
         .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
         .colorBlendOp = VK_BLEND_OP_ADD,
