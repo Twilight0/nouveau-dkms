@@ -134,6 +134,19 @@ The kernel side is shared where the paths overlap:
 - `0041`/`0042` remove extra per-submit allocations in the kernel EXEC and
   VM_BIND paths without changing the UAPI.
 
+## Wayland presentation on a muxless dGPU
+
+`0005-nvk-wayland-feedback-queue.patch` moves the
+`zwp_linux_dmabuf_feedback_v1` proxy to the WSI display event queue. It
+otherwise inherits the default queue, so the private-queue roundtrip never
+processes `main_device` or tranche events; NVK falls back to a slow cross-GPU
+presentation path and the benchmark collapses to 10-20 FPS.
+
+With the proxy on the display queue, `vkmark` cube at 1280x720, immediate
+present, gives `1699 FPS` on Wayland versus `369 FPS` on XCB/Xwayland. The
+Wayland `fifo` path is compositor-throttled; use `immediate` for benchmark
+comparisons.
+
 ### Build and test without replacing the system Mesa
 
 NVK needs a Rust toolchain (`rustc`/Cargo), `bindgen`, `cbindgen`, and the CLC

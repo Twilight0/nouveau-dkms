@@ -27,3 +27,9 @@
 # satisfy the 128K compressed page on GM10x, and the UVMM fallback to
 # 4K faults a compressed PTE.
 0004-nvk-keep-small-images-uncompressed.patch
+
+# Move the Wayland dma-buf feedback proxy to the display event queue.
+# It otherwise inherits the default queue, so the private-queue roundtrip
+# never processes main_device/tranche events; NVK falls back to a slow
+# cross-GPU presentation path.
+0005-nvk-wayland-feedback-queue.patch
