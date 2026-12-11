@@ -102,13 +102,13 @@ Mesa `0005-nvk-wayland-feedback-queue.patch` moves the feedback proxy to
 `display->queue`. With the feedback processed, the same `vkmark` cube at
 1280x720 with immediate present:
 
-The remaining `9-15 FPS` collapses are the cross-GPU
-`wp_linux_drm_syncobj` explicit-sync path: the GR engine waits on the
-cross-device timeline and the frame time becomes 60-110 ms. Mesa
-`0006-nvk-wayland-disable-cross-gpu-explicit-sync.patch` keeps explicit sync
-only when the compositor samples from the same GPU. With `0005` and `0006`,
-the same `vkmark` cube at 1280x720 immediate runs at `1620-1703 FPS` on
-native Wayland, while XCB/Xwayland remains around `310 FPS`.
+The remaining `9-15 FPS` collapses correlate with the
+`wp_linux_drm_syncobj` explicit-sync path, but the implicit-fence fallback is
+not consistently fast: repeated runs range from `5` to `1700 FPS` depending on
+the compositor's `same_gpu`/tranche state. Forcing linear buffers or the
+cross-GPU path made it slower. Mesa `0006` therefore adds a diagnostic
+`MESA_VK_WSI_DEBUG=no_explicit_sync` control instead of changing the default
+policy. XCB/Xwayland remains the stable fallback at about `310 FPS`.
 
 ## Conclusions
 
@@ -119,11 +119,11 @@ native Wayland, while XCB/Xwayland remains around `310 FPS`.
   `1063 MHz` is a telemetry artifact, not a real clock deficit.
 - There is no core-first or synthetic pstate to add; `0a` would only lower
   memory.
-- With `0005` and `0006`, native Wayland reaches `1620-1703 FPS` at
-  1280x720 immediate while XCB stays around `310 FPS`. The slow Wayland
-  cases were the cross-GPU explicit-sync path, not the dma-buf feedback.
-  The first remaining performance targets are NAK/compiler and the
-  windowed cross-GPU compositing path.
+- Wayland presentation is compositor-state dependent (`5-1700 FPS` at
+  1280x720 immediate); explicit sync is implicated, but there is no safe
+  automatic policy yet. `0006` keeps the opt-out diagnostic. XCB at about
+  `310 FPS` is the stable fallback. The first performance targets remain
+  NAK/compiler and the compositor cross-GPU path.
 - The proprietary multi-step clock ladder is a transition mechanism, not a
   performance feature; there is no reason to replicate it.
 

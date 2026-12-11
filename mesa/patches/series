@@ -34,9 +34,10 @@
 # cross-GPU presentation path.
 0005-nvk-wayland-feedback-queue.patch
 
-# Explicit sync across two GPUs stalls the Wayland presentation path: the
-# GR engine ends up waiting on the cross-device timeline and vkmark drops
-# from ~1700 FPS to 9-15 FPS.  Keep explicit sync for the same-GPU case and
-# fall back to implicit dma-buf fences when the compositor samples from a
-# different GPU.
-0006-nvk-wayland-disable-cross-gpu-explicit-sync.patch
+# WSI diagnostic: MESA_VK_WSI_DEBUG=no_explicit_sync disables the Wayland
+# wp_linux_drm_syncobj path.  On this GM108 the explicit-sync timeline can
+# stall the GR engine (9-15 FPS), but the implicit-fence path is not
+# consistently fast either (5-1700 FPS depending on the compositor's
+# same_gpu/tranche state), so this stays opt-in and changes nothing by
+# default.
+0006-wsi-wayland-no-explicit-sync-debug.patch

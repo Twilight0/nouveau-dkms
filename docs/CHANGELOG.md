@@ -50,7 +50,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 ### Wayland presentation (Mesa `0005`, `0006`)
 - **NVK dma-buf feedback queue**:
   - `0005-nvk-wayland-feedback-queue.patch` sets the `zwp_linux_dmabuf_feedback_v1` proxy to `display->queue` before adding the listener. It otherwise inherits the default queue, so the private-queue roundtrip never processes `main_device` or tranche events; `same_gpu` defaults to true and NVK takes a slow cross-GPU presentation path (`10-20 FPS` for `vkmark` cube at 1280x720).
-  - `0006-nvk-wayland-disable-cross-gpu-explicit-sync.patch` keeps `wp_linux_drm_syncobj` explicit sync only when the compositor samples from the same GPU. On this muxless laptop the cross-GPU timeline handshake stalls the GR engine and the same `vkmark` cube drops to `9-15 FPS`; with explicit sync disabled the run is `1620-1703 FPS` at 1280x720 immediate. XCB/Xwayland stays around `310 FPS`. The Wayland `fifo` path remains compositor-throttled; use `immediate` for comparisons.
+  - `0006-wsi-wayland-no-explicit-sync-debug.patch` adds the `MESA_VK_WSI_DEBUG=no_explicit_sync` control. It is diagnostic: explicit sync correlates with `9-15 FPS` stalls on this GM108, but the implicit-fence path is not consistently fast either (`5-1700 FPS` depending on the compositor's `same_gpu`/tranche state). It is not enabled by default; Wayland and XCB baseline around `350-380 FPS`. The compositor interaction remains open.
 
 ### ZCULL info (`0035`)
 - **ZCULL geometry for non-GSP GF100..GM2xx**:

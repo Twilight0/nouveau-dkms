@@ -1,0 +1,33 @@
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -41,6 +41,7 @@
+ #define WSI_DEBUG_LINEAR      (1ull << 3)
+ #define WSI_DEBUG_DXGI        (1ull << 4)
+ #define WSI_DEBUG_NOWLTS      (1ull << 5)
++#define WSI_DEBUG_NO_EXPLICIT_SYNC (1ull << 6)
+ 
+ extern uint64_t WSI_DEBUG;
+ 
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -58,6 +58,7 @@
+    { "linear",       WSI_DEBUG_LINEAR },
+    { "dxgi",         WSI_DEBUG_DXGI },
+    { "nowlts",       WSI_DEBUG_NOWLTS },
++   { "no_explicit_sync", WSI_DEBUG_NO_EXPLICIT_SYNC },
+    { NULL, },
+ };
+ 
+--- a/src/vulkan/wsi/wsi_common_wayland.c
++++ b/src/vulkan/wsi/wsi_common_wayland.c
+@@ -260,6 +260,10 @@
+ static bool
+ wsi_wl_use_explicit_sync(struct wsi_wl_display *display, struct wsi_device *device)
+ {
++   /* Diagnostic opt-out for the explicit-sync timeline. */
++   if (WSI_DEBUG & WSI_DEBUG_NO_EXPLICIT_SYNC)
++      return false;
++
+    return wsi_device_supports_explicit_sync(device) &&
+           display->wl_syncobj != NULL;
+ }
