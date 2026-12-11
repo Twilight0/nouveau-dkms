@@ -33,3 +33,10 @@
 # never processes main_device/tranche events; NVK falls back to a slow
 # cross-GPU presentation path.
 0005-nvk-wayland-feedback-queue.patch
+
+# Explicit sync across two GPUs stalls the Wayland presentation path: the
+# GR engine ends up waiting on the cross-device timeline and vkmark drops
+# from ~1700 FPS to 9-15 FPS.  Keep explicit sync for the same-GPU case and
+# fall back to implicit dma-buf fences when the compositor samples from a
+# different GPU.
+0006-nvk-wayland-disable-cross-gpu-explicit-sync.patch

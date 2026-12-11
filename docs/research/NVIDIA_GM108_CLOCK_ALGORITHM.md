@@ -102,12 +102,13 @@ Mesa `0005-nvk-wayland-feedback-queue.patch` moves the feedback proxy to
 `display->queue`. With the feedback processed, the same `vkmark` cube at
 1280x720 with immediate present:
 
-Repeated `vkmark` cube runs at 1280x720 immediate land around `350-380 FPS`
-on both native Wayland and XCB/Xwayland in the current session. An earlier
-`1699 FPS` Wayland reading was not reproducible across compositor restarts and
-is not used as a claim. The Wayland path also intermittently collapses to
-`10-50 FPS` when the window is throttled or the tranche selection changes.
-Use `immediate` for comparisons and treat the two paths as near parity.
+The remaining `9-15 FPS` collapses are the cross-GPU
+`wp_linux_drm_syncobj` explicit-sync path: the GR engine waits on the
+cross-device timeline and the frame time becomes 60-110 ms. Mesa
+`0006-nvk-wayland-disable-cross-gpu-explicit-sync.patch` keeps explicit sync
+only when the compositor samples from the same GPU. With `0005` and `0006`,
+the same `vkmark` cube at 1280x720 immediate runs at `1620-1703 FPS` on
+native Wayland, while XCB/Xwayland remains around `310 FPS`.
 
 ## Conclusions
 
@@ -118,9 +119,11 @@ Use `immediate` for comparisons and treat the two paths as near parity.
   `1063 MHz` is a telemetry artifact, not a real clock deficit.
 - There is no core-first or synthetic pstate to add; `0a` would only lower
   memory.
-- Wayland and XCB/Xwayland are near parity at about `350-380 FPS`; the
-  earlier 1699 FPS Wayland figure is not reproducible. The first performance
-  targets are the presentation/syncobj path and NAK/compiler.
+- With `0005` and `0006`, native Wayland reaches `1620-1703 FPS` at
+  1280x720 immediate while XCB stays around `310 FPS`. The slow Wayland
+  cases were the cross-GPU explicit-sync path, not the dma-buf feedback.
+  The first remaining performance targets are NAK/compiler and the
+  windowed cross-GPU compositing path.
 - The proprietary multi-step clock ladder is a transition mechanism, not a
   performance feature; there is no reason to replicate it.
 

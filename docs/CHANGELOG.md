@@ -47,10 +47,10 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - Kernel `0036-drm-nouveau-uvmm-comp-page.patch` rejects a compressed UVMM kind when `select_page_shift()` lands on a non-comp-capable page, so the bind fails with `-EINVAL` before the GPUVA is registered. `0037-drm-nouveau-bo-small-comp.patch` skips a compressed page larger than the BO in `nouveau_bo_alloc()` and maps the uncompressed kind through a fitting page, protecting the legacy VMM/nvc0 GL path.
   - A/B with `NVK_DEBUG=no_compression` and `vkmark` (two runs per mode; see `mesa/tools/ab-compression.sh`).
 
-### Wayland presentation (Mesa `0005`)
+### Wayland presentation (Mesa `0005`, `0006`)
 - **NVK dma-buf feedback queue**:
   - `0005-nvk-wayland-feedback-queue.patch` sets the `zwp_linux_dmabuf_feedback_v1` proxy to `display->queue` before adding the listener. It otherwise inherits the default queue, so the private-queue roundtrip never processes `main_device` or tranche events; `same_gpu` defaults to true and NVK takes a slow cross-GPU presentation path (`10-20 FPS` for `vkmark` cube at 1280x720).
-  - After the fix, repeated `vkmark` cube runs at 1280x720 with immediate present land around `350-380 FPS` on both Wayland and XCB/Xwayland. An earlier `1699 FPS` Wayland reading was not reproducible across compositor restarts and is not used as a claim. The Wayland path also intermittently collapses to `10-50 FPS` when the window is throttled or the tranche selection changes; use `immediate` for comparisons.
+  - `0006-nvk-wayland-disable-cross-gpu-explicit-sync.patch` keeps `wp_linux_drm_syncobj` explicit sync only when the compositor samples from the same GPU. On this muxless laptop the cross-GPU timeline handshake stalls the GR engine and the same `vkmark` cube drops to `9-15 FPS`; with explicit sync disabled the run is `1620-1703 FPS` at 1280x720 immediate. XCB/Xwayland stays around `310 FPS`. The Wayland `fifo` path remains compositor-throttled; use `immediate` for comparisons.
 
 ### ZCULL info (`0035`)
 - **ZCULL geometry for non-GSP GF100..GM2xx**:

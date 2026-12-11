@@ -1,0 +1,16 @@
+--- a/src/vulkan/wsi/wsi_common_wayland.c
++++ b/src/vulkan/wsi/wsi_common_wayland.c
+@@ -260,7 +260,12 @@
+ static bool
+ wsi_wl_use_explicit_sync(struct wsi_wl_display *display, struct wsi_device *device)
+ {
+-   return wsi_device_supports_explicit_sync(device) &&
++   /* Explicit sync across two GPUs stalls the presentation path.  Keep it
++    * for the same-GPU case, where it does not require the cross-device
++    * timeline handshake.
++    */
++   return display->same_gpu &&
++          wsi_device_supports_explicit_sync(device) &&
+           display->wl_syncobj != NULL;
+ }
+ 
