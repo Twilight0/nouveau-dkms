@@ -257,6 +257,11 @@ graph TD
 - [ ] **GM108 NVDEC/NVENC**:
   - NVIDIA documents GM108 as the Maxwell 1 exception without any video encode/decode hardware (NVENC/NVDEC matrix: "Except GM108"). There is nothing to bind; `.nvdec`/`.nvenc` stay absent from `nv118_chipset`, and video stays on the iGPU.
 
+- [x] **Compression bandwidth audit (GM108)**:
+  - Raw DRAM fill/copy is `14.8 GB/s` of the `16.0 GB/s` DDR3-2002 ceiling (92%). DCC is already active for NVK color/depth/storage images; an offscreen A/B is neutral-to-slightly-negative (`836-852` versus `855-857` passes/s at 1920x1080, `101.7` versus `103.9` at 4096x4096) because those tests are ROP/L2-fill-bound, not DRAM-bound.
+  - Sampled-only texture compression was tested in a scratch NVK build (`vkmark texture`: `264` versus `266 FPS`) and reverted. Maxwell 1 has no generic lossless memory compression, and FBC is irrelevant because this muxless dGPU never scans out. Raw buffers cannot use the color/depth comp kinds.
+  - Remaining compression work is limited to a compressed DRM modifier plus a same-GPU compositor, or a GPU-side compressed texture-upload path; neither raises the raw DRAM ceiling.
+
 **Bottom line:** the MMU/`nvkm` compression plumbing exists on Fermi+.
 NVK uses it on Maxwell A+ (kernel `0033`/`0034` + Mesa `0001`); nvc0
 GL uses it from Fermi through Pascal (Mesa `0003`). `TAGRAM`: LTC
