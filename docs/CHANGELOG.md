@@ -47,6 +47,10 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - Kernel `0036-drm-nouveau-uvmm-comp-page.patch` rejects a compressed UVMM kind when `select_page_shift()` lands on a non-comp-capable page, so the bind fails with `-EINVAL` before the GPUVA is registered. `0037-drm-nouveau-bo-small-comp.patch` skips a compressed page larger than the BO in `nouveau_bo_alloc()` and maps the uncompressed kind through a fitting page, protecting the legacy VMM/nvc0 GL path.
   - A/B with `NVK_DEBUG=no_compression` and `vkmark` (two runs per mode; see `mesa/tools/ab-compression.sh`).
 
+### Mesa 26.3.2 pin
+
+- Moved the queue from the 26.3.1 to the 26.3.2 stable tarball. `0001..0005` apply with `--fuzz=0` (`0004` at a 19-line offset). Patched 26.3.2 measures `364-365 FPS` on XCB and `1695-1699 FPS` on native Wayland for the `vkmark` cube at 1280x720 immediate, versus `363` and `1664-1695` on patched 26.3.1.
+
 ### Wayland presentation (Mesa `0005`)
 - **NVK dma-buf feedback queue**:
   - `0005-nvk-wayland-feedback-queue.patch` sets the `zwp_linux_dmabuf_feedback_v1` proxy to `display->queue` before adding the listener. It otherwise inherits the default queue, so the private-queue roundtrip never processes `main_device` or tranche events; `same_gpu` defaults to true and NVK takes a slow cross-GPU presentation path (`10-20 FPS` for `vkmark` cube at 1280x720).

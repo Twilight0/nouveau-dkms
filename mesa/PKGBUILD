@@ -1,6 +1,6 @@
 # Maintainer: iamdevpaul <iamdevpaul@outlook.com>
 pkgname=mesa-aliveos
-pkgver=26.3.1
+pkgver=26.3.2
 pkgrel=1
 pkgdesc='Mesa with the nouveau-dkms patch queue (nvc0/NVK/Zink focus)'
 arch=('x86_64')
@@ -19,7 +19,7 @@ provides=('mesa' 'vulkan-intel' 'vulkan-nouveau' 'opengl-driver')
 conflicts=('mesa' 'vulkan-intel' 'vulkan-nouveau')
 options=('!strip')
 source=("https://archive.mesa3d.org/mesa-$pkgver.tar.xz")
-sha256sums=('4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961')
+sha256sums=('a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d')
 
 prepare() {
   cd "$srcdir"

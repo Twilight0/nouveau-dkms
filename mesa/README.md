@@ -19,13 +19,13 @@ build/                 extracted tree and build dir (gitignored)
 ## Quick start
 
 ```bash
-make fetch       # download and verify mesa-26.3.1.tar.xz
+make fetch       # download and verify mesa-26.3.2.tar.xz
 make check       # extract + apply patches/series with --fuzz=0
 make build       # meson setup + ninja
 ```
 
-The build tree lands in `build/mesa-26.3.1`, the build dir in
-`build/build-26.3.1`. Packaging:
+The build tree lands in `build/mesa-26.3.2`, the build dir in
+`build/build-26.3.2`. Packaging:
 
 ```bash
 makepkg -si      # builds mesa-aliveos, replacing the distro Mesa
@@ -33,7 +33,7 @@ makepkg -si      # builds mesa-aliveos, replacing the distro Mesa
 
 ## Adding a patch
 
-1. Create the change against the pinned tree (`build/mesa-26.3.1`).
+1. Create the change against the pinned tree (`build/mesa-26.3.2`).
 2. Export it as a unified diff with `-p1` paths:
 
 ```bash
@@ -155,13 +155,13 @@ NVK needs a Rust toolchain (`rustc`/Cargo), `bindgen`, `cbindgen`, and the CLC
 dependencies (`spirv-llvm-translator`, `spirv-tools`) at build time:
 
 ```bash
-meson setup mesa/build/build-26.3.1 mesa/build/mesa-26.3.1 \
+meson setup mesa/build/build-26.3.2 mesa/build/mesa-26.3.2 \
   --prefix=/usr --buildtype=release \
   -Dplatforms=x11,wayland \
   -Dgallium-drivers=nouveau,iris \
   -Dvulkan-drivers=nouveau,intel
-ninja -C mesa/build/build-26.3.1
-DESTDIR=$PWD/scratch/mesa-install ninja -C mesa/build/build-26.3.1 install
+ninja -C mesa/build/build-26.3.2
+DESTDIR=$PWD/scratch/mesa-install ninja -C mesa/build/build-26.3.2 install
 ```
 
 Then run the A/B with the staged NVK ICD:
