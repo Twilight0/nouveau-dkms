@@ -10361,7 +10361,7 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gs
  		return -EINVAL;
 --- a/nouveau_drm.c
 +++ b/nouveau_drm.c
-@@ -835,6 +835,122 @@
+@@ -835,6 +835,131 @@
  }
  static DEVICE_ATTR_RO(gpu_busy_signals);
  
@@ -10425,12 +10425,21 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gs
 +	 */
 +	pstate = nouveau_current_pstate(clk);
 +	if (pstate) {
++		const struct nvkm_domain *domain;
++
 +		gpc = nouveau_dynclk_core_max(pstate);
-+		/* cstate->domain[gpc] stores the 2x shader clock; the node
-+		 * reports core kHz, matching gpu_clock_measured.
++		/* cstate->domain[gpc] uses the gpc domain divider (mdiv
++		 * 2000 on GF100/GK104/GM10x, 1000 on GK20A); convert the
++		 * value to core kHz.
 +		 */
-+		if (gpc > 0)
-+			gpc /= 2;
++		for (domain = clk->domains; domain->name != nv_clk_src_max;
++		     domain++) {
++			if (domain->name == nv_clk_src_gpc &&
++			    domain->mdiv >= 1000) {
++				gpc /= domain->mdiv / 1000;
++				break;
++			}
++		}
 +	} else {
 +		gpc = nouveau_gpc_clock_read(drm);
 +	}
@@ -10484,7 +10493,7 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gs
  static ssize_t
  mem_info_vram_total_show(struct device *dev, struct device_attribute *attr, char *buf)
  {
-@@ -861,6 +977,9 @@
+@@ -861,6 +986,9 @@
  	&dev_attr_gpu_busy_percent.attr,
  	&dev_attr_gpu_busy_detail.attr,
  	&dev_attr_gpu_busy_signals.attr,
@@ -10494,7 +10503,7 @@ diff -ruN -x '*.orig' -x '*.rej' a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gs
  	&dev_attr_mem_info_vram_total.attr,
  	&dev_attr_mem_info_vram_used.attr,
  	NULL,
-@@ -1667,7 +1786,7 @@
+@@ -1667,7 +1795,7 @@
  		if (drm->dynclk_pstate == high->pstate &&
  		    power_supply_is_system_supplied() != 0) {
  			u32 want = nouveau_dynclk_core_max(high);
