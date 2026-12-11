@@ -85,17 +85,25 @@ The userspace syncobj churn is much larger: 16.8k create + 16.8k destroy +
 ### Wayland vs XCB
 
 NVK was rebuilt with `platforms=x11,wayland`; `VK_KHR_wayland_surface` is
-present and `vulkaninfo` lists the 940M NVK device for it. The same
-`vkmark` cube at 1280x720 with immediate present:
+present and `vulkaninfo` lists the 940M NVK device for it. The first Wayland
+run collapsed to `19/20/10 FPS`: the `zwp_linux_dmabuf_feedback_v1` proxy was
+on the default event queue, so the WSI private-queue roundtrip never processed
+`main_device` or tranche events and `same_gpu` defaulted to true, selecting a
+slow cross-GPU presentation path.
 
-| Winsys | Runs | Frame time |
+Mesa `0005-nvk-wayland-feedback-queue.patch` moves the feedback proxy to
+`display->queue`. With the feedback processed, the same `vkmark` cube at
+1280x720 with immediate present:
+
+| Winsys | FPS | Frame time |
 |---|---:|---:|
-| Wayland | `19`, `20`, `10 FPS` | `50-100 ms` |
-| XCB / Xwayland | `307`, `320`, `321 FPS` | `3.1-3.3 ms` |
+| Wayland | `1699` | `0.589 ms` |
+| XCB / Xwayland | `369` | `2.710 ms` |
 
-Native Wayland is far slower on this muxless setup. Stay on XCB/Xwayland;
-the ~18% GR headroom is not an Xwayland penalty. The Wayland path is a
-separate cross-GPU presentation problem and is not the next optimization.
+Native Wayland is now the faster path; XCB remains the fallback. The Wayland
+`fifo` present mode is compositor-throttled (`20 FPS` in this session), so use
+`immediate` for benchmark comparisons. The ~18% GR headroom measured on XCB
+was an Xwayland presentation penalty, not a GPU/compiler limit.
 
 ## Conclusions
 

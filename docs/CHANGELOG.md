@@ -45,6 +45,11 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - `0034` ports the upstream UVMM `select_page_shift()` logic: the 1.4.0 code mapped every UVMM op with `PAGE_SHIFT` (4K), but compressed GM107/GM108 buffers use a 128K comp-capable page. The compressed kind was therefore mapped through a 4K page (or the bind failed), and NVK render-target writes faulted with `reason 02 [PTE]`. The `nouveau_uvma` now stores the selected shift and passes it through `nvif_vmm_raw_get/put/map/unmap`.
   - A/B with `NVK_DEBUG=no_compression` and `vkmark` (two runs per mode; see `mesa/tools/ab-compression.sh`).
 
+### Wayland presentation (Mesa `0005`)
+- **NVK dma-buf feedback queue**:
+  - `0005-nvk-wayland-feedback-queue.patch` sets the `zwp_linux_dmabuf_feedback_v1` proxy to `display->queue` before adding the listener. It otherwise inherits the default queue, so the private-queue roundtrip never processes `main_device` or tranche events; `same_gpu` defaults to true and NVK takes a slow cross-GPU presentation path (`10-20 FPS` for `vkmark` cube at 1280x720).
+  - After the fix, `vkmark` cube at 1280x720 with immediate present: Wayland `1699 FPS` (`0.589 ms`) vs XCB/Xwayland `369 FPS` (`2.710 ms`). Wayland is now the faster NVK path; XCB remains the fallback. Wayland `fifo` is compositor-throttled in this session, so use `immediate` for benchmark comparisons.
+
 ### ZCULL info (`0035`)
 - **ZCULL geometry for non-GSP GF100..GM2xx**:
   - `DRM_IOCTL_NOUVEAU_GET_ZCULL_INFO` exposes `nvkm_gr_zcull_info` to userspace. The geometry is derived from the GR topology (`width/subregion align = tpc_total * 16`, `pixel_squares_by_aliquots = 4 * 256`; `gf100/gf117_gr_init_zcull()` programs `NUM_ACTIVE_BANKS=4`) and the RM region constants (16 subregions, 5120 aliquots, 128 B/aliquot, 224/1344-byte headers).
