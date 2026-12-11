@@ -1,7 +1,7 @@
 # Universal: unprivileged gpu_clock / gpu_pstate telemetry (target cstate, measured fallback)
 --- a/nouveau_drm.c
 +++ b/nouveau_drm.c
-@@ -835,6 +835,116 @@
+@@ -835,6 +835,122 @@
  }
  static DEVICE_ATTR_RO(gpu_busy_signals);
  
@@ -64,10 +64,16 @@
 +	 * cstate as the target; gpu_clock_measured keeps the raw estimate.
 +	 */
 +	pstate = nouveau_current_pstate(clk);
-+	if (pstate)
++	if (pstate) {
 +		gpc = nouveau_dynclk_core_max(pstate);
-+	else
++		/* cstate->domain[gpc] stores the 2x shader clock; the node
++		 * reports core kHz, matching gpu_clock_measured.
++		 */
++		if (gpc > 0)
++			gpc /= 2;
++	} else {
 +		gpc = nouveau_gpc_clock_read(drm);
++	}
 +	mem = nvkm_clk_read(clk, nv_clk_src_mem);
 +	return sysfs_emit(buf, "gpc:%d mem:%d\n", max(gpc, 0), max(mem, 0));
 +}
@@ -118,7 +124,7 @@
  static ssize_t
  mem_info_vram_total_show(struct device *dev, struct device_attribute *attr, char *buf)
  {
-@@ -861,6 +971,9 @@
+@@ -861,6 +977,9 @@
  	&dev_attr_gpu_busy_percent.attr,
  	&dev_attr_gpu_busy_detail.attr,
  	&dev_attr_gpu_busy_signals.attr,
@@ -128,7 +134,7 @@
  	&dev_attr_mem_info_vram_total.attr,
  	&dev_attr_mem_info_vram_used.attr,
  	NULL,
-@@ -1667,7 +1780,7 @@
+@@ -1667,7 +1786,7 @@
  		if (drm->dynclk_pstate == high->pstate &&
  		    power_supply_is_system_supplied() != 0) {
  			u32 want = nouveau_dynclk_core_max(high);
