@@ -1,0 +1,679 @@
+# Universal extension: in-kernel dynamic clock governor (Fermi / Maxwell 1) and first-submit kick
+diff -ruN a/include/nvkm/subdev/volt.h b/include/nvkm/subdev/volt.h
+--- a/include/nvkm/subdev/volt.h	2026-06-12 03:33:26.000000000 +0530
++++ b/include/nvkm/subdev/volt.h	2026-12-13 15:45:50.674372742 +0530
+@@ -35,6 +35,7 @@
+ int nvkm_volt_get(struct nvkm_volt *);
+ int nvkm_volt_set_id(struct nvkm_volt *, u8 id, u8 min_id, u8 temp,
+ 		     int condition);
++bool nvkm_volt_host_pstate_scope(struct nvkm_device *);
+ 
+ int nv40_volt_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_volt **);
+ int gf100_volt_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_volt **);
+diff -ruN a/nouveau_drm.c b/nouveau_drm.c
+--- a/nouveau_drm.c	2026-12-13 15:43:31.251324859 +0530
++++ b/nouveau_drm.c	2026-12-13 15:45:15.530216459 +0530
+@@ -24,9 +24,11 @@
+ 
+ #include <linux/aperture.h>
+ #include <linux/delay.h>
++#include <linux/jiffies.h>
+ #include <linux/module.h>
+ #include <linux/pci.h>
+ #include <linux/pm_runtime.h>
++#include <linux/power_supply.h>
+ #include <linux/vga_switcheroo.h>
+ #include <linux/mmu_notifier.h>
+ #include <linux/dynamic_debug.h>
+@@ -35,10 +37,13 @@
+ #include <linux/sysfs.h>
+ 
+ #include <drm/clients/drm_client_setup.h>
++#include <drm/drm_crtc.h>
+ #include <drm/drm_drv.h>
+ #include <drm/drm_fbdev_ttm.h>
+ #include <drm/drm_gem_ttm_helper.h>
+ #include <drm/drm_ioctl.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_modeset_lock.h>
+ #include <drm/drm_vblank.h>
+ #include <drm/ttm/ttm_device.h>
+ #include <drm/ttm/ttm_resource.h>
+@@ -48,6 +53,7 @@
+ #include <core/pci.h>
+ #include <core/tegra.h>
+ #include <subdev/mc.h>
++#include <subdev/pci.h>
+ 
+ #include <nvif/driver.h>
+ #include <nvif/fifo.h>
+@@ -79,6 +85,32 @@
+ #include "nouveau_uvmm.h"
+ #include "nouveau_sched.h"
+ 
++/* In-kernel dynamic clock governor.
++ *
++ * Scope: Fermi (NV_C0) and Maxwell 1 (GM10x, chipset 0x110..0x11f).  Both
++ * run unsigned Falcon firmware and expose a host-programmable VBIOS pstate
++ * table.  Maxwell 2 (chipset >= 0x120) and newer load signed ACR/PMU images
++ * and must not be driven from the host, so they are deliberately excluded.
++ * Kepler (NV_E0) can be added once its generation module lands.
++ *
++ * The governor is opt-in on Fermi so that NvClkMode*, the debugfs pstate
++ * interface and nouveau-dynclockd keep their existing behaviour there.  It
++ * is enabled by default on Maxwell 1, where it replaces the userspace
++ * daemon for the parts this repository adds.
++ */
++#define NOUVEAU_DYNCLK_POLL_MS		250	/* fast enough to hide wake ramp */
++#define NOUVEAU_DYNCLK_BOOST_MS		2000	/* proactive boost after resume */
++#define NOUVEAU_DYNCLK_KICK_MS		400	/* first-submit ramp window */
++#define NOUVEAU_DYNCLK_UP_BUSY		20	/* % GR or CE */
++#define NOUVEAU_DYNCLK_IDLE_MS		6000
++#define NOUVEAU_DYNCLK_HEAL_PCT		85
++#define NOUVEAU_DYNCLK_TEMP_HIGH	92	/* degrees C, Maxwell 1 */
++#define NOUVEAU_DYNCLK_TEMP_HIGH_FERMI	80	/* degrees C, Fermi */
++#define NOUVEAU_DYNCLK_TEMP_LOW		5	/* degrees C of hysteresis */
++#define NOUVEAU_DYNCLK_HF_CLOCK		135000	/* kHz pixel clock */
++#define NOUVEAU_DYNCLK_HF_REFRESH	100	/* Hz */
++#define NOUVEAU_DYNCLK_HF_SAMPLE_MS	2000	/* display-mode cache */
++
+ /* Slot order of nouveau_hw_busy_sample() */
+ enum {
+ 	NOUVEAU_BUSY_GR = 0,
+@@ -1040,12 +1072,394 @@
+ 	drm->sysfs_telemetry_registered = false;
+ }
+ 
++static bool
++nouveau_dynclk_supported(struct nvkm_device *device)
++{
++	/* Fermi and Maxwell 1 run unsigned Falcon firmware and expose a
++	 * host-programmable VBIOS pstate table.  Maxwell 2 (chipset >= 0x120)
++	 * and newer use signed ACR/PMU images and must not be driven from
++	 * the host.  Kepler (NV_E0) can be added once its module lands.
++	 */
++	if (device->card_type == NV_C0)
++		return true;
++	if (device->card_type == GM100 &&
++	    device->chipset >= 0x110 && device->chipset <= 0x11f)
++		return true;
++	return false;
++}
++
++static bool
++nouveau_dynclk_enabled(struct nouveau_drm *drm)
++{
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
++
++	if (!nouveau_dynclk_supported(device))
++		return false;
++	if (!clk || !clk->allow_reclock || clk->state_nr < 2)
++		return false;
++
++	/* Maxwell 1 is the bring-up target and gets the governor by default.
++	 * Fermi is opt-in so that NvClkMode*, the debugfs pstate interface and
++	 * nouveau-dynclockd keep their existing behaviour there.
++	 */
++	return nvkm_boolopt(device->cfgopt, "NvDynClkGov",
++			    device->card_type == GM100);
++}
++
++static unsigned int
++nouveau_dynclk_poll_ms(struct nouveau_drm *drm)
++{
++	struct nvkm_device *device = nvxx_device(drm);
++
++	return clamp_val(nvkm_longopt(device->cfgopt, "NvDynClkGovPollMs",
++				      NOUVEAU_DYNCLK_POLL_MS), 100, 5000);
++}
++
++static void
++nouveau_dynclk_tunables(struct nouveau_drm *drm, unsigned int *up_busy,
++			unsigned int *idle_ms, int *temp_high)
++{
++	struct nvkm_device *device = nvxx_device(drm);
++	int temp_default = device->card_type == NV_C0 ?
++			   NOUVEAU_DYNCLK_TEMP_HIGH_FERMI :
++			   NOUVEAU_DYNCLK_TEMP_HIGH;
++
++	*up_busy = clamp_val(nvkm_longopt(device->cfgopt, "NvDynClkGovUpBusy",
++					  NOUVEAU_DYNCLK_UP_BUSY), 1, 100);
++	*idle_ms = clamp_val(nvkm_longopt(device->cfgopt, "NvDynClkGovIdleMs",
++					  NOUVEAU_DYNCLK_IDLE_MS), 500, 60000);
++	*temp_high = clamp_val(nvkm_longopt(device->cfgopt, "NvDynClkGovTempC",
++					    temp_default), 40, 110);
++}
++
++static void
++nouveau_dynclk_pin_pcie(struct nouveau_drm *drm)
++{
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
++	struct nvkm_pci *pci = device->pci;
++	struct nvkm_pstate *pstate;
++
++	/* Maxwell 1 only: gk104_pcie_set_link() changes link speed without
++	 * touching lane width, so pinning every governed state to the maximum
++	 * speed removes the Gen1 <-> Gen3 retrain that would otherwise occur
++	 * on each 07 <-> 0f transition.  nvkm_pcie_set_link() clamps the
++	 * request to the card/bus maximum.  This applies on AC and battery:
++	 * the 940M VBIOS keeps Gen3 at its top state on DC, and the link is
++	 * powered down with the GPU when it runtime-suspends.
++	 */
++	if (device->card_type != GM100 ||
++	    device->chipset < 0x110 || device->chipset > 0x11f)
++		return;
++	if (!pci)
++		return;
++
++	list_for_each_entry(pstate, &clk->states, head)
++		pstate->pcie_speed = NVKM_PCIE_SPEED_8_0;
++}
++
++static u32
++nouveau_dynclk_mem(struct nvkm_pstate *pstate)
++{
++	return pstate->base.domain[nv_clk_src_mem];
++}
++
++static u32
++nouveau_dynclk_core(struct nvkm_pstate *pstate)
++{
++	return pstate->base.domain[nv_clk_src_gpc];
++}
++
++/* Lexicographic (memory, core) ordering. */
++static bool
++nouveau_dynclk_after(struct nvkm_pstate *a, struct nvkm_pstate *b)
++{
++	u32 am = nouveau_dynclk_mem(a), bm = nouveau_dynclk_mem(b);
++
++	return am > bm || (am == bm && nouveau_dynclk_core(a) > nouveau_dynclk_core(b));
++}
++
++static struct nvkm_pstate *
++nouveau_dynclk_low(struct nvkm_clk *clk)
++{
++	struct nvkm_pstate *pstate, *low = NULL;
++
++	list_for_each_entry(pstate, &clk->states, head)
++		if (!low || nouveau_dynclk_after(low, pstate))
++			low = pstate;
++	return low;
++}
++
++static struct nvkm_pstate *
++nouveau_dynclk_high(struct nvkm_clk *clk)
++{
++	struct nvkm_pstate *pstate, *high = NULL;
++
++	list_for_each_entry(pstate, &clk->states, head) {
++		/* 0x10 is the Fermi overclock state, never a default target. */
++		if (clk->subdev.device->card_type == NV_C0 &&
++		    pstate->pstate == 0x10)
++			continue;
++		if (!high || nouveau_dynclk_after(pstate, high))
++			high = pstate;
++	}
++	return high;
++}
++
++/* First state above the idle state; used as the high-refresh idle floor. */
++static struct nvkm_pstate *
++nouveau_dynclk_floor(struct nvkm_clk *clk, struct nvkm_pstate *low)
++{
++	struct nvkm_pstate *pstate, *floor = NULL;
++
++	list_for_each_entry(pstate, &clk->states, head) {
++		if (!nouveau_dynclk_after(pstate, low))
++			continue;
++		if (!floor || nouveau_dynclk_after(floor, pstate))
++			floor = pstate;
++	}
++	return floor;
++}
++
++static u32
++nouveau_dynclk_core_max(struct nvkm_pstate *pstate)
++{
++	struct nvkm_cstate *cstate;
++	u32 freq = nouveau_dynclk_core(pstate);
++
++	list_for_each_entry(cstate, &pstate->list, head)
++		freq = max(freq, cstate->domain[nv_clk_src_gpc]);
++	return freq;
++}
++
++static bool
++nouveau_dynclk_high_refresh(struct nouveau_drm *drm)
++{
++	struct drm_device *dev = drm->dev;
++	struct drm_crtc *crtc;
++	bool high = false;
++
++	/* The mode objects are swapped and freed by atomic commits.  This runs
++	 * from a workqueue, so take the modeset locks before walking the CRTCs.
++	 * Cache the answer as well: the display mode only changes on hotplug or
++	 * a modeset, and taking every CRTC lock on each 250 ms poll would
++	 * contend with compositor commits while the GPU is idle.
++	 */
++	if (drm->dynclk_hf_valid &&
++	    time_before(jiffies, drm->dynclk_hf_next))
++		return drm->dynclk_hf;
++
++	drm_modeset_lock_all(dev);
++	drm_for_each_crtc(crtc, dev) {
++		const struct drm_display_mode *mode;
++
++		if (!crtc->state || !crtc->state->active)
++			continue;
++		mode = &crtc->state->adjusted_mode;
++		if (mode->clock > NOUVEAU_DYNCLK_HF_CLOCK ||
++		    drm_mode_vrefresh(mode) >= NOUVEAU_DYNCLK_HF_REFRESH) {
++			high = true;
++			break;
++		}
++	}
++	drm_modeset_unlock_all(dev);
++
++	drm->dynclk_hf = high;
++	drm->dynclk_hf_valid = true;
++	drm->dynclk_hf_next = jiffies +
++			      msecs_to_jiffies(NOUVEAU_DYNCLK_HF_SAMPLE_MS);
++	return high;
++}
++
++void
++nouveau_dynclk_kick(struct nouveau_drm *drm)
++{
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_pstate *high;
++
++	if (!nouveau_dynclk_enabled(drm))
++		return;
++	if (pm_runtime_suspended(drm->dev->dev))
++		return;
++
++	high = nouveau_dynclk_high(device->clk);
++	if (!high || READ_ONCE(drm->dynclk_pstate) == high->pstate)
++		return;
++
++	/* A submit arrived while the governor is parked at the low state.
++	 * Sample immediately and keep the top state for a short window so
++	 * a burst of short jobs does not fall back between polls.
++	 */
++	WRITE_ONCE(drm->dynclk_boost_until,
++		   jiffies + msecs_to_jiffies(NOUVEAU_DYNCLK_KICK_MS));
++	schedule_delayed_work(&drm->dynclk_work, 0);
++}
++
++static void
++nouveau_clk_resume_work(struct work_struct *work)
++{
++	struct nouveau_drm *drm = container_of(work, struct nouveau_drm,
++					       clk_resume_work.work);
++	struct nvkm_device *device = nvxx_device(drm);
++	struct device *dev = drm->dev->dev;
++
++	/* nvkm_pstate_work() ignores the pending change when
++	 * pm_runtime_get_if_in_use() returns 0, which is the case for the
++	 * whole ->runtime_resume() callback (the device is still in
++	 * RPM_RESUMING).  Re-issue the request once the resume has settled.
++	 */
++	if (pm_runtime_suspended(dev))
++		return;
++
++	pm_runtime_get_noresume(dev);
++	nvkm_clk_pwrsrc(device);
++	pm_runtime_mark_last_busy(dev);
++	pm_runtime_put_autosuspend(dev);
++
++	/* A wake was triggered by a client: request the top state right away
++	 * instead of waiting for the busy counters to prime, and give the
++	 * ramp a short window before the idle hold-down can apply.
++	 */
++	if (nouveau_dynclk_enabled(drm)) {
++		drm->dynclk_hf_valid = false;
++		WRITE_ONCE(drm->dynclk_boost_until,
++			   jiffies + msecs_to_jiffies(NOUVEAU_DYNCLK_BOOST_MS));
++		schedule_delayed_work(&drm->dynclk_work, 0);
++	}
++}
++
++static void
++nouveau_dynclk_work(struct work_struct *work)
++{
++	struct nouveau_drm *drm = container_of(work, struct nouveau_drm,
++					       dynclk_work.work);
++	struct nvkm_device *device = nvxx_device(drm);
++	struct nvkm_clk *clk = device->clk;
++	struct nvkm_pstate *low, *high, *floor;
++	struct device *dev = drm->dev->dev;
++	u8 pct[4] = {};
++	int temp = -ENODEV, target, ret, temp_high, temp_low;
++	unsigned int up_busy, idle_ms;
++	u32 load;
++	bool boost, heal = false;
++
++	if (!nouveau_dynclk_enabled(drm))
++		return;
++
++	nouveau_dynclk_tunables(drm, &up_busy, &idle_ms, &temp_high);
++	temp_low = max(temp_high - NOUVEAU_DYNCLK_TEMP_LOW, 0);
++	nouveau_dynclk_pin_pcie(drm);
++	boost = time_before(jiffies, READ_ONCE(drm->dynclk_boost_until));
++
++	/* Park while the GPU is runtime-suspended.  Take the usage reference
++	 * before the first MMIO access: autosuspend could otherwise power the
++	 * part down between this check and the busy/temperature reads, which
++	 * returns 0xffffffff and can latch a false thermal trip.
++	 */
++	if (pm_runtime_suspended(dev))
++		return;
++	pm_runtime_get_noresume(dev);
++
++	/* On these generations the VBIOS pstate is a V/F curve and the
++	 * memory clock moves with it, so one decision drives core and RAM.
++	 */
++	low = nouveau_dynclk_low(clk);
++	high = nouveau_dynclk_high(clk);
++	floor = nouveau_dynclk_floor(clk, low);
++	if (!low || !high || low == high)
++		goto arm;
++
++	nouveau_hw_busy_sample(drm, pct);
++	load = max(pct[NOUVEAU_BUSY_GR], pct[NOUVEAU_BUSY_CE]);
++
++	if (device->therm)
++		temp = nvkm_therm_temp_get(device->therm);
++	if (temp >= temp_high)
++		drm->dynclk_thermal = true;
++	else if (drm->dynclk_thermal && temp < temp_low)
++		drm->dynclk_thermal = false;
++
++	if (drm->dynclk_thermal) {
++		drm->dynclk_idle_since = 0;
++		target = low->pstate;
++	} else if (load >= up_busy || boost) {
++		drm->dynclk_idle_since = 0;
++		target = high->pstate;
++
++		/* A runtime resume can drop the reprogram while debugfs still
++		 * reports the state as selected; re-issue if the measured core
++		 * clock stayed at the boot value.  Skip on battery: the kernel
++		 * caps Fermi to 07 on DC, so the measured clock is expected to
++		 * be low and re-issuing would reprogram on every poll.
++		 */
++		if (READ_ONCE(drm->dynclk_pstate) == high->pstate &&
++		    power_supply_is_system_supplied() != 0) {
++			u32 want = nouveau_gpc_clock_scale(clk,
++							   nouveau_dynclk_core_max(high));
++			int core = nouveau_gpc_clock_read(drm);
++
++			if (core > 0 && want &&
++			    core < want * NOUVEAU_DYNCLK_HEAL_PCT / 100)
++				heal = true;
++		}
++	} else {
++		if (!drm->dynclk_idle_since)
++			drm->dynclk_idle_since = jiffies;
++		if (time_after(jiffies, drm->dynclk_idle_since +
++			       msecs_to_jiffies(idle_ms))) {
++			/* High-refresh panels need more core at idle to keep
++			 * the display FIFO fed.  Only Fermi laptops drive the
++			 * panel themselves; muxless parts have no CRTCs here.
++			 */
++			if (floor && nouveau_dynclk_high_refresh(drm))
++				target = floor->pstate;
++			else
++				target = low->pstate;
++		} else {
++			target = READ_ONCE(drm->dynclk_pstate);
++		}
++	}
++
++	if (target < 0 || (target == READ_ONCE(drm->dynclk_pstate) && !heal))
++		goto arm;
++
++	nvkm_debug(&clk->subdev,
++		   "dynclk: %02x -> %02x (gr=%u ce=%u load=%u temp=%d%s)\n",
++		   READ_ONCE(drm->dynclk_pstate), target,
++		   (unsigned)pct[NOUVEAU_BUSY_GR],
++		   (unsigned)pct[NOUVEAU_BUSY_CE], load, temp,
++		   heal ? " heal" : "");
++
++	/* nvkm's worker only reprograms with a live usage reference.  Both
++	 * power sources are set; the kernel applies its own DC cap on Fermi.
++	 */
++	ret = nvkm_clk_ustate(clk, target, 1);
++	if (ret >= 0)
++		ret = nvkm_clk_ustate(clk, target, 0);
++
++	if (ret < 0) {
++		NV_WARN(drm, "dynclk: pstate %02x failed: %d\n", target, ret);
++		goto arm;
++	}
++	WRITE_ONCE(drm->dynclk_pstate, target);
++
++arm:
++	pm_runtime_mark_last_busy(dev);
++	pm_runtime_put_autosuspend(dev);
++	schedule_delayed_work(&drm->dynclk_work,
++			      msecs_to_jiffies(nouveau_dynclk_poll_ms(drm)));
++}
++
+ static void
+ nouveau_drm_device_fini(struct nouveau_drm *drm)
+ {
+ 	struct drm_device *dev = drm->dev;
+ 	struct nouveau_cli *cli, *temp_cli;
+ 
++	cancel_delayed_work_sync(&drm->clk_resume_work);
++	cancel_delayed_work_sync(&drm->dynclk_work);
++
+ 	if (nouveau_pmops_runtime()) {
+ 		pm_runtime_get_sync(dev->dev);
+ 		pm_runtime_forbid(dev->dev);
+@@ -1109,6 +1523,8 @@
+ 	INIT_LIST_HEAD(&drm->clients);
+ 	mutex_init(&drm->clients_lock);
+ 	spin_lock_init(&drm->tile.lock);
++	INIT_DELAYED_WORK(&drm->clk_resume_work, nouveau_clk_resume_work);
++	INIT_DELAYED_WORK(&drm->dynclk_work, nouveau_dynclk_work);
+ 
+ 	/* workaround an odd issue on nvc1 by disabling the device's
+ 	 * nosnoop capability.  hopefully won't cause issues until a
+@@ -1143,6 +1559,17 @@
+ 	nouveau_hwmon_init(dev);
+ 	nouveau_telemetry_init(dev);
+ 
++	drm->dynclk_pstate = -1;
++	drm->dynclk_idle_since = 0;
++	drm->dynclk_boost_until = 0;
++	drm->dynclk_thermal = false;
++	drm->dynclk_hf_valid = false;
++	drm->dynclk_hf = false;
++	drm->dynclk_hf_next = 0;
++	if (nouveau_dynclk_enabled(drm))
++		schedule_delayed_work(&drm->dynclk_work,
++				      msecs_to_jiffies(nouveau_dynclk_poll_ms(drm)));
++
+ 	nouveau_svm_init(drm);
+ 	nouveau_dmem_init(drm);
+ 	nouveau_led_init(dev);
+@@ -1510,6 +1937,9 @@
+ 	    drm->dev->switch_power_state == DRM_SWITCH_POWER_DYNAMIC_OFF)
+ 		return 0;
+ 
++	cancel_delayed_work_sync(&drm->clk_resume_work);
++	cancel_delayed_work_sync(&drm->dynclk_work);
++
+ 	ret = nouveau_do_suspend(drm, false);
+ 	if (ret)
+ 		return ret;
+@@ -1544,6 +1974,12 @@
+ 	/* Monitors may have been connected / disconnected during suspend */
+ 	nouveau_display_hpd_resume(drm);
+ 
++	/* Re-apply the selected pstate once RPM has settled (see
++	 * nouveau_clk_resume_work). */
++	if (!ret)
++		schedule_delayed_work(&drm->clk_resume_work,
++				      msecs_to_jiffies(100));
++
+ 	return ret;
+ }
+ 
+@@ -1591,6 +2027,9 @@
+ 		return -EBUSY;
+ 	}
+ 
++	cancel_delayed_work_sync(&drm->clk_resume_work);
++	cancel_delayed_work_sync(&drm->dynclk_work);
++
+ 	nouveau_switcheroo_optimus_dsm();
+ 	ret = nouveau_do_suspend(drm, true);
+ 	pci_save_state(pdev);
+@@ -1634,6 +2073,10 @@
+ 	/* Monitors may have been connected / disconnected during suspend */
+ 	nouveau_display_hpd_resume(drm);
+ 
++	/* Re-apply the selected pstate and restart the governor once RPM has
++	 * settled (see nouveau_clk_resume_work). */
++	schedule_delayed_work(&drm->clk_resume_work, msecs_to_jiffies(100));
++
+ 	return ret;
+ }
+ 
+diff -ruN a/nouveau_drv.h b/nouveau_drv.h
+--- a/nouveau_drv.h	2026-12-13 15:43:31.244548855 +0530
++++ b/nouveau_drv.h	2026-12-13 15:45:30.511276991 +0530
+@@ -38,6 +38,7 @@
+  */
+ 
+ #include <linux/notifier.h>
++#include <linux/workqueue.h>
+ 
+ #include <nvif/client.h>
+ #include <nvif/device.h>
+@@ -303,6 +304,17 @@
+ 	u8 hw_busy_last_pct[4];
+ 	bool hw_busy_primed;
+ 
++	/* Dynamic clock governor (Fermi / Maxwell 1) and resume restore. */
++	struct delayed_work clk_resume_work;
++	struct delayed_work dynclk_work;
++	int dynclk_pstate;		/* requested state, -1 = none yet */
++	unsigned long dynclk_idle_since;/* jiffies of first idle poll, 0 = busy */
++	unsigned long dynclk_boost_until;/* jiffies until proactive boost ends */
++	bool dynclk_thermal;
++	bool dynclk_hf_valid;
++	bool dynclk_hf;
++	unsigned long dynclk_hf_next;	/* display-mode cache expiry */
++
+ 	/* led management */
+ 	struct nouveau_led *led;
+ 
+@@ -335,6 +347,7 @@
+ int nouveau_pmops_suspend(struct device *);
+ int nouveau_pmops_resume(struct device *);
+ bool nouveau_pmops_runtime(void);
++void nouveau_dynclk_kick(struct nouveau_drm *);
+ 
+ #include <nvkm/core/tegra.h>
+ 
+diff -ruN a/nouveau_exec.c b/nouveau_exec.c
+--- a/nouveau_exec.c	2026-12-13 15:43:31.253602346 +0530
++++ b/nouveau_exec.c	2026-12-13 15:45:30.511276991 +0530
+@@ -380,6 +380,11 @@
+ 	if (unlikely(atomic_read(&chan->killed)))
+ 		return nouveau_abi16_put(abi16, -ENODEV);
+ 
++	/* Ramp the dynamic pstate before the first push, not after the
++	 * next poll; short jobs otherwise start on the low state.
++	 */
++	nouveau_dynclk_kick(nouveau_drm(dev));
++
+ 	if (chan->user.oclass < NV50_CHANNEL_GPFIFO)
+ 		return nouveau_abi16_put(abi16, -ENOSYS);
+ 
+diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
+--- a/nvkm/subdev/clk/base.c	2026-12-13 15:43:31.251582140 +0530
++++ b/nvkm/subdev/clk/base.c	2026-12-13 15:45:55.340397117 +0530
+@@ -102,6 +102,18 @@
+ 	if (!volt)
+ 		return true;
+ 
++	if (nvkm_volt_host_pstate_scope(clk->subdev.device)) {
++		/* The governor can pick a boost cstate whose warm vmap value
++		 * sits above the fused limit while its minimum still fits.
++		 * nvkm_volt_set_id() clamps the request to the board range,
++		 * so accept the state instead of dropping a cstep.
++		 */
++		voltage = nvkm_volt_map_min(volt, cstate->voltage);
++		if (voltage < 0)
++			return false;
++		return voltage <= min(max_volt, volt->max_uv);
++	}
++
+ 	voltage = nvkm_volt_map(volt, cstate->voltage, temp);
+ 	if (voltage < 0)
+ 		return false;
+diff -ruN a/nvkm/subdev/volt/base.c b/nvkm/subdev/volt/base.c
+--- a/nvkm/subdev/volt/base.c	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/subdev/volt/base.c	2026-12-13 15:47:40.442005382 +0530
+@@ -23,6 +23,8 @@
+  */
+ #include "priv.h"
+ 
++#include <core/option.h>
++
+ #include <subdev/bios.h>
+ #include <subdev/bios/vmap.h>
+ #include <subdev/bios/volt.h>
+@@ -167,7 +169,20 @@
+ 
+ 	ret = nvkm_volt_map(volt, id, temp);
+ 	if (ret >= 0) {
+-		int prev = nvkm_volt_get(volt);
++		int prev;
++
++		/* The vmap nominal can exceed the fused board limit; the
++		 * regulator can only reach its own range, so clamp to it on
++		 * the generations the in-kernel governor drives.
++		 */
++		if (nvkm_volt_host_pstate_scope(volt->subdev.device)) {
++			if (volt->max_uv && ret > volt->max_uv)
++				ret = volt->max_uv;
++			if (volt->min_uv && ret < volt->min_uv)
++				ret = volt->min_uv;
++		}
++
++		prev = nvkm_volt_get(volt);
+ 		if (!condition || prev < 0 ||
+ 		    (condition < 0 && ret < prev) ||
+ 		    (condition > 0 && ret > prev)) {
+@@ -326,3 +341,22 @@
+ 	nvkm_volt_ctor(func, device, type, inst, *pvolt);
+ 	return 0;
+ }
++
++/* The in-kernel governor drives the VBIOS pstate/cstate tables on Fermi and
++ * Maxwell 1.  Only those generations accept a cstate whose warm vmap value is
++ * above the fused board limit and clamp the programmed voltage to the range
++ * the regulator can reach; every other generation keeps the stock exact-map
++ * behaviour.  Fermi is opt-in so the legacy userspace knobs are unchanged
++ * unless the governor is requested.
++ */
++bool
++nvkm_volt_host_pstate_scope(struct nvkm_device *device)
++{
++	if (device->card_type != NV_C0 &&
++	    (device->card_type != GM100 ||
++	     device->chipset < 0x110 || device->chipset > 0x11f))
++		return false;
++
++	return nvkm_boolopt(device->cfgopt, "NvDynClkGov",
++			    device->card_type != NV_C0);
++}

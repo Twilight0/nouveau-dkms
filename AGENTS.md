@@ -32,8 +32,9 @@ Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/no
 - `0001`..`0009`: `universal` (active)
 - `0010`..`0019`: `fermi` (active)
 - `0020`..`0029`: `kepler` (staged)
-- `0030`..`0039`: `maxwell1` (staged)
-- `0040`..`0049`: `tesla` (staged)
+- `0030`..`0038`: `maxwell1` (active)
+- `0039`..`0044`: `universal_ext` (active)
+- `0045`..`0049`: `tesla` (staged)
 
 ---
 
@@ -60,6 +61,18 @@ Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/no
 | `0017` | [`0017-drm-nouveau-disp-detect-edid-override-fallback.patch`](patches/0017-drm-nouveau-disp-detect-edid-override-fallback.patch) | `nouveau_connector.c` | Falls back to `drm_edid_override_connector_update()` for TMDS/DP/LVDS connectors when DDC detects nothing. |
 | `0018` | [`0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch`](patches/0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch) | `nvkm/subdev/clk/gf100.c`, `nvkm/subdev/fb/fexec_interp.inc`, `nvkm/subdev/fb/ramgf100.c`, `nvkm/subdev/fb/sddr3.c` | Active generic VBIOS-driven DDR3 `fexec` reclocking (`fexec_interp_fuc3`/`fuc4`), two-step cold-bypass (`gf100_ram_calc_ddr3_step`), `PRE_PHY`, `MR1` ODT/`DLLoff`, bidirectional `0x11x620/628/630` & `0x10f668`, `GF119` (`NVD0`) `0x132020/0x137360` REFPLL mux & display regs, `FEXEC_CORE_BEGIN..END`, `sddr3.c` odd `WR` timings. |
 | `0019` | [`0019-drm-nouveau-gf119-optimus-head-fix.patch`](patches/0019-drm-nouveau-gf119-optimus-head-fix.patch) | `nvkm/engine/disp/gf119.c` | Replaces `WARN_ON(1)` with `nvkm_debug()` in `gf119_head_state` when `or.depth` is unknown on cold Optimus boot. |
+| `0030` | [`0030-drm-nouveau-maxwell1-therm-fuse-fallback.patch`](patches/0030-drm-nouveau-maxwell1-therm-fuse-fallback.patch) | `nvkm/subdev/therm/gm107.c` | Keeps the fuse temperature path, sanity-checks the full `0x20400` PTherm value (`> 150`), and falls back to it when the fuse strap is clear. |
+| `0031` | [`0031-drm-nouveau-maxwell1-blcg-slcg.patch`](patches/0031-drm-nouveau-maxwell1-blcg-slcg.patch) | `nvkm/engine/gr/gm107.c`, `nvkm/subdev/therm/gm107.c` | RM-derived GM107/GM108 BLCG/SLCG packs, including CE2 at `0x1c`, behind `NvPmEnableGating`. |
+| `0032` | [`0032-drm-nouveau-maxwell1-blcg-masks-fb-ce.patch`](patches/0032-drm-nouveau-maxwell1-blcg-masks-fb-ce.patch) | `include/nvkm/subdev/therm.h`, `nvkm/subdev/therm/gm107.c`, `nvkm/engine/gr/gm107.c`, `nvkm/subdev/fb/gm107.c` | `{mask, reg + 4, value}` half, `nvkm_mask(..., init->data & init->mask)`, FB/LTC and CE/PMU packs, `gm107_clkgate_enable()`/`fini()`. |
+| `0033` | [`0033-drm-nouveau-nvk-maxwell-compression.patch`](patches/0033-drm-nouveau-nvk-maxwell-compression.patch) | `nouveau_abi16.c`, `nouveau_bo.c`, `nvkm/subdev/mmu/uvmm.c` | `NOUVEAU_GETPARAM_COMPRESSION` gated to `NV_DEVICE_INFO_V0_FERMI+`, stops forcing `no_comp`, selects a comp-capable UVMM page. |
+| `0034` | [`0034-drm-nouveau-uvmm-page-shift.patch`](patches/0034-drm-nouveau-uvmm-page-shift.patch) | `nouveau_uvmm.c`, `nouveau_uvmm.h` | Maps a compressed BO through its 128K comp-capable page instead of 4K. |
+| `0036` | [`0036-drm-nouveau-uvmm-comp-page.patch`](patches/0036-drm-nouveau-uvmm-comp-page.patch) | `nouveau_uvmm.c` | Rejects a compressed kind when the selected page is not comp-capable, before the GPUVA is registered. |
+| `0037` | [`0037-drm-nouveau-bo-small-comp.patch`](patches/0037-drm-nouveau-bo-small-comp.patch) | `nouveau_bo.c` | Clears compression when the comp page would be larger than the BO and maps the uncompressed kind through a fitting page. |
+| `0038` | [`0038-drm-nouveau-comp-page-shift.patch`](patches/0038-drm-nouveau-comp-page-shift.patch) | `nouveau_abi16.c`, `nouveau_bo.c` | `NOUVEAU_GETPARAM_COMP_PAGE_SHIFT` (`0x1001`) returns the smallest compressed page in the client VMM page table (falls back to `fb->page` before the VMM exists); debug-logs compressed BO demotions. |
+| `0039` | [`0039-drm-nouveau-clk-telemetry.patch`](patches/0039-drm-nouveau-clk-telemetry.patch) | `include/nvkm/subdev/clk.h`, `nouveau_drm.c`, `nvkm/subdev/clk/base.c`, `nvkm/subdev/clk/gk104.c` | Unprivileged `gpu_clock`, `gpu_clock_measured` and `gpu_pstate` sysfs, generic GPC divider scaling, and GPCPLL SDM decode with signed math. |
+| `0041` | [`0041-drm-nouveau-ucopy-ownership.patch`](patches/0041-drm-nouveau-ucopy-ownership.patch) | `nouveau_sched.c`, `nouveau_sched.h`, `nouveau_exec.c`, `nouveau_uvmm.c` | Hands the `vmemdup_user()` push/sync buffers to the exec/bind job instead of copying them again. |
+| `0042` | [`0042-drm-nouveau-bind-op-array.patch`](patches/0042-drm-nouveau-bind-op-array.patch) | `nouveau_uvmm.c`, `nouveau_uvmm.h` | Allocates VM_BIND ops as one array and frees them once. |
+| `0043` | [`0043-drm-nouveau-dynclk-governor.patch`](patches/0043-drm-nouveau-dynclk-governor.patch) | `nouveau_drm.c`, `nouveau_drv.h`, `nouveau_exec.c`, `include/nvkm/subdev/volt.h`, `nvkm/subdev/clk/base.c`, `nvkm/subdev/volt/base.c` | In-kernel `NvDynClkGov` governor for Fermi (`NV_C0`) and Maxwell 1 (`0x110..0x11f`): `PPWR` busy decision, resume restore, first-submit kick, modeset-locked high-refresh floor, runtime-PM-safe reads, and generation-scoped cstate-voltage acceptance. |
 
 ---
 

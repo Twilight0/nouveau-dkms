@@ -5,8 +5,8 @@ nouveau-matrix-builder: Multi-Generation Chip Matrix & Patch Queue Builder
 Manages, validates, and builds nouveau-dkms driver flavors across NVIDIA
 pre-Nova chip generations:
   - Universal (0001..0009): Common fixes, 256b alignment, TTM telemetry, compat shims
-  - Universal ext (0039..0042): Clock telemetry & EXEC/VM_BIND submit-path cleanup
-  - Tesla     (0043..0049): GT215..GT218 PDAEMON / host clk reclocking
+  - Universal ext (0039..0044): Clock telemetry, dynclk governor & EXEC/VM_BIND submit-path cleanup
+  - Tesla     (0045..0049): GT215..GT218 PDAEMON / host clk reclocking
   - Fermi     (0010..0019): GF100..GF119 core/shader/voltage, resident Falcon DDR3, vblank
   - Kepler    (0020..0029): GK104..GK208 pstates, boost curves, mobile RAM timings
   - Maxwell 1 (0030..0038): GM107..GM108 PTherm fuse fallback, BLCG/SLCG & NVK compression
@@ -68,9 +68,9 @@ GENERATIONS = {
     },
     "universal_ext": {
         "name": "Universal Extensions",
-        "description": "Unprivileged clock telemetry and EXEC/VM_BIND submit-path allocation cleanup",
+        "description": "Unprivileged clock telemetry, in-kernel dynclk governor and EXEC/VM_BIND submit-path allocation cleanup",
         "chips": "All Pre-Nova Architectures (NV50..NV138)",
-        "patch_range": (39, 42),
+        "patch_range": (39, 44),
         "status": "production",
         "always_include": True,
         "subdev_targets": [
@@ -81,8 +81,10 @@ GENERATIONS = {
             "nouveau_sched.h",
             "nouveau_uvmm.c",
             "nouveau_uvmm.h",
+            "include/nvkm/subdev/volt.h",
             "nvkm/subdev/clk/base.c",
             "nvkm/subdev/clk/gk104.c",
+            "nvkm/subdev/volt/base.c",
         ],
     },
     "fermi": {
@@ -144,7 +146,7 @@ GENERATIONS = {
         "name": "Tesla (NV50 / NVA8)",
         "description": "Tesla GT215..GT218 PDAEMON and host clock reclocking",
         "chips": "GeForce 8000 / 9000 / 200 / 300 series (GT215, GT216, GT218, etc.)",
-        "patch_range": (43, 49),
+        "patch_range": (45, 49),
         "status": "staged",
         "always_include": False,
         "subdev_targets": [
