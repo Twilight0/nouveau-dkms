@@ -1,0 +1,336 @@
+# Maxwell 1: ZCULL info ioctl (GSP RM backport + GM10x geometry)
+diff -ruN a/include/nvkm/engine/gr.h b/include/nvkm/engine/gr.h
+--- a/include/nvkm/engine/gr.h	2026-06-12 03:33:26.000000000 +0530
++++ b/include/nvkm/engine/gr.h	2026-12-13 16:04:13.142797107 +0530
+@@ -3,9 +3,27 @@
+ #define __NVKM_GR_H__
+ #include <core/engine.h>
+ 
++struct nvkm_gr_zcull_info {
++	u32 width_align_pixels;
++	u32 height_align_pixels;
++	u32 pixel_squares_by_aliquots;
++	u32 aliquot_total;
++	u32 zcull_region_byte_multiplier;
++	u32 zcull_region_header_size;
++	u32 zcull_subregion_header_size;
++	u32 subregion_count;
++	u32 subregion_width_align_pixels;
++	u32 subregion_height_align_pixels;
++	u32 ctxsw_size;
++	u32 ctxsw_align;
++};
++
+ struct nvkm_gr {
+ 	const struct nvkm_gr_func *func;
+ 	struct nvkm_engine engine;
++
++	struct nvkm_gr_zcull_info zcull_info;
++	bool has_zcull_info;
+ };
+ 
+ u64 nvkm_gr_units(struct nvkm_gr *);
+diff -ruN a/nouveau_abi16.c b/nouveau_abi16.c
+--- a/nouveau_abi16.c	2026-12-13 16:03:23.199569243 +0530
++++ b/nouveau_abi16.c	2026-12-13 16:04:24.351738566 +0530
+@@ -357,6 +357,36 @@
+ }
+ 
+ int
++nouveau_abi16_ioctl_get_zcull_info(ABI16_IOCTL_ARGS)
++{
++	struct nouveau_drm *drm = nouveau_drm(dev);
++	struct nvkm_gr *gr = nvxx_gr(drm);
++	struct drm_nouveau_get_zcull_info *out = data;
++	const struct nvkm_gr_zcull_info *i;
++
++	/* The GR engine is absent when its firmware failed to load; report
++	 * the ioctl as unsupported rather than dereferencing NULL.
++	 */
++	if (!gr || !gr->has_zcull_info)
++		return -ENOTTY;
++
++	i = &gr->zcull_info;
++	out->width_align_pixels = i->width_align_pixels;
++	out->height_align_pixels = i->height_align_pixels;
++	out->pixel_squares_by_aliquots = i->pixel_squares_by_aliquots;
++	out->aliquot_total = i->aliquot_total;
++	out->zcull_region_byte_multiplier = i->zcull_region_byte_multiplier;
++	out->zcull_region_header_size = i->zcull_region_header_size;
++	out->zcull_subregion_header_size = i->zcull_subregion_header_size;
++	out->subregion_count = i->subregion_count;
++	out->subregion_width_align_pixels = i->subregion_width_align_pixels;
++	out->subregion_height_align_pixels = i->subregion_height_align_pixels;
++	out->ctxsw_size = i->ctxsw_size;
++	out->ctxsw_align = i->ctxsw_align;
++	return 0;
++}
++
++int
+ nouveau_abi16_ioctl_channel_alloc(ABI16_IOCTL_ARGS)
+ {
+ 	struct drm_nouveau_channel_alloc *init = data;
+diff -ruN a/nouveau_abi16.h b/nouveau_abi16.h
+--- a/nouveau_abi16.h	2026-06-12 03:33:26.000000000 +0530
++++ b/nouveau_abi16.h	2026-12-13 16:04:13.186796870 +0530
+@@ -6,6 +6,7 @@
+ 	struct drm_device *dev, void *data, struct drm_file *file_priv
+ 
+ int nouveau_abi16_ioctl_getparam(ABI16_IOCTL_ARGS);
++int nouveau_abi16_ioctl_get_zcull_info(ABI16_IOCTL_ARGS);
+ int nouveau_abi16_ioctl_channel_alloc(ABI16_IOCTL_ARGS);
+ int nouveau_abi16_ioctl_channel_free(ABI16_IOCTL_ARGS);
+ int nouveau_abi16_ioctl_grobj_alloc(ABI16_IOCTL_ARGS);
+diff -ruN a/nouveau_drm.c b/nouveau_drm.c
+--- a/nouveau_drm.c	2026-12-13 16:03:23.174039793 +0530
++++ b/nouveau_drm.c	2026-12-13 16:04:13.186796870 +0530
+@@ -1603,6 +1603,7 @@
+ 	DRM_IOCTL_DEF_DRV(NOUVEAU_GROBJ_ALLOC, nouveau_abi16_ioctl_grobj_alloc, DRM_RENDER_ALLOW),
+ 	DRM_IOCTL_DEF_DRV(NOUVEAU_NOTIFIEROBJ_ALLOC, nouveau_abi16_ioctl_notifierobj_alloc, DRM_RENDER_ALLOW),
+ 	DRM_IOCTL_DEF_DRV(NOUVEAU_GPUOBJ_FREE, nouveau_abi16_ioctl_gpuobj_free, DRM_RENDER_ALLOW),
++	DRM_IOCTL_DEF_DRV(NOUVEAU_GET_ZCULL_INFO, nouveau_abi16_ioctl_get_zcull_info, DRM_RENDER_ALLOW),
+ 	DRM_IOCTL_DEF_DRV(NOUVEAU_SVM_INIT, nouveau_svmm_init, DRM_RENDER_ALLOW),
+ 	DRM_IOCTL_DEF_DRV(NOUVEAU_SVM_BIND, nouveau_svmm_bind, DRM_RENDER_ALLOW),
+ 	DRM_IOCTL_DEF_DRV(NOUVEAU_GEM_NEW, nouveau_gem_ioctl_new, DRM_RENDER_ALLOW),
+diff -ruN a/nouveau_drv.h b/nouveau_drv.h
+--- a/nouveau_drv.h	2026-12-13 16:03:23.168699663 +0530
++++ b/nouveau_drv.h	2026-12-13 16:04:24.351738566 +0530
+@@ -58,6 +58,43 @@
+ 
+ #include "uapi/drm/nouveau_drm.h"
+ 
++/*
++ * Kernels before the upstream ZCULL UAPI (drm-misc-next, v6.19) do not define
++ * this ioctl or its parameter block.  Keep a byte-identical local copy so the
++ * out-of-tree module builds against older kernels; when the kernel header
++ * already provides it, the kernel definition wins.
++ *
++ * The layout mirrors include/uapi/drm/nouveau_drm.h:
++ *   width/height_align_pixels: region alignment (width = #TPC * 16, height = 32)
++ *   pixel_squares_by_aliquots: pixel area covered by one aliquot (#banks * 16 * 16)
++ *   aliquot_total: total aliquot pool in the hardware
++ *   zcull_region_byte_multiplier: bytes per aliquot for save/restore
++ *   zcull_region_header_size / zcull_subregion_header_size: region headers
++ *   subregion_count / subregion_*_align_pixels: subregion geometry
++ *   ctxsw_size / ctxsw_align: context-switch buffer size and alignment
++ */
++#ifndef DRM_NOUVEAU_GET_ZCULL_INFO
++struct drm_nouveau_get_zcull_info {
++	__u32 width_align_pixels;
++	__u32 height_align_pixels;
++	__u32 pixel_squares_by_aliquots;
++	__u32 aliquot_total;
++	__u32 zcull_region_byte_multiplier;
++	__u32 zcull_region_header_size;
++	__u32 zcull_subregion_header_size;
++	__u32 subregion_count;
++	__u32 subregion_width_align_pixels;
++	__u32 subregion_height_align_pixels;
++	__u32 ctxsw_size;
++	__u32 ctxsw_align;
++};
++
++#define DRM_NOUVEAU_GET_ZCULL_INFO 0x13
++#define DRM_IOCTL_NOUVEAU_GET_ZCULL_INFO \
++	DRM_IOR(DRM_COMMAND_BASE + DRM_NOUVEAU_GET_ZCULL_INFO, \
++		struct drm_nouveau_get_zcull_info)
++#endif
++
+ struct nouveau_channel;
+ struct platform_device;
+ 
+diff -ruN a/nvkm/engine/gr/gm107.c b/nvkm/engine/gr/gm107.c
+--- a/nvkm/engine/gr/gm107.c	2026-12-13 16:03:23.195663669 +0530
++++ b/nvkm/engine/gr/gm107.c	2026-12-13 16:04:49.423620284 +0530
+@@ -655,11 +655,56 @@
+ 	{}
+ };
+ 
++static void
++gm107_gr_zcull_info(struct gf100_gr *gr)
++{
++	struct nvkm_gr_zcull_info *z = &gr->base.zcull_info;
++	u32 width = gr->tpc_total * 16;
++
++	if (!gr->tpc_total)
++		return;
++
++	/* Geometry returned by NV2080_CTRL_CMD_GR_GET_ZCULL_INFO on the GM10x
++	 * GR block.  The width fields scale with the enabled TPC count, so
++	 * GM107 and GM108 compute their own alignment while sharing the pool
++	 * sizes and header geometry.  Other pre-GSP parts keep the ioctl
++	 * unsupported until their values are validated.
++	 */
++	z->width_align_pixels = width;
++	z->height_align_pixels = 32;
++	z->pixel_squares_by_aliquots = 4 * 16 * 16;
++	z->aliquot_total = 5120;
++	z->zcull_region_byte_multiplier = 128;
++	z->zcull_region_header_size = 224;
++	z->zcull_subregion_header_size = 1344;
++	z->subregion_count = 16;
++	z->subregion_width_align_pixels = width;
++	z->subregion_height_align_pixels = 64;
++	z->ctxsw_size = gr->size_zcull;
++	z->ctxsw_align = 0;
++	gr->base.has_zcull_info = true;
++}
++
++static int
++gm107_gr_init(struct gf100_gr *gr)
++{
++	int ret = gf100_gr_init(gr);
++
++	if (ret)
++		return ret;
++
++	/* size_zcull is discovered by the context-control bootstrap, so the
++	 * geometry is filled once the engine init has completed.
++	 */
++	gm107_gr_zcull_info(gr);
++	return 0;
++}
++
+ static const struct gf100_gr_func
+ gm107_gr = {
+ 	.oneinit_tiles = gf100_gr_oneinit_tiles,
+ 	.oneinit_sm_id = gf100_gr_oneinit_sm_id,
+-	.init = gf100_gr_init,
++	.init = gm107_gr_init,
+ 	.init_gpc_mmu = gm107_gr_init_gpc_mmu,
+ 	.init_bios = gm107_gr_init_bios,
+ 	.init_vsc_stream_master = gk104_gr_init_vsc_stream_master,
+diff -ruN a/nvkm/subdev/gsp/rm/gr.h b/nvkm/subdev/gsp/rm/gr.h
+--- a/nvkm/subdev/gsp/rm/gr.h	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/subdev/gsp/rm/gr.h	2026-12-13 16:04:56.227591119 +0530
+@@ -52,4 +52,5 @@
+ struct NV2080_CTRL_INTERNAL_ENGINE_CONTEXT_BUFFER_INFO;
+ void r535_gr_get_ctxbuf_info(struct r535_gr *, int i,
+ 			     struct NV2080_CTRL_INTERNAL_ENGINE_CONTEXT_BUFFER_INFO *);
++int r535_gr_get_zcull_info(struct r535_gr *, u32 ctxsw_size, u32 ctxsw_align);
+ #endif
+diff -ruN a/nvkm/subdev/gsp/rm/r535/gr.c b/nvkm/subdev/gsp/rm/r535/gr.c
+--- a/nvkm/subdev/gsp/rm/r535/gr.c	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/subdev/gsp/rm/r535/gr.c	2026-12-13 16:05:10.757532912 +0530
+@@ -248,12 +248,47 @@
+ 	}
+ }
+ 
++int
++r535_gr_get_zcull_info(struct r535_gr *gr, u32 ctxsw_size, u32 ctxsw_align)
++{
++	NV2080_CTRL_GR_GET_ZCULL_INFO_PARAMS *info;
++	struct nvkm_subdev *subdev = &gr->base.engine.subdev;
++	struct nvkm_gsp *gsp = subdev->device->gsp;
++	struct nvkm_gr_zcull_info *z = &gr->base.zcull_info;
++
++	info = nvkm_gsp_rm_ctrl_rd(&gsp->internal.device.subdevice,
++				   NV2080_CTRL_CMD_GR_GET_ZCULL_INFO,
++				   sizeof(*info));
++	if (IS_ERR(info)) {
++		nvkm_debug(subdev, "GET_ZCULL_INFO failed: %ld\n", PTR_ERR(info));
++		return 0;
++	}
++
++	z->width_align_pixels = info->widthAlignPixels;
++	z->height_align_pixels = info->heightAlignPixels;
++	z->pixel_squares_by_aliquots = info->pixelSquaresByAliquots;
++	z->aliquot_total = info->aliquotTotal;
++	z->zcull_region_byte_multiplier = info->zcullRegionByteMultiplier;
++	z->zcull_region_header_size = info->zcullRegionHeaderSize;
++	z->zcull_subregion_header_size = info->zcullSubregionHeaderSize;
++	z->subregion_count = info->subregionCount;
++	z->subregion_width_align_pixels = info->subregionWidthAlignPixels;
++	z->subregion_height_align_pixels = info->subregionHeightAlignPixels;
++	z->ctxsw_size = ctxsw_size;
++	z->ctxsw_align = ctxsw_align;
++
++	gr->base.has_zcull_info = true;
++	nvkm_gsp_rm_ctrl_done(&gsp->internal.device.subdevice, info);
++	return 0;
++}
++
+ static int
+ r535_gr_get_ctxbufs_info(struct r535_gr *gr)
+ {
+ 	NV2080_CTRL_INTERNAL_STATIC_GR_GET_CONTEXT_BUFFERS_INFO_PARAMS *info;
+ 	struct nvkm_subdev *subdev = &gr->base.engine.subdev;
+ 	struct nvkm_gsp *gsp = subdev->device->gsp;
++	u32 zcull_size, zcull_align;
+ 
+ 	info = nvkm_gsp_rm_ctrl_rd(&gsp->internal.device.subdevice,
+ 				   NV2080_CTRL_CMD_INTERNAL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO,
+@@ -261,11 +296,17 @@
+ 	if (WARN_ON(IS_ERR(info)))
+ 		return PTR_ERR(info);
+ 
++	zcull_size = info->engineContextBuffersInfo[0]
++		.engine[NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID_GRAPHICS_ZCULL].size;
++	zcull_align = info->engineContextBuffersInfo[0]
++		.engine[NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID_GRAPHICS_ZCULL].alignment;
++
+ 	for (int i = 0; i < ARRAY_SIZE(info->engineContextBuffersInfo[0].engine); i++)
+ 		r535_gr_get_ctxbuf_info(gr, i, &info->engineContextBuffersInfo[0].engine[i]);
+ 
+ 	nvkm_gsp_rm_ctrl_done(&gsp->internal.device.subdevice, info);
+-	return 0;
++
++	return r535_gr_get_zcull_info(gr, zcull_size, zcull_align);
+ }
+ 
+ int
+diff -ruN a/nvkm/subdev/gsp/rm/r535/nvrm/gr.h b/nvkm/subdev/gsp/rm/r535/nvrm/gr.h
+--- a/nvkm/subdev/gsp/rm/r535/nvrm/gr.h	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/subdev/gsp/rm/r535/nvrm/gr.h	2026-12-13 16:04:56.235591086 +0530
+@@ -10,6 +10,21 @@
+ 
+ #define NV2080_CTRL_CMD_INTERNAL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO (0x20800a32) /* finn: Evaluated from "(FINN_NV20_SUBDEVICE_0_INTERNAL_INTERFACE_ID << 8) | NV2080_CTRL_INTERNAL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO_PARAMS_MESSAGE_ID" */
+ 
++#define NV2080_CTRL_CMD_GR_GET_ZCULL_INFO (0x20801206U)
++
++typedef struct NV2080_CTRL_GR_GET_ZCULL_INFO_PARAMS {
++    NvU32 widthAlignPixels;
++    NvU32 heightAlignPixels;
++    NvU32 pixelSquaresByAliquots;
++    NvU32 aliquotTotal;
++    NvU32 zcullRegionByteMultiplier;
++    NvU32 zcullRegionHeaderSize;
++    NvU32 zcullSubregionHeaderSize;
++    NvU32 subregionCount;
++    NvU32 subregionWidthAlignPixels;
++    NvU32 subregionHeightAlignPixels;
++} NV2080_CTRL_GR_GET_ZCULL_INFO_PARAMS;
++
+ #define NV2080_CTRL_INTERNAL_GR_MAX_ENGINES         8
+ 
+ #define NV2080_CTRL_INTERNAL_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID_COUNT 0x19
+diff -ruN a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gsp/rm/r570/gr.c
+--- a/nvkm/subdev/gsp/rm/r570/gr.c	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/subdev/gsp/rm/r570/gr.c	2026-12-13 16:05:10.787532797 +0530
+@@ -169,6 +169,7 @@
+ 	NV2080_CTRL_INTERNAL_STATIC_GR_GET_CONTEXT_BUFFERS_INFO_PARAMS *info;
+ 	struct nvkm_subdev *subdev = &gr->base.engine.subdev;
+ 	struct nvkm_gsp *gsp = subdev->device->gsp;
++	u32 zcull_size, zcull_align;
+ 
+ 	info = nvkm_gsp_rm_ctrl_rd(&gsp->internal.device.subdevice,
+ 				   NV2080_CTRL_CMD_INTERNAL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO,
+@@ -176,11 +177,17 @@
+ 	if (WARN_ON(IS_ERR(info)))
+ 		return PTR_ERR(info);
+ 
++	zcull_size = info->engineContextBuffersInfo[0]
++		.engine[NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID_GRAPHICS_ZCULL].size;
++	zcull_align = info->engineContextBuffersInfo[0]
++		.engine[NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID_GRAPHICS_ZCULL].alignment;
++
+ 	for (int i = 0; i < ARRAY_SIZE(info->engineContextBuffersInfo[0].engine); i++)
+ 		r535_gr_get_ctxbuf_info(gr, i, &info->engineContextBuffersInfo[0].engine[i]);
+ 
+ 	nvkm_gsp_rm_ctrl_done(&gsp->internal.device.subdevice, info);
+-	return 0;
++
++	return r535_gr_get_zcull_info(gr, zcull_size, zcull_align);
+ }
+ 
+ const struct nvkm_rm_api_gr

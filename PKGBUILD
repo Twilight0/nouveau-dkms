@@ -19,7 +19,7 @@ source=(
   "nouveau-load.conf"
 )
 sha256sums=('1426cea7f5c4959cfcaec78b4974cde3071f51eb9fdf9beedf38efae0bc6b9ad'
-            '4ce782064281bf34e5ce72a72f249617233afcfe4baa8e47f75c8846d8bca1b3'
+            'a5f6e0d587b8039b1455f69d0baa68f87872ece72d55d0c529f3986e3aed1566'
             '7f0d3d86a1551d4f1775d6dea33568f04d59dbf38faa7e9d50c0b327cfc327a6'
             '8bb1cd01098e7c8f6afa287c8cc3d130632a3ceba44a810f0aa0fa68f554d825'
             '661930169e6914c8c1a174f1f45cfb885e38c6aff9ec5cfc7ea1d7a740a84e17')

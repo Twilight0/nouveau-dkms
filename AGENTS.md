@@ -32,8 +32,9 @@ Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/no
 - `0001`..`0009`: `universal` (active)
 - `0010`..`0019`: `fermi` (active)
 - `0020`..`0029`: `kepler` (staged)
-- `0030`..`0039`: `maxwell1` (staged)
-- `0040`..`0049`: `tesla` (staged)
+- `0030`..`0038`: `maxwell1` (active)
+- `0039`..`0042`: `universal_ext` (active)
+- `0043`..`0049`: `tesla` (staged)
 
 ---
 
@@ -60,6 +61,7 @@ Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/no
 | `0017` | [`0017-drm-nouveau-disp-detect-edid-override-fallback.patch`](patches/0017-drm-nouveau-disp-detect-edid-override-fallback.patch) | `nouveau_connector.c` | Falls back to `drm_edid_override_connector_update()` for TMDS/DP/LVDS connectors when DDC detects nothing. |
 | `0018` | [`0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch`](patches/0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch) | `nvkm/subdev/clk/gf100.c`, `nvkm/subdev/fb/fexec_interp.inc`, `nvkm/subdev/fb/ramgf100.c`, `nvkm/subdev/fb/sddr3.c` | Active generic VBIOS-driven DDR3 `fexec` reclocking (`fexec_interp_fuc3`/`fuc4`), two-step cold-bypass (`gf100_ram_calc_ddr3_step`), `PRE_PHY`, `MR1` ODT/`DLLoff`, bidirectional `0x11x620/628/630` & `0x10f668`, `GF119` (`NVD0`) `0x132020/0x137360` REFPLL mux & display regs, `FEXEC_CORE_BEGIN..END`, `sddr3.c` odd `WR` timings. |
 | `0019` | [`0019-drm-nouveau-gf119-optimus-head-fix.patch`](patches/0019-drm-nouveau-gf119-optimus-head-fix.patch) | `nvkm/engine/disp/gf119.c` | Replaces `WARN_ON(1)` with `nvkm_debug()` in `gf119_head_state` when `or.depth` is unknown on cold Optimus boot. |
+| `0035` | [`0035-drm-nouveau-zcull-info.patch`](patches/0035-drm-nouveau-zcull-info.patch) | `include/nvkm/engine/gr.h`, `nouveau_abi16.c`, `nouveau_abi16.h`, `nouveau_drm.c`, `nouveau_drv.h`, `nvkm/engine/gr/gm107.c`, `nvkm/subdev/gsp/rm/gr.h`, `nvkm/subdev/gsp/rm/r535/gr.c`, `nvkm/subdev/gsp/rm/r535/nvrm/gr.h`, `nvkm/subdev/gsp/rm/r570/gr.c` | `DRM_IOCTL_NOUVEAU_GET_ZCULL_INFO` with the GSP RM fetch backported from mainline and GM10x geometry filled after engine init; returns `-ENOTTY` when `gr` is absent or unsupported. |
 
 ---
 
