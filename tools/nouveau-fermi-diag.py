@@ -35,35 +35,40 @@ def read_file(path):
 
 def parse_vbios_bit(rom_data):
     """Parses VBIOS BIT header and extracts P, M, U, C, d tables."""
-    bit_offset = rom_data.find(b"BIT\x00")
+    bit_offset = rom_data.find(b"\xff\xb8BIT\x00")
     if bit_offset == -1:
         return None
-    
+
     res = {
         "offset": hex(bit_offset),
         "tables": []
     }
-    
+
     try:
+        hdr_size = rom_data[bit_offset + 8]
+        entry_size = rom_data[bit_offset + 9]
         num_entries = rom_data[bit_offset + 10]
-        entry_size = 6  # Standard Fermi/Tesla BIT descriptor entry size
-        ptr = bit_offset + 12
-        
+        if hdr_size < 12 or entry_size < 6:
+            return res
+        ptr = bit_offset + hdr_size
+
         for i in range(num_entries):
+            if ptr + 6 > len(rom_data):
+                break
             char_code = rom_data[ptr]
             if 65 <= char_code <= 90 or 97 <= char_code <= 122:  # ASCII A-Z, a-z
                 entry_type = chr(char_code)
                 tbl_ver = rom_data[ptr + 1]
                 tbl_size = struct.unpack("<H", rom_data[ptr + 2:ptr + 4])[0]
                 tbl_offset = struct.unpack("<H", rom_data[ptr + 4:ptr + 6])[0]
-                
+
                 if tbl_size > 0 and tbl_offset > 0:
                     table_info = f"BIT '{entry_type}' (ver {tbl_ver}, size {tbl_size} bytes, offset {hex(tbl_offset)})"
                     res["tables"].append((entry_type, table_info, tbl_offset))
             ptr += entry_size
     except Exception as e:
         res["error"] = str(e)
-        
+
     return res
 
 def read_mmio_registers(pci_slot="0000:01:00.0"):
