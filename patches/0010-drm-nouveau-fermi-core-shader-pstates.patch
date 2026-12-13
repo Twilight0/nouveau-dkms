@@ -247,7 +247,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base
  static int
  nvkm_cstate_prog(struct nvkm_clk *clk, struct nvkm_pstate *pstate, int cstatei)
  {
-@@ -278,19 +496,65 @@
+@@ -278,19 +496,82 @@
  	}
  
  	nvkm_debug(subdev, "setting performance state %d\n", pstatei);
@@ -295,6 +295,23 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base
 +
 +		fermi_mem_reclock = nvkm_boolopt(subdev->device->cfgopt,
 +						 "NvFermiMemReclock", false);
++		/*
++		 * Fermi memory reclocking via the resident Falcon interpreter
++		 * currently supports DDR3 only; non-DDR3 (e.g. GDDR5 on GF104)
++		 * would otherwise fall into legacy gt215_pmu_send() and time
++		 * out with -EBUSY (-16). Reclock core/shader/voltage cleanly.
++		 */
++		if (subdev->device->card_type == NV_C0 && fermi_mem_reclock &&
++		    fb && fb->ram && fb->ram->type != NVKM_RAM_TYPE_DDR3) {
++			static bool non_ddr3_logged;
++
++			if (!non_ddr3_logged) {
++				nvkm_info(subdev,
++					  "Fermi non-DDR3 memory reclocking not yet supported; keeping boot memory clock\n");
++				non_ddr3_logged = true;
++			}
++			fermi_mem_reclock = false;
++		}
 +		do_mem = fb && fb->ram && fb->ram->func->calc &&
 +			 (subdev->device->card_type != NV_C0 || fermi_mem_reclock);
 +
@@ -1416,8 +1433,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/gf100.c b/nvkm/subdev/clk/gf1
 +					    NVKM_CLK_DOM_FLAG_VPSTATE, "core", 2000 },
 +		{ nv_clk_src_shader , 0xff, 0, "shader", 1000 },
  		{ nv_clk_src_rop    , 0x04 },
--		{ nv_clk_src_mem    , 0x05, 0, "memory", 1000 },
-+		{ nv_clk_src_mem    , 0x05, NVKM_CLK_DOM_FLAG_CORE, "memory", 1000 },
+ 		{ nv_clk_src_mem    , 0x05, 0, "memory", 1000 },
  		{ nv_clk_src_vdec   , 0x06 },
 +		{ nv_clk_src_dom6   , 0x07 },
  		{ nv_clk_src_pmu    , 0x0a },
