@@ -9533,6 +9533,53 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/sddr3.c b/nvkm/subdev/fb/sddr3
  			/* Select this page size if it's the first that supports
  			 * the potential memory domains, or when it's compatible
  			 * with the requested compression settings.
+diff -ruN a/nouveau_abi16.c b/nouveau_abi16.c
+--- a/nouveau_abi16.c	2026-12-13 17:48:04.044614629 +0530
++++ b/nouveau_abi16.c	2026-12-13 17:48:23.701147737 +0530
+@@ -43,6 +43,7 @@
+  * whether compressible PTE kinds can be mapped through UVMM.
+  */
+ #define NOUVEAU_GETPARAM_NVK_COMPRESSION 0x1000
++#define NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT 0x1001
+ 
+ static struct nouveau_abi16 *
+ nouveau_abi16(struct drm_file *file_priv)
+@@ -348,6 +349,14 @@
+ 		getparam->value =
+ 			cli->device.info.family >= NV_DEVICE_INFO_V0_FERMI ? 1 : 0;
+ 		break;
++	/*
++	 * Local extension, not in the upstream UAPI: the UVMM compressed page
++	 * shift (17 = 128K on GM10x).  NVK aligns compressed allocations to
++	 * it so the page can be selected for images below the old 2M cutoff.
++	 */
++	case NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT:
++		getparam->value = nvkm_device->fb ? nvkm_device->fb->page : 0;
++		break;
+ 	default:
+ 		NV_PRINTK(dbg, cli, "unknown parameter %lld\n", getparam->param);
+ 		return -EINVAL;
+diff -ruN a/nouveau_bo.c b/nouveau_bo.c
+--- a/nouveau_bo.c
++++ b/nouveau_bo.c
+@@ -313,6 +313,8 @@
+ 			if (mmu->object.oclass >= NVIF_CLASS_MMU_GF100)
+ 				nvbo->kind = mmu->kind[nvbo->kind];
+ 			nvbo->comp = 0;
++			NV_DEBUG(drm, "compression disabled for %llu-byte BO\n",
++				 (unsigned long long)*size);
+ 		}
+ 		nvbo->page = vmm->page[pi].shift;
+ 	} else {
+@@ -359,6 +361,8 @@
+ 			if (mmu->object.oclass >= NVIF_CLASS_MMU_GF100)
+ 				nvbo->kind = mmu->kind[nvbo->kind];
+ 			nvbo->comp = 0;
++			NV_DEBUG(drm, "compression disabled for %llu-byte BO\n",
++				 (unsigned long long)*size);
+ 		}
+ 		nvbo->page = vmm->page[pi].shift;
+ 	}
 diff -ruN a/include/nvkm/subdev/clk.h b/include/nvkm/subdev/clk.h
 --- a/include/nvkm/subdev/clk.h
 +++ b/include/nvkm/subdev/clk.h

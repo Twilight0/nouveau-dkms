@@ -26,6 +26,7 @@
 0034-drm-nouveau-uvmm-page-shift.patch
 0036-drm-nouveau-uvmm-comp-page.patch
 0037-drm-nouveau-bo-small-comp.patch
+0038-drm-nouveau-comp-page-shift.patch
 # Universal extensions (clock telemetry & EXEC/VM_BIND submit-path cleanup)
 0039-drm-nouveau-clk-telemetry.patch
 0041-drm-nouveau-ucopy-ownership.patch
