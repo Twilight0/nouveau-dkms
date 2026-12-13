@@ -11,7 +11,8 @@ Do **not** edit files in `src/` or `build/` directly expecting changes to persis
 1. **Upstream Base Tarball**: [`nouveau-source.tar.gz`](nouveau-source.tar.gz) contains the unpatched upstream `drivers/gpu/drm/nouveau` tree.
 2. **Modular Patch Queue (Source of Truth)**: All driver changes live in [`patches/`](patches/) and are applied in exact order via [`patches/series`](patches/series) (`0001`..`0019`).
 3. **Monolithic Artifact**: [`nouveau.patch`](nouveau.patch) is **generated** from `patches/series` via `make regen-patch` (consumed by [`PKGBUILD`](PKGBUILD), [`packaging/debian/rules`](packaging/debian/rules), and [`packaging/rpm/nouveau-dkms.spec`](packaging/rpm/nouveau-dkms.spec)). Always edit the numbered `patches/*.patch` file and run `make regen-patch`.
-4. **Gitignored Local Directories**: `build/`, `src/`, `pkg/`, `binary_driver/`, `vbios_database/`, `scratch/`, `tmp/` (plus `nouveau_fermi_diag_report.md`, `fermi_memory_reclock_report.md`, and local root helper [`dev-reload.sh`](dev-reload.sh)).
+4. **Mandatory Pre-Commit Arch Checksums**: Whenever any file listed in [`PKGBUILD`](PKGBUILD)'s `source=()` array changes (especially [`nouveau.patch`](nouveau.patch), `dkms.conf`, `nouveau.conf`, or `nouveau-load.conf`), **always update `sha256sums` in [`PKGBUILD`](PKGBUILD) and regenerate [`.SRCINFO`](.SRCINFO) before committing** (`updpkgsums && makepkg --printsrcinfo > .SRCINFO`), otherwise the Arch Linux package build fails checksum validation.
+5. **Gitignored Local Directories**: `build/`, `src/`, `pkg/`, `binary_driver/`, `vbios_database/`, `scratch/`, `tmp/` (plus `nouveau_fermi_diag_report.md`, `fermi_memory_reclock_report.md`, and local root helper [`dev-reload.sh`](dev-reload.sh)).
 
 ---
 
