@@ -138,33 +138,10 @@ diff -ruN a/nouveau_drv.h b/nouveau_drv.h
  struct nouveau_channel;
  struct platform_device;
  
-diff -ruN a/nvkm/engine/gr/gf100.c b/nvkm/engine/gr/gf100.c
---- a/nvkm/engine/gr/gf100.c
-+++ b/nvkm/engine/gr/gf100.c
-@@ -937,7 +937,7 @@
- 	return -ETIMEDOUT;
- }
- 
--static int
-+int
- gf100_gr_fecs_discover_zcull_image_size(struct gf100_gr *gr, u32 *psize)
- {
- 	struct nvkm_device *device = gr->base.engine.subdev.device;
-diff -ruN a/nvkm/engine/gr/gf100.h b/nvkm/engine/gr/gf100.h
---- a/nvkm/engine/gr/gf100.h
-+++ b/nvkm/engine/gr/gf100.h
-@@ -329,6 +329,7 @@
- void gf100_gr_icmd(struct gf100_gr *, const struct gf100_gr_pack *);
- void gf100_gr_mthd(struct gf100_gr *, const struct gf100_gr_pack *);
- int  gf100_gr_init_ctxctl(struct gf100_gr *);
-+int  gf100_gr_fecs_discover_zcull_image_size(struct gf100_gr *, u32 *);
- 
- /* register init value lists */
- 
 diff -ruN a/nvkm/engine/gr/gm107.c b/nvkm/engine/gr/gm107.c
 --- a/nvkm/engine/gr/gm107.c
 +++ b/nvkm/engine/gr/gm107.c
-@@ -655,11 +655,68 @@
+@@ -655,11 +655,61 @@
  	{}
  };
  
@@ -194,17 +171,10 @@ diff -ruN a/nvkm/engine/gr/gm107.c b/nvkm/engine/gr/gm107.c
 +	z->subregion_width_align_pixels = width;
 +	z->subregion_height_align_pixels = 64;
 +
-+	/* The internal-FECS path only reads the main context size.  Query the
-+	 * ZCULL image size here, after the engine init has started the FECS.
++	/* The internal-FECS path does not expose a ZCULL image size; the
++	 * external-FECS path fills it from the FECS discovery.  Keep
++	 * ctxsw_size zero here until the context-buffer size is available.
 +	 */
-+	if (!gr->size_zcull) {
-+		int ret = gf100_gr_fecs_discover_zcull_image_size(gr,
-+								 &gr->size_zcull);
-+
-+		if (ret)
-+			nvkm_debug(&gr->base.engine.subdev,
-+				   "zcull image size discovery failed: %d\n", ret);
-+	}
 +	z->ctxsw_size = gr->size_zcull;
 +	z->ctxsw_align = 0;
 +	gr->base.has_zcull_info = true;
