@@ -13,10 +13,18 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 
 ---
 
-## [3.1.1] - 2026-12-08 (through v3.1.1-rc1)
+## [3.1.1] - 2026-12-13 (through v3.1.1-rc2)
 
 ### Fixes
-- **Restore `0x02000000` (`READINC`) in `gt215_pmu_recv()` (`0011`)**:
+- **GF119 (`NVD9`) DDR3 Reclocking Aligned 1:1 to NVIDIA `390.157` Hardware `mmiotrace` (`0018`, `rc2`)**:
+  - Verified against a live Sony VAIO VPCEH18FA (`GF119M` 410M, `10de:1055`) NVIDIA `390.157` `mmiotrace` covering cold `405 MHz` init, `405 -> 800 MHz`, and `800 -> 405 MHz` PMU sequencer transitions:
+    - **Preserve `0x10f668[31]` across `GF119` upclocks**: stop clearing bit 31 (`0x80700002 -> 0x00700002`) on `chipset >= 0xd0`, matching both `GF106` and `GF119` `390.157` traces and resolving post-reclock `PGRAPH`/`BAR3` `PAGE_NOT_PRESENT` & channel/fence kills.
+    - **Restore `0x100c00` RMW on active-display `GF119`**: write `0x100c00` (`0x04000124` at `800 MHz`, `0x0c000124` at `405 MHz`) and remove the unused `0x61c140` write.
+    - **Switch `0x10f830` to `0x17` during MPLL bypass** on `GF119` and restore `0x11` after MPLL lock across all three transitions.
+    - **Set `0x10f200[12]` (`0x1000`) on `GF119` high range** (`0x02029000 -> 0x02029800` at `800 MHz`, `0x02028000 -> 0x02028800` at `405 MHz`).
+    - **Remove `0x100750`/`0x100710` calibration and move target `PHY` (`0x10f468..444`) post-unblock** (never touched inside `FB_STOP` in `390.157`), move `0x10f60c[28]` before MRS writes, preserve boot `0x10f440`, and align `0x62c000` (`0x03030000 -> 0x03030300`) and `0x10f050` (`0xff001040` / `0xff000440`).
+  - Updated `testing/test_fermi_golden.py` (`12/12` passing, C-vs-Python parity across 390 transitions & 1,221 Fermi ROMs).
+- **Restore `0x02000000` (`READINC`) in `gt215_pmu_recv()` (`0011`, `rc1`)**:
   - Reverted an unintentional change in `patches/0011-drm-nouveau-fermi-pdaemon-fuc3-bootstrap.patch` (`nvkm/subdev/pmu/gt215.c`) that wrote `0x01000000` (`WRITEINC`) instead of `0x02000000` (`READINC`) to `0x10a1c0` before reading 4-word `MEMX` reply packets from `0x10a1c4`.
   - Verified against NVIDIA proprietary `NVE4` (`GK104` `10de:11b6`) hardware `mmiotrace`, where every PMU DMEM read uses `0x0200xxxx` and `0x10a580` is unused; fixes `pmu: MEMX 584d454d 584d454d 584d454d 584d454d` / `pmu reply timeout` (`-110`) regressions on Kepler (`GK104` GDDR5) and other non-Fermi GPUs using `PROC_MEMX`.
   - Added `test_0011_gt215_pmu_recv_readinc_preserved` to `testing/test_fermi_golden.py`.
