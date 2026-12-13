@@ -32,3 +32,4 @@
 0039-drm-nouveau-clk-telemetry.patch
 0041-drm-nouveau-ucopy-ownership.patch
 0042-drm-nouveau-bind-op-array.patch
+0043-drm-nouveau-dynclk-governor.patch

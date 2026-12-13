@@ -38,6 +38,11 @@ options nouveau modeset=1 vblank_continuous=1 config=NvFermiMemReclock=true
 | `NvFermiSynthClocks` | `bool` | `false` | `false` | [`0005`](../patches/0005-drm-nouveau-hardware-quirk-subsystem.patch), [`0010`](../patches/0010-drm-nouveau-fermi-core-shader-pstates.patch) | Expose board-verified synthetic P-states defined in `quirks.h`/`pci.c` (e.g. `0a` intermediate `405/810/650 MHz @ 0.920 V` and `10` OC `700/1400/900 MHz @ 1.030 V` on Dell XPS L702X). Unmatched GPUs expose strictly VBIOS P-states. |
 | `NvFermiVblankSync` | `bool` | `true` | `true` | [`0012`](../patches/0012-drm-nouveau-fermi-resident-falcon-ddr3-vblank.patch) | Synchronize Fermi DDR3 memory reclocking to the VBlank window (`gf100_ram_wait_vblank`). |
 | `NvFermiDiag` | `bool` | `false` | `false` | [`0011`](../patches/0011-drm-nouveau-fermi-pdaemon-fuc3-bootstrap.patch) | Enable verbose PDAEMON / FUC3 bootstrap and mailbox diagnostics in `dmesg`. |
+| `NvDynClkGov` | `bool` | Maxwell 1: `true`, Fermi: `false` | unset | [`0043`](../patches/0043-drm-nouveau-dynclk-governor.patch) | In-kernel dynamic pstate governor for Fermi (`NV_C0`) and Maxwell 1 (chipset `0x110..0x11f`). On Maxwell 1 it is enabled by default and replaces `nouveau-dynclockd`; on Fermi it is opt-in so `NvClkMode*`, the debugfs `pstate` interface and the userspace daemon keep their existing behaviour. Inert on Kepler, Maxwell 2 and newer. |
+| `NvDynClkGovPollMs` | `long` | `250` | unset | [`0043`](../patches/0043-drm-nouveau-dynclk-governor.patch) | Busy-counter poll interval (`100..5000` ms). |
+| `NvDynClkGovUpBusy` | `long` | `20` | unset | [`0043`](../patches/0043-drm-nouveau-dynclk-governor.patch) | GR/CE busy percentage that ramps the governor to the top VBIOS state (`1..100`). |
+| `NvDynClkGovIdleMs` | `long` | `6000` | unset | [`0043`](../patches/0043-drm-nouveau-dynclk-governor.patch) | Idle hold-down before dropping below the top state (`500..60000` ms). |
+| `NvDynClkGovTempC` | `long` | Maxwell 1: `92`, Fermi: `80` | unset | [`0043`](../patches/0043-drm-nouveau-dynclk-governor.patch) | Thermal cap with `5 °C` hysteresis (`40..110`); the governor drops to the idle state above it and restores the previous decision below `cap - 5 °C`. |
 
 ---
 
@@ -109,6 +114,9 @@ options nouveau modeset=1 vblank_continuous=1 config=NvFermiMemReclock=true
 ## 5. Options Particularly Useful for `nouveau-utils`
 
 These options directly affect or complement **`nouveau-dynclockd`**, **`nouveau-ctrl`**, and **`nouveau-tui`**:
+
+**`config=NvDynClkGov=true|false`** *(Maxwell 1 default: `true`; Fermi default: `false`, [`0043`](../patches/0043-drm-nouveau-dynclk-governor.patch))*
+- Runs the pstate decision in the kernel from the hardware `PPWR` busy counters, so the selected state survives resume and a crashed daemon cannot leave the GPU at the boot clock. On Maxwell 1 it supersedes `nouveau-dynclockd`; leave it unset (or `false`) on Fermi to keep the daemon and the debugfs `pstate` interface authoritative.
 
 1. **`config=NvFermiMemReclock=true`** *(opt-in)*
    - Required for `nouveau-dynclockd` / `nouveau-ctrl` pstate transitions to also reclock DDR3 VRAM on supported Fermi boards instead of keeping boot memory clocks.

@@ -5,8 +5,8 @@
 # Verifies:
 #   1. --check-series      : Modular patches/series applies with --fuzz=0 onto
 #                            nouveau-source.tar.gz and matches nouveau.patch.
-#   2. --upstream-matrix   : Feature patches (0001..0003, 0010..0012) apply
-#                            cleanly across upstream Linux tags v6.18 -> v7.3.
+#   2. --upstream-matrix   : Feature patches apply cleanly across upstream Linux
+#                            tags v6.18 -> v7.3.
 #   3. --compile <kdir>    : Full out-of-tree compilation of nouveau.ko against
 #                            target kernel headers (GCC or Clang/LLVM=1).
 #   4. --compile-installed : Compiles against all installed /usr/lib/modules/*/build.
@@ -27,6 +27,7 @@ UPSTREAM_FILES=(
     "include/nvkm/engine/disp.h"
     "include/nvkm/subdev/clk.h"
     "include/nvkm/subdev/therm.h"
+    "include/nvkm/subdev/volt.h"
     "nouveau_abi16.c"
     "nouveau_backlight.c"
     "nouveau_bo.c"

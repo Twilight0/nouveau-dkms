@@ -17,6 +17,14 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - Fetches the geometry from the GSP RM with `NV2080_CTRL_CMD_GR_GET_ZCULL_INFO` on `r535`/`r570`, including the ZCULL context-switch size and alignment from the context-buffer query. The error path logs with `%ld` and no longer emits an unconditional probe line.
   - Fills the geometry for the GM10x GR block after engine init (`gm107_gr_init`), deriving the TPC-dependent width fields from `gr->tpc_total` and taking the ZCULL context size from the discovered `size_zcull`. Older non-GSP parts stay unsupported until their values are validated.
   - Keeps the UAPI definition byte-identical to `include/uapi/drm/nouveau_drm.h`, behind an `#ifndef` fallback so the module builds against kernels before the upstream ioctl landed.
+
+### Kernel Dynamic Clock Governor (`0043`)
+- **In-kernel pstate governor for Fermi and Maxwell 1 (`config=NvDynClkGov`)**:
+  - Scales from the hardware `PPWR` GR/CE busy counters instead of a userspace daemon: `250 ms` poll, `2 s` proactive boost after resume, `400 ms` first-submit kick, `6 s` idle hold-down, a high-refresh display floor, and a thermal cap with `5 °C` hysteresis (`92 °C` on Maxwell 1, `80 °C` on Fermi).
+  - Enabled by default on Maxwell 1 (`GM107`/`GM108`, chipset `0x110..0x11f`) and opt-in on Fermi, so `NvClkMode*`, the debugfs `pstate` interface and `nouveau-dynclockd` remain authoritative there. Inert on Kepler, Maxwell 2 and newer, which load signed firmware and must not be host-driven.
+  - Uses the VBIOS boost cstep when `NvBoost` is unset (no module-option override is performed), accepts a cstate whose minimum vmap voltage fits the fused board range, and clamps the requested voltage to it. Both behaviours are scoped to the governed generations; every other GPU keeps the stock exact-map check.
+  - Reads the busy/temperature/clock registers with a runtime-PM reference held, takes the modeset locks before walking the CRTCs, and caches the display-mode sample, avoiding autosuspend `0xffffffff` reads and atomic-commit races.
+  - Restores the selected state and restarts the governor after system and runtime resume, and cancels both works on teardown.
 ---
 
 ## [3.1.1] - 2026-12-13 (through v3.1.1-rc2)
