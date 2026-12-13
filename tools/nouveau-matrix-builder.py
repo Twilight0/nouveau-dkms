@@ -5,19 +5,20 @@ nouveau-matrix-builder: Multi-Generation Chip Matrix & Patch Queue Builder
 Manages, validates, and builds nouveau-dkms driver flavors across NVIDIA
 pre-Nova chip generations:
   - Universal (0001..0009): Common fixes, 256b alignment, TTM telemetry, compat shims
-  - Tesla     (0040..0049): GT215..GT218 PDAEMON / host clk reclocking
+  - Universal ext (0039..0042): Clock telemetry & EXEC/VM_BIND submit-path cleanup
+  - Tesla     (0043..0049): GT215..GT218 PDAEMON / host clk reclocking
   - Fermi     (0010..0019): GF100..GF119 core/shader/voltage, resident Falcon DDR3, vblank
   - Kepler    (0020..0029): GK104..GK208 pstates, boost curves, mobile RAM timings
-  - Maxwell 1 (0030..0039): GM107..GM108 unsigned Falcon PMU & PLL reclocking
+  - Maxwell 1 (0030..0038): GM107..GM108 PTherm fuse fallback, BLCG/SLCG & NVK compression
   - All / Unified: Consolidated multi-architecture production driver
 
 Usage:
-    python3 tools/nouveau-matrix-builder.py --list
-    python3 tools/nouveau-matrix-builder.py --check-isolation
-    python3 tools/nouveau-matrix-builder.py --build-tree fermi --out /tmp/tree-fermi
-    python3 tools/nouveau-matrix-builder.py --build-patch fermi --out /tmp/nouveau-fermi.patch
-    python3 tools/nouveau-matrix-builder.py --test-generation fermi
-    python3 tools/nouveau-matrix-builder.py --test-matrix
+    python3 tools/nouveau-matrix-builder.py list
+    python3 tools/nouveau-matrix-builder.py check-isolation
+    python3 tools/nouveau-matrix-builder.py build-tree fermi --out /tmp/tree-fermi
+    python3 tools/nouveau-matrix-builder.py build-patch fermi --out /tmp/nouveau-fermi.patch
+    python3 tools/nouveau-matrix-builder.py test-generation fermi
+    python3 tools/nouveau-matrix-builder.py test-matrix
 """
 
 import argparse
@@ -65,6 +66,25 @@ GENERATIONS = {
             "nvkm/subdev/therm/gf119.c",
         ],
     },
+    "universal_ext": {
+        "name": "Universal Extensions",
+        "description": "Unprivileged clock telemetry and EXEC/VM_BIND submit-path allocation cleanup",
+        "chips": "All Pre-Nova Architectures (NV50..NV138)",
+        "patch_range": (39, 42),
+        "status": "production",
+        "always_include": True,
+        "subdev_targets": [
+            "include/nvkm/subdev/clk.h",
+            "nouveau_drm.c",
+            "nouveau_exec.c",
+            "nouveau_sched.c",
+            "nouveau_sched.h",
+            "nouveau_uvmm.c",
+            "nouveau_uvmm.h",
+            "nvkm/subdev/clk/base.c",
+            "nvkm/subdev/clk/gk104.c",
+        ],
+    },
     "fermi": {
         "name": "Fermi (NVC0 / NVCF)",
         "description": "Core/shader pstates, PDAEMON bootstrap, resident Falcon DDR3 & zero-stutter VBlank sync",
@@ -100,22 +120,31 @@ GENERATIONS = {
     },
     "maxwell1": {
         "name": "Maxwell 1 (NV117 / NV118)",
-        "description": "First-gen Maxwell unsigned Falcon PMU, PLL reclocking & memory training",
+        "description": "GM107/GM108 PTherm fuse fallback, RM-derived BLCG/SLCG clock gating, and NVK/UVMM compression",
         "chips": "GeForce GTX 750 / 750 Ti, GTX 850M..960M, MX110 / MX130 (GM107, GM108)",
-        "patch_range": (30, 39),
-        "status": "staged",
+        "patch_range": (30, 38),
+        "status": "active",
         "always_include": False,
         "subdev_targets": [
+            "include/nvkm/subdev/therm.h",
+            "nouveau_abi16.c",
+            "nouveau_bo.c",
+            "nouveau_uvmm.c",
+            "nouveau_uvmm.h",
+            "nvkm/engine/gr/gm107.c",
             "nvkm/subdev/pmu/gm107.c",
             "nvkm/subdev/clk/gm107.c",
+            "nvkm/subdev/fb/gm107.c",
             "nvkm/subdev/fb/ramgm107.c",
+            "nvkm/subdev/mmu/uvmm.c",
+            "nvkm/subdev/therm/gm107.c",
         ],
     },
     "tesla": {
         "name": "Tesla (NV50 / NVA8)",
         "description": "Tesla GT215..GT218 PDAEMON and host clock reclocking",
         "chips": "GeForce 8000 / 9000 / 200 / 300 series (GT215, GT216, GT218, etc.)",
-        "patch_range": (40, 49),
+        "patch_range": (43, 49),
         "status": "staged",
         "always_include": False,
         "subdev_targets": [
@@ -169,13 +198,14 @@ def get_patches_for_generation(gen_id: str):
     if gen_id == "all":
         # All available patches in numeric order
         all_patches = []
-        for g in ["universal", "fermi", "kepler", "maxwell1", "tesla"]:
+        for g in ["universal", "universal_ext", "fermi", "kepler", "maxwell1", "tesla"]:
             all_patches.extend(discovered.get(g, []))
         all_patches.extend(discovered.get("unassigned", []))
         return sorted(all_patches, key=lambda p: p.name)
     
     patches = list(discovered.get("universal", []))
-    if gen_id != "universal":
+    patches.extend(discovered.get("universal_ext", []))
+    if gen_id not in ("universal", "universal_ext"):
         patches.extend(discovered.get(gen_id, []))
     
     return sorted(patches, key=lambda p: p.name)
@@ -237,7 +267,7 @@ def cmd_check_isolation(args):
     has_conflict = False
     
     for gen, patches in discovered.items():
-        if gen in ("unassigned", "universal"):
+        if gen in ("unassigned", "universal", "universal_ext"):
             continue
         for p in patches:
             touched = inspect_touched_files(p)
@@ -258,7 +288,8 @@ def cmd_check_isolation(args):
         with tarfile.open(SOURCE_TAR, "r:gz") as tar:
             tar.extractall(path=tmp_path)
             
-        universal_patches = discovered.get("universal", [])
+        universal_patches = list(discovered.get("universal", []))
+        universal_patches += list(discovered.get("universal_ext", []))
         for p in universal_patches:
             res = subprocess.run(["patch", "--fuzz=0", "-Np1", "-s", "-d", str(source_dir)],
                                  input=p.read_bytes(), capture_output=True)
@@ -269,7 +300,7 @@ def cmd_check_isolation(args):
         
         # Test each generation on top of universal baseline
         for gen, patches in discovered.items():
-            if gen in ("universal", "unassigned") or not patches:
+            if gen in ("universal", "universal_ext", "unassigned") or not patches:
                 continue
             gen_tree = tmp_path / f"test-{gen}"
             shutil.copytree(source_dir, gen_tree)

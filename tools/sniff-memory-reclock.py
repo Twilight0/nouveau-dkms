@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """
-Fermi (GF100-GF119) DDR3/GDDR5 Memory Reclocking Direct Register Sniffer
-=======================================================================
+Fermi/Maxwell (GF100-GM10x) Memory Reclocking Direct Register Sniffer
+=====================================================================
 Directly maps GPU BAR0 MMIO space via sysfs to capture register state diffs
-between idle (P8 / 324MHz) and full 3D load (P0 / 900MHz) performance states.
+between idle (P8 / low clocks) and full 3D load (P0 / max clocks) performance
+states.
 
-Captures Memory Controller (PFB), MEMPLL, PCLOCK routing, and PHY DLL timings.
+Captures Memory Controller (PFB), PMPLL/MEMPLL, PCLOCK routing, PHY DLL
+timings, and (on GF100+) PDAEMON PPWR busy counters.
+
+On muxless Optimus laptops the workload is forced onto the NVIDIA dGPU with
+PRIME render offload, and re-executed as the invoking user so it can talk to
+the already-running X/Wayland session.
 
 Usage:
     sudo python3 tools/sniff-memory-reclock.py
@@ -14,6 +20,7 @@ Usage:
 import glob
 import mmap
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -32,6 +39,7 @@ REG_RANGES = [
     ("PFB Config & Calibration", 0x10f960, 0x10f9d0),
     ("PFB Sub-blocks (0x10fb00)", 0x10fb00, 0x10fb20),
     ("PFB REFREG (0x10fe00)", 0x10fe00, 0x10fe40),
+    ("PDAEMON PPWR busy counters", 0x10a500, 0x10a550),
     ("Display & Flush (PDISP)", 0x611200, 0x611210),
     ("Display Timing (PDISP)", 0x61c140, 0x61c150),
 ]
@@ -77,6 +85,12 @@ def main():
 
     pmc_id = read32(0x0)
     print(f"[+] GPU Hardware Verified: PMC.ID = 0x{pmc_id:08x}")
+    if pmc_id in (0x00000000, 0xffffffff):
+        print("[!] BAR0 is returning dead values; the dGPU may be runtime-suspended.")
+        print("    Wake it first (e.g. run 'nvidia-smi') or boot with nouveau runpm=0.")
+        mm.close()
+        os.close(fd)
+        sys.exit(1)
 
     def dump_snapshot():
         snap = {}
@@ -93,17 +107,49 @@ def main():
     p8_snapshot = dump_snapshot()
 
     # Step 2: Trigger 3D Load (P0)
-    print("[2/3] Launching 3D workload to trigger performance state (P0 @ 900MHz)...")
+    print("[2/3] Launching 3D workload to trigger performance state (P0)...")
     env = os.environ.copy()
-    if "DISPLAY" not in env: env["DISPLAY"] = ":0"
+    env.setdefault("DISPLAY", ":0")
     env["__GL_SYNC_TO_VBLANK"] = "0"
-    if "WAYLAND_DISPLAY" not in env and os.path.exists("/run/user/1000/wayland-0"):
-        env["WAYLAND_DISPLAY"] = "wayland-0"
+    # Muxless Optimus: force the workload onto the NVIDIA dGPU, not Intel.
+    env["__NV_PRIME_RENDER_OFFLOAD"] = "1"
+    env["__GLX_VENDOR_LIBRARY_NAME"] = "nvidia"
+    env["VK_ICD_FILENAMES"] = "/usr/share/vulkan/icd.d/nvidia_icd.json"
+
+    # sudo does not carry the desktop session's env; reconstruct what the
+    # workload needs and drop back to the invoking user to use their display.
+    run_as = os.environ.get("SUDO_USER")
+    user_prefix = []
+    if run_as and run_as != "root":
+        try:
+            import pwd
+            pw = pwd.getpwnam(run_as)
+            home = pw.pw_dir
+            env["HOME"] = home
+            xauth = os.path.join(home, ".Xauthority")
+            if os.path.exists(xauth):
+                env["XAUTHORITY"] = xauth
+            rt = f"/run/user/{pw.pw_uid}"
+            if os.path.isdir(rt):
+                env["XDG_RUNTIME_DIR"] = rt
+                env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path={rt}/bus")
+                if "WAYLAND_DISPLAY" not in env:
+                    for wl in ("wayland-1", "wayland-0"):
+                        if os.path.exists(os.path.join(rt, wl)):
+                            env["WAYLAND_DISPLAY"] = wl
+                            break
+        except Exception:
+            pass
+        user_prefix = (["runuser", "-u", run_as, "--"]
+                       if shutil.which("runuser")
+                       else ["sudo", "-E", "-u", run_as, "--"])
 
     proc = None
-    for cmd in [["glxgears"], ["vkcube"], ["weston-simple-egl", "-b"]]:
+    for cmd in (["glmark2", "--off-screen", "-b", "build:duration=8"],
+                ["glxgears"], ["vkcube"]):
         try:
-            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+            proc = subprocess.Popen(user_prefix + cmd, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, env=env)
             break
         except Exception:
             continue
@@ -144,13 +190,15 @@ def main():
                 if addr == 0x132004: note = "**MEMPLL M/N/P Divider**"
                 elif addr == 0x132000: note = "**MEMPLL Control & Lock**"
                 elif addr == 0x1373f0: note = "**PCLOCK Memory Clock Routing**"
+                elif addr in (0x137320, 0x137330, 0x137360): note = "PCLOCK/REFPLL readback (GF108+/GF119)"
+                elif 0x10a500 <= addr <= 0x10a550: note = "PDAEMON PPWR busy/idle counter"
                 elif 0x10f290 <= addr <= 0x10f2a0: note = "**DDR3/GDDR5 Timing Register**"
                 elif 0x10f600 <= addr <= 0x10f630: note = "PHY Output Drive Strength & ODT"
                 elif 0x10f800 <= addr <= 0x10f850: note = "PHY DLL & Powerdown Control"
                 sec_lines.append(f"| `0x{addr:06x}` | `0x{v8:08x}` | `0x{v0:08x}` | {note} |")
             diff_sections.append("\n".join(sec_lines))
 
-    report_content = f"""# Fermi GPU Memory Controller Register Diff (P8 vs P0)
+    report_content = f"""# Fermi/Maxwell GPU Memory Controller Register Diff (P8 vs P0)
 
 - **Captured at:** `{time.strftime('%Y-%m-%d %H:%M:%S')}`
 - **GPU PMC ID:** `0x{pmc_id:08x}`
