@@ -18,3 +18,15 @@
 0017-drm-nouveau-disp-detect-edid-override-fallback.patch
 0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch
 0019-drm-nouveau-gf119-optimus-head-fix.patch
+# Maxwell 1 (GM107/GM108) & UVMM compression support
+0030-drm-nouveau-maxwell1-therm-fuse-fallback.patch
+0031-drm-nouveau-maxwell1-blcg-slcg.patch
+0032-drm-nouveau-maxwell1-blcg-masks-fb-ce.patch
+0033-drm-nouveau-nvk-maxwell-compression.patch
+0034-drm-nouveau-uvmm-page-shift.patch
+0036-drm-nouveau-uvmm-comp-page.patch
+0037-drm-nouveau-bo-small-comp.patch
+# Universal extensions (clock telemetry & EXEC/VM_BIND submit-path cleanup)
+0039-drm-nouveau-clk-telemetry.patch
+0041-drm-nouveau-ucopy-ownership.patch
+0042-drm-nouveau-bind-op-array.patch

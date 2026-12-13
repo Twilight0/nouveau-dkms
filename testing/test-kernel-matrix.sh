@@ -26,6 +26,7 @@ UPSTREAM_FILES=(
     "include/nvkm/core/device.h"
     "include/nvkm/engine/disp.h"
     "include/nvkm/subdev/clk.h"
+    "include/nvkm/subdev/therm.h"
     "nouveau_abi16.c"
     "nouveau_backlight.c"
     "nouveau_bo.c"
@@ -33,9 +34,12 @@ UPSTREAM_FILES=(
     "nouveau_debugfs.c"
     "nouveau_drm.c"
     "nouveau_drv.h"
+    "nouveau_exec.c"
     "nouveau_gem.c"
     "nouveau_sched.c"
     "nouveau_sched.h"
+    "nouveau_uvmm.c"
+    "nouveau_uvmm.h"
     "nvkm/engine/device/pci.c"
     "nvkm/engine/disp/base.c"
     "nvkm/engine/disp/gf119.c"
@@ -43,16 +47,21 @@ UPSTREAM_FILES=(
     "nvkm/engine/fifo/runl.c"
     "nvkm/engine/fifo/runl.h"
     "nvkm/engine/fifo/uchan.c"
+    "nvkm/engine/gr/gm107.c"
     "nvkm/subdev/clk/base.c"
     "nvkm/subdev/clk/gf100.c"
+    "nvkm/subdev/clk/gk104.c"
+    "nvkm/subdev/fb/gm107.c"
     "nvkm/subdev/fb/ramfuc.h"
     "nvkm/subdev/fb/ramgf100.c"
     "nvkm/subdev/fb/sddr3.c"
+    "nvkm/subdev/mmu/uvmm.c"
     "nvkm/subdev/pci/pcie.c"
     "nvkm/subdev/pmu/fuc/gf100.fuc3.h"
     "nvkm/subdev/pmu/gt215.c"
     "nvkm/subdev/pmu/memx.c"
     "nvkm/subdev/therm/gf119.c"
+    "nvkm/subdev/therm/gm107.c"
     "nvkm/subdev/therm/nv50.c"
     "nvkm/subdev/volt/base.c"
 )
@@ -159,6 +168,15 @@ run_upstream_matrix() {
             [[ -z "${line}" ]] && continue
             # 0004-drm-nouveau-compat-shims.patch targets the out-of-tree DKMS baseline tarball
             [[ "${line}" == 0004-* ]] && continue
+            # 0034-drm-nouveau-uvmm-page-shift.patch backports upstream v6.19 select_page_shift()
+            if [[ "${line}" == 0034-* && "${tag}" != "v6.18" ]]; then
+                continue
+            fi
+            # 0042-drm-nouveau-bind-op-array.patch deletes kzalloc(sizeof(*op), GFP_KERNEL)
+            # which Linux v7.0+ refactored treewide to kzalloc_obj(*op)
+            if [[ "${line}" == 0042-* && "${tag}" != "v6.18" && "${tag}" != "v6.19" ]]; then
+                continue
+            fi
 
             local pfile="${REPO_ROOT}/patches/${line}"
             local out

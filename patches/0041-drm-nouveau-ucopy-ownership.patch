@@ -1,0 +1,160 @@
+# Universal: hand exec/bind ucopy buffers to the job instead of copying them
+--- a/nouveau_sched.h
++++ b/nouveau_sched.h
+@@ -31,6 +31,7 @@
+ 
+ 	enum dma_resv_usage resv_usage;
+ 	bool sync;
++	bool transfer_sync; /* take ownership of in_sync.s/out_sync.s */
+ 
+ 	struct {
+ 		struct drm_nouveau_sync *s;
+--- a/nouveau_sched.c
++++ b/nouveau_sched.c
+@@ -45,12 +45,14 @@
+ 		if (job->sync)
+ 			return -EINVAL;
+ 
+-		job->in_sync.data = kmemdup(args->in_sync.s,
+-					 sizeof(*args->in_sync.s) *
+-					 args->in_sync.count,
+-					 GFP_KERNEL);
+-		if (!job->in_sync.data)
+-			return -ENOMEM;
++		if (!args->transfer_sync) {
++			job->in_sync.data = kmemdup(args->in_sync.s,
++						 sizeof(*args->in_sync.s) *
++						 args->in_sync.count,
++						 GFP_KERNEL);
++			if (!job->in_sync.data)
++				return -ENOMEM;
++		}
+ 	}
+ 
+ 	job->out_sync.count = args->out_sync.count;
+@@ -60,13 +62,15 @@
+ 			goto err_free_in_sync;
+ 		}
+ 
+-		job->out_sync.data = kmemdup(args->out_sync.s,
+-					  sizeof(*args->out_sync.s) *
+-					  args->out_sync.count,
+-					  GFP_KERNEL);
+-		if (!job->out_sync.data) {
+-			ret = -ENOMEM;
+-			goto err_free_in_sync;
++		if (!args->transfer_sync) {
++			job->out_sync.data = kmemdup(args->out_sync.s,
++						  sizeof(*args->out_sync.s) *
++						  args->out_sync.count,
++						  GFP_KERNEL);
++			if (!job->out_sync.data) {
++				ret = -ENOMEM;
++				goto err_free_in_sync;
++			}
+ 		}
+ 
+ 		job->out_sync.objs = kcalloc(job->out_sync.count,
+@@ -92,6 +96,14 @@
+ 	if (ret)
+ 		goto err_free_chains;
+ 
++	/* Ownership transfer is the last step: on any earlier failure the
++	 * caller still owns its buffers and the job only frees its copies.
++	 */
++	if (args->transfer_sync) {
++		job->in_sync.data = args->in_sync.s;
++		job->out_sync.data = args->out_sync.s;
++	}
++
+ 	job->state = NOUVEAU_JOB_INITIALIZED;
+ 
+ 	return 0;
+@@ -131,8 +143,8 @@
+ void
+ nouveau_job_free(struct nouveau_job *job)
+ {
+-	kfree(job->in_sync.data);
+-	kfree(job->out_sync.data);
++	kvfree(job->in_sync.data);
++	kvfree(job->out_sync.data);
+ 	kfree(job->out_sync.objs);
+ 	kfree(job->out_sync.chains);
+ }
+--- a/nouveau_exec.c
++++ b/nouveau_exec.c
+@@ -173,7 +173,7 @@
+ 	nouveau_job_free(job);
+ 
+ 	kfree(exec_job->fence);
+-	kfree(exec_job->push.s);
++	kvfree(exec_job->push.s);
+ 	kfree(exec_job);
+ }
+ 
+@@ -225,14 +225,11 @@
+ 
+ 	job->push.count = __args->push.count;
+ 	if (__args->push.count) {
+-		job->push.s = kmemdup(__args->push.s,
+-				      sizeof(*__args->push.s) *
+-				      __args->push.count,
+-				      GFP_KERNEL);
+-		if (!job->push.s) {
+-			ret = -ENOMEM;
+-			goto err_free_job;
+-		}
++		/* The ucopy buffer is handed to the job; the ioctl frees it
++		 * through nouveau_exec_ufree() only when it is still owned.
++		 */
++		job->push.s = __args->push.s;
++		__args->push.s = NULL;
+ 	}
+ 
+ 	args.file_priv = __args->file_priv;
+@@ -248,6 +245,7 @@
+ 	args.out_sync.count = __args->out_sync.count;
+ 	args.out_sync.s = __args->out_sync.s;
+ 
++	args.transfer_sync = true;
+ 	args.ops = &nouveau_exec_job_ops;
+ 	args.resv_usage = DMA_RESV_USAGE_WRITE;
+ 
+@@ -255,11 +253,14 @@
+ 	if (ret)
+ 		goto err_free_pushs;
+ 
++	/* nouveau_job_init() took ownership of the sync arrays. */
++	__args->in_sync.s = NULL;
++	__args->out_sync.s = NULL;
++
+ 	return 0;
+ 
+ err_free_pushs:
+-	kfree(job->push.s);
+-err_free_job:
++	kvfree(job->push.s);
+ 	kfree(job);
+ 	*pjob = NULL;
+ 
+--- a/nouveau_uvmm.c
++++ b/nouveau_uvmm.c
+@@ -1705,6 +1705,7 @@
+ 	args.out_sync.s = __args->out_sync.s;
+ 
+ 	args.sync = !(__args->flags & DRM_NOUVEAU_VM_BIND_RUN_ASYNC);
++	args.transfer_sync = true;
+ 	args.ops = &nouveau_bind_job_ops;
+ 	args.resv_usage = DMA_RESV_USAGE_BOOKKEEP;
+ 
+@@ -1712,6 +1713,10 @@
+ 	if (ret)
+ 		goto err_free;
+ 
++	/* nouveau_job_init() took ownership of the sync arrays. */
++	__args->in_sync.s = NULL;
++	__args->out_sync.s = NULL;
++
+ 	*pjob = job;
+ 	return 0;
+ 
