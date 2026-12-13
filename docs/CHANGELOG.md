@@ -11,6 +11,12 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - Exposes the smallest compressed page shift in the client's VMM page table (`17` = `128K` on GM10x, `16` = `64K` on GP100+), falling back to the framebuffer big page before the VMM exists, so userspace can align compressed allocations to the page the kernel can actually select. Images from `128K` up to the `2M` alignment cutoff now keep compression instead of being disabled below `2M`, and the `64K`-aligned range/offset fallback that made `gf100_vmm_valid()` reject the map is avoided.
   - Logs at debug level when `nouveau_bo_alloc()` has to demote a compressed BO because no comp-capable page fits, so measurement can confirm that userspace padding reaches the compressed path.
 
+### ZCULL Info ioctl (`0035`)
+- **`DRM_IOCTL_NOUVEAU_GET_ZCULL_INFO` for Maxwell 1 and GSP generations**:
+  - Adds the mainline `nvkm_gr_zcull_info` carrier and the `nouveau_abi16` handler, returning `-ENOTTY` when the GR engine is absent (firmware load failure) or the generation does not report geometry.
+  - Fetches the geometry from the GSP RM with `NV2080_CTRL_CMD_GR_GET_ZCULL_INFO` on `r535`/`r570`, including the ZCULL context-switch size and alignment from the context-buffer query. The error path logs with `%ld` and no longer emits an unconditional probe line.
+  - Fills the geometry for the GM10x GR block after engine init (`gm107_gr_init`), deriving the TPC-dependent width fields from `gr->tpc_total` and taking the ZCULL context size from the discovered `size_zcull`. Older non-GSP parts stay unsupported until their values are validated.
+  - Keeps the UAPI definition byte-identical to `include/uapi/drm/nouveau_drm.h`, behind an `#ifndef` fallback so the module builds against kernels before the upstream ioctl landed.
 ---
 
 ## [3.1.1] - 2026-12-13 (through v3.1.1-rc2)

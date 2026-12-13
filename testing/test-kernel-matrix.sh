@@ -172,6 +172,13 @@ run_upstream_matrix() {
             if [[ "${line}" == 0034-* && "${tag}" != "v6.18" ]]; then
                 continue
             fi
+            # 0035-drm-nouveau-zcull-info.patch backports the ZCULL ioctl onto the
+            # 6.18 snapshot and fills the GM10x geometry.  Mainline v6.19+ carries
+            # the GSP implementation and the ioctl natively, so the backport is
+            # not applicable there.
+            if [[ "${line}" == 0035-* ]]; then
+                continue
+            fi
             # 0042-drm-nouveau-bind-op-array.patch deletes kzalloc(sizeof(*op), GFP_KERNEL)
             # which Linux v7.0+ refactored treewide to kzalloc_obj(*op)
             if [[ "${line}" == 0042-* && "${tag}" != "v6.18" && "${tag}" != "v6.19" ]]; then
@@ -186,7 +193,7 @@ run_upstream_matrix() {
                 return 1
             fi
         done < "${series_file}"
-        log_ok "Upstream Linux ${tag}: All feature patches (0001..0003, 0005, 0010..0012) applied cleanly."
+        log_ok "Upstream Linux ${tag}: Feature patches applied cleanly."
     done
 }
 

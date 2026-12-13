@@ -24,6 +24,7 @@
 0032-drm-nouveau-maxwell1-blcg-masks-fb-ce.patch
 0033-drm-nouveau-nvk-maxwell-compression.patch
 0034-drm-nouveau-uvmm-page-shift.patch
+0035-drm-nouveau-zcull-info.patch
 0036-drm-nouveau-uvmm-comp-page.patch
 0037-drm-nouveau-bo-small-comp.patch
 0038-drm-nouveau-comp-page-shift.patch
