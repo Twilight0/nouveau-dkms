@@ -9544,18 +9544,33 @@ diff -ruN a/nouveau_abi16.c b/nouveau_abi16.c
  
  static struct nouveau_abi16 *
  nouveau_abi16(struct drm_file *file_priv)
-@@ -348,6 +349,14 @@
+@@ -348,6 +349,29 @@
  		getparam->value =
  			cli->device.info.family >= NV_DEVICE_INFO_V0_FERMI ? 1 : 0;
  		break;
 +	/*
-+	 * Local extension, not in the upstream UAPI: the UVMM compressed page
-+	 * shift (17 = 128K on GM10x).  Userspace aligns compressed allocations to
-+	 * it so the page can be selected for images below the old 2M cutoff.
++	 * Local extension, not in the upstream UAPI: the smallest compressed
++	 * page shift in the client's VMM page table.  This is the alignment
++	 * userspace needs for compressed allocations; before the VMM exists
++	 * it falls back to the framebuffer big page.
 +	 */
-+	case NOUVEAU_GETPARAM_COMP_PAGE_SHIFT:
-+		getparam->value = nvkm_device->fb ? nvkm_device->fb->page : 0;
++	case NOUVEAU_GETPARAM_COMP_PAGE_SHIFT: {
++		struct nouveau_vmm *vmm = nouveau_cli_vmm(cli);
++		u8 shift = 0;
++		int i;
++
++		if (vmm) {
++			for (i = 0; i < vmm->vmm.page_nr; i++) {
++				if (vmm->vmm.page[i].comp &&
++				    (!shift || vmm->vmm.page[i].shift < shift))
++					shift = vmm->vmm.page[i].shift;
++			}
++		}
++		if (!shift && nvkm_device->fb)
++			shift = nvkm_device->fb->page;
++		getparam->value = shift;
 +		break;
++	}
  	default:
  		NV_PRINTK(dbg, cli, "unknown parameter %lld\n", getparam->param);
  		return -EINVAL;
