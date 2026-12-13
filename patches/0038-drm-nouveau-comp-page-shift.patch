@@ -1,12 +1,12 @@
-# Maxwell 1: expose the UVMM compressed page shift to NVK
+# Maxwell 1: expose the UVMM compressed page shift to userspace
 diff -ruN a/nouveau_abi16.c b/nouveau_abi16.c
 --- a/nouveau_abi16.c	2026-12-13 17:48:04.044614629 +0530
 +++ b/nouveau_abi16.c	2026-12-13 17:48:23.701147737 +0530
 @@ -43,6 +43,7 @@
   * whether compressible PTE kinds can be mapped through UVMM.
   */
- #define NOUVEAU_GETPARAM_NVK_COMPRESSION 0x1000
-+#define NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT 0x1001
+ #define NOUVEAU_GETPARAM_COMPRESSION 0x1000
++#define NOUVEAU_GETPARAM_COMP_PAGE_SHIFT 0x1001
  
  static struct nouveau_abi16 *
  nouveau_abi16(struct drm_file *file_priv)
@@ -16,10 +16,10 @@ diff -ruN a/nouveau_abi16.c b/nouveau_abi16.c
  		break;
 +	/*
 +	 * Local extension, not in the upstream UAPI: the UVMM compressed page
-+	 * shift (17 = 128K on GM10x).  NVK aligns compressed allocations to
++	 * shift (17 = 128K on GM10x).  Userspace aligns compressed allocations to
 +	 * it so the page can be selected for images below the old 2M cutoff.
 +	 */
-+	case NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT:
++	case NOUVEAU_GETPARAM_COMP_PAGE_SHIFT:
 +		getparam->value = nvkm_device->fb ? nvkm_device->fb->page : 0;
 +		break;
  	default:

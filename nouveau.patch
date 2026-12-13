@@ -9147,10 +9147,10 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/sddr3.c b/nvkm/subdev/fb/sddr3
  #include "nouveau_sched.h"
  
 +/*
-+ * Local extension: not in the upstream UAPI.  NVK queries this to decide
++ * Local extension: not in the upstream UAPI.  Userspace queries this to decide
 + * whether compressible PTE kinds can be mapped through UVMM.
 + */
-+#define NOUVEAU_GETPARAM_NVK_COMPRESSION 0x1000
++#define NOUVEAU_GETPARAM_COMPRESSION 0x1000
 +
  static struct nouveau_abi16 *
  nouveau_abi16(struct drm_file *file_priv)
@@ -9160,11 +9160,11 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/sddr3.c b/nvkm/subdev/fb/sddr3
  		getparam->value = 1;
  		break;
 +	/*
-+	 * Local extension, not in the upstream UAPI: NVK uses this to decide
++	 * Local extension, not in the upstream UAPI: userspace uses this to decide
 +	 * whether the kernel can map compressible PTE kinds (UVMM tags and a
 +	 * comp-capable page selected by nouveau_bo_alloc()).
 +	 */
-+	case NOUVEAU_GETPARAM_NVK_COMPRESSION:
++	case NOUVEAU_GETPARAM_COMPRESSION:
 +		getparam->value =
 +			cli->device.info.family >= NV_DEVICE_INFO_V0_FERMI ? 1 : 0;
 +		break;
@@ -9212,7 +9212,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/sddr3.c b/nvkm/subdev/fb/sddr3
 +		/*
 +		 * Userspace owns the PTE kind.  A compressible kind makes
 +		 * gf100_vmm_valid() allocate tags from the framebuffer pool; a
-+		 * plain kind is unaffected.  NVK needs this for Maxwell image
++		 * plain kind is unaffected.  Userspace needs this for Maxwell image
 +		 * compression, and nouveau_bo_alloc() now selects a
 +		 * comp-capable page for UVMM buffers.
 +		 */
@@ -9539,8 +9539,8 @@ diff -ruN a/nouveau_abi16.c b/nouveau_abi16.c
 @@ -43,6 +43,7 @@
   * whether compressible PTE kinds can be mapped through UVMM.
   */
- #define NOUVEAU_GETPARAM_NVK_COMPRESSION 0x1000
-+#define NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT 0x1001
+ #define NOUVEAU_GETPARAM_COMPRESSION 0x1000
++#define NOUVEAU_GETPARAM_COMP_PAGE_SHIFT 0x1001
  
  static struct nouveau_abi16 *
  nouveau_abi16(struct drm_file *file_priv)
@@ -9550,10 +9550,10 @@ diff -ruN a/nouveau_abi16.c b/nouveau_abi16.c
  		break;
 +	/*
 +	 * Local extension, not in the upstream UAPI: the UVMM compressed page
-+	 * shift (17 = 128K on GM10x).  NVK aligns compressed allocations to
++	 * shift (17 = 128K on GM10x).  Userspace aligns compressed allocations to
 +	 * it so the page can be selected for images below the old 2M cutoff.
 +	 */
-+	case NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT:
++	case NOUVEAU_GETPARAM_COMP_PAGE_SHIFT:
 +		getparam->value = nvkm_device->fb ? nvkm_device->fb->page : 0;
 +		break;
  	default:

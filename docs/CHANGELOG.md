@@ -7,7 +7,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 ## [3.1.2] - 2026-12-13
 
 ### NVK Compression Paging (`0038`)
-- **`NOUVEAU_GETPARAM_NVK_COMP_PAGE_SHIFT` (`0x1001`)**:
+- **`NOUVEAU_GETPARAM_COMP_PAGE_SHIFT` (`0x1001`)**:
   - Exposes the UVMM compressed page shift (`17` = `128K` on GM10x) so NVK can align compressed allocations to the page the kernel can actually select. Images from `128K` up to the `2M` alignment cutoff now keep compression instead of being disabled below `2M`, and the `64K`-aligned range/offset fallback that made `gf100_vmm_valid()` reject the map is avoided.
   - Logs at debug level when `nouveau_bo_alloc()` has to demote a compressed BO because no comp-capable page fits, so measurement can confirm that userspace padding reaches the compressed path.
 
