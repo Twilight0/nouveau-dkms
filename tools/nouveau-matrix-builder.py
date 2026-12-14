@@ -4,10 +4,10 @@ nouveau-matrix-builder: Multi-Generation Chip Matrix & Patch Queue Builder
 ========================================================================
 Manages, validates, and builds nouveau-dkms driver flavors across NVIDIA
 pre-Nova chip generations:
-  - Universal (0001..0009): Common fixes, 256b alignment, TTM telemetry, compat shims
-  - Universal ext (0039..0044): Clock telemetry, dynclk governor & EXEC/VM_BIND submit-path cleanup
+  - Universal (0001..0009, 0016): Common fixes, 256b alignment, TTM telemetry, FIFO recovery, compat shims
+  - Universal ext (0039..0044): Clock telemetry, dynclk governor, EXEC/VM_BIND cleanup and Maxwell 1 FECS watchdog
   - Tesla     (0045..0049): GT215..GT218 PDAEMON / host clk reclocking
-  - Fermi     (0010..0019): GF100..GF119 core/shader/voltage, resident Falcon DDR3, vblank
+  - Fermi     (0010..0015, 0017..0019): GF100..GF119 core/shader/voltage, resident Falcon DDR3, vblank
   - Kepler    (0020..0029): GK104..GK208 pstates, boost curves, mobile RAM timings
   - Maxwell 1 (0030..0038): GM107..GM108 PTherm fuse fallback, BLCG/SLCG & NVK compression
   - All / Unified: Consolidated multi-architecture production driver
@@ -45,6 +45,7 @@ GENERATIONS = {
         "description": "Common core enhancements, 256b alignment, TTM VRAM telemetry, 120Hz display & compat shims",
         "chips": "All Pre-Nova Architectures (NV50..NV138)",
         "patch_range": (1, 9),
+        "extra_patch_numbers": [16],
         "status": "production",
         "always_include": True,
         "subdev_targets": [
@@ -92,6 +93,7 @@ GENERATIONS = {
         "description": "Core/shader pstates, PDAEMON bootstrap, resident Falcon DDR3 & zero-stutter VBlank sync",
         "chips": "GeForce 400 / 500 / 600M..800M (GF100, GF104, GF106, GF108, GF114, GF116, GF119)",
         "patch_range": (10, 19),
+        "exclude_patch_numbers": [16],
         "status": "production",
         "always_include": False,
         "subdev_targets": [
@@ -182,7 +184,12 @@ def discover_available_patches():
         matched = False
         for gen, info in GENERATIONS.items():
             low, high = info["patch_range"]
-            if low <= num <= high:
+            in_range = low <= num <= high
+            if num in info.get("extra_patch_numbers", ()):
+                in_range = True
+            if num in info.get("exclude_patch_numbers", ()):
+                in_range = False
+            if in_range:
                 res[gen].append(p)
                 matched = True
                 break

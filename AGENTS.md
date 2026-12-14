@@ -30,8 +30,8 @@ Do **not** edit files in `src/` or `build/` directly expecting changes to persis
 | `.github/` | Automated CI matrix & release publishing | [`ci-kernel-matrix.yml`](.github/workflows/ci-kernel-matrix.yml), [`package-and-release.yml`](.github/workflows/package-and-release.yml) |
 
 Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/nouveau-matrix-builder.py):
-- `0001`..`0009`: `universal` (active)
-- `0010`..`0019`: `fermi` (active)
+- `0001`..`0009`, `0016`: `universal` (active)
+- `0010`..`0015`, `0017`..`0019`: `fermi` (active)
 - `0020`..`0029`: `kepler` (staged)
 - `0030`..`0038`: `maxwell1` (active)
 - `0039`..`0044`: `universal_ext` (active)
