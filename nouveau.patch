@@ -11115,3 +11115,609 @@ diff -ruN a/nvkm/subdev/volt/base.c b/nvkm/subdev/volt/base.c
 +	return nvkm_boolopt(device->cfgopt, "NvDynClkGov",
 +			    device->card_type != NV_C0);
 +}
+diff -ruN a/include/nvkm/engine/fifo.h b/include/nvkm/engine/fifo.h
+--- a/include/nvkm/engine/fifo.h	2026-12-14 11:54:06.163731688 +0530
++++ b/include/nvkm/engine/fifo.h	2026-12-14 11:54:06.165731703 +0530
+@@ -92,6 +92,7 @@
+ void nvkm_fifo_pause(struct nvkm_fifo *, unsigned long *);
+ void nvkm_fifo_start(struct nvkm_fifo *, unsigned long *);
+ bool nvkm_fifo_ctxsw_in_progress(struct nvkm_engine *);
++void nvkm_fifo_engine_stuck(struct nvkm_engine *);
+ 
+ int nv04_fifo_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_fifo **);
+ int nv10_fifo_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_fifo **);
+diff -ruN a/nvkm/engine/fifo/runl.c b/nvkm/engine/fifo/runl.c
+--- a/nvkm/engine/fifo/runl.c	2026-12-14 11:54:06.178731805 +0530
++++ b/nvkm/engine/fifo/runl.c	2026-12-14 11:54:06.180731820 +0530
+@@ -102,6 +102,12 @@
+ 		cgrp = nvkm_engn_cgrp_get(engn, &flags);
+ 		if (!cgrp) {
+ 			ENGN_DEBUG(engn, "cxid not valid");
++			if (engn->stuck) {
++				ENGN_ERROR(engn, "watchdog recovery - resetting stuck engine");
++				if (WARN_ON(nvkm_engine_reset(engn->engine)))
++					reset_failed = true;
++				engn->stuck = false;
++			}
+ 			continue;
+ 		}
+ 
+@@ -116,6 +122,7 @@
+ 		/*TODO: can we do something less of a potential catastrophe on failure? */
+ 		if (WARN_ON(nvkm_engine_reset(engn->engine)))
+ 			reset_failed = true;
++		engn->stuck = false;
+ 	}
+ 
+ 	/* Submit runlist update, and clear any remaining exception state. */
+@@ -154,7 +161,7 @@
+ 	}
+ }
+ 
+-static void
++void
+ nvkm_runl_rc_runl(struct nvkm_runl *runl)
+ {
+ 	RUNL_ERROR(runl, "rc scheduled");
+@@ -194,6 +201,33 @@
+ 	nvkm_cgrp_put(&cgrp, flags);
+ }
+ 
++void
++nvkm_fifo_engine_stuck(struct nvkm_engine *engine)
++{
++	struct nvkm_fifo *fifo;
++	struct nvkm_runl *runl;
++	struct nvkm_engn *engn;
++
++	if (!engine || !engine->subdev.device)
++		return;
++
++	fifo = engine->subdev.device->fifo;
++	if (!fifo)
++		return;
++
++	nvkm_runl_foreach(runl, fifo) {
++		if (runl->wedged)
++			continue;
++
++		nvkm_runl_foreach_engn(engn, runl) {
++			if (engn->engine != engine)
++				continue;
++			engn->stuck = true;
++			nvkm_runl_rc_runl(runl);
++		}
++	}
++}
++
+ static void
+ nvkm_runl_work(struct work_struct *work)
+ {
+diff -ruN a/nvkm/engine/fifo/runl.h b/nvkm/engine/fifo/runl.h
+--- a/nvkm/engine/fifo/runl.h	2026-12-14 11:54:06.172731758 +0530
++++ b/nvkm/engine/fifo/runl.h	2026-12-14 11:54:06.173731766 +0530
+@@ -28,6 +28,7 @@
+ 	struct nvkm_engine *engine;
+ 
+ 	int fault;
++	bool stuck;
+ 
+ 	struct {
+ 		u32 desc;
+@@ -40,6 +41,7 @@
+ #define ENGN_PRINT(e,l,p,f,a...)                                                           \
+ 	RUNL_PRINT((e)->runl, l, p, "%02d[%8s]:"f, (e)->id, (e)->engine->subdev.name, ##a)
+ #define ENGN_DEBUG(e,f,a...) ENGN_PRINT((e), DEBUG,   info, " "f"\n", ##a)
++#define ENGN_ERROR(e,f,a...) ENGN_PRINT((e), ERROR,    err, " "f"\n", ##a)
+ 
+ struct nvkm_runl {
+ 	const struct nvkm_runl_func {
+@@ -111,6 +113,7 @@
+ bool nvkm_runl_update_pending(struct nvkm_runl *);
+ int nvkm_runl_preempt_wait(struct nvkm_runl *);
+ 
++void nvkm_runl_rc_runl(struct nvkm_runl *);
+ void nvkm_runl_rc_engn(struct nvkm_runl *, struct nvkm_engn *);
+ void nvkm_runl_rc_cgrp(struct nvkm_cgrp *);
+ 
+diff -ruN a/nvkm/engine/gr/fuc/hubgm107.fuc5.h b/nvkm/engine/gr/fuc/hubgm107.fuc5.h
+--- a/nvkm/engine/gr/fuc/hubgm107.fuc5.h	2026-12-14 11:54:06.215732094 +0530
++++ b/nvkm/engine/gr/fuc/hubgm107.fuc5.h	2026-12-14 11:54:06.216732101 +0530
+@@ -556,7 +556,7 @@
+ 	0x09f60237,
+ 	0xf404bd00,
+ 	0x31f40132,
+-	0x08817e02,
++	0x08e07e02,
+ 	0xf094bd00,
+ 	0x00800799,
+ 	0x09f60217,
+@@ -565,7 +565,7 @@
+ 	0x00800699,
+ 	0x09f60237,
+ 	0xf404bd00,
+-	0x817e0131,
++	0xe07e0131,
+ 	0x94bd0008,
+ 	0x800699f0,
+ 	0xf6021700,
+@@ -574,7 +574,7 @@
+ 	0xf92f0ef4,
+ 	0xf412b220,
+ 	0x32f40132,
+-	0x08817e02,
++	0x08e07e02,
+ 	0x8020fc00,
+ 	0xf602c000,
+ 	0x04bd0002,
+@@ -584,7 +584,7 @@
+ 	0x0131f40d,
+ 	0x7e0232f4,
+ /* 0x054f: chsw_done */
+-	0x02000881,
++	0x020008e0,
+ 	0xc3008001,
+ 	0x0002f602,
+ 	0x94bd04bd,
+@@ -595,7 +595,7 @@
+ /* 0x056c: main_not_ctx_switch */
+ 	0xf401e4b0,
+ 	0xf2b20c1b,
+-	0x0008217e,
++	0x0008687e,
+ /* 0x057b: main_not_ctx_chan */
+ 	0xb0400ef4,
+ 	0x1bf402e4,
+@@ -604,7 +604,7 @@
+ 	0x09f60237,
+ 	0xf404bd00,
+ 	0x32f40132,
+-	0x08817e02,
++	0x08e07e02,
+ 	0xf094bd00,
+ 	0x00800799,
+ 	0x09f60217,
+@@ -722,161 +722,229 @@
+ 	0xffcf0284,
+ 	0x05fffd00,
+ 	0xf8f61bf4,
+-/* 0x0735: ctx_load */
+-	0xf094bd00,
+-	0x00800599,
+-	0x09f60237,
+-	0x0a04bd00,
+-	0x00b87e0c,
++/* 0x0735: watchdog_arm */
++	0xffffdf00,
++	0x0080bfff,
++	0x0ff6010c,
++	0xf804bd00,
++/* 0x0745: watchdog_disarm */
+ 	0x80f4bd00,
+-	0xf6028900,
++	0xf6010c00,
+ 	0x04bd000f,
+-	0x02c10080,
+-	0xbd0002f6,
+-	0x83008004,
+-	0x0002f602,
+-	0x070f04bd,
+-	0x00071d7e,
+-	0x02c00080,
+-	0xbd0002f6,
+-	0x000bfe04,
+-	0xb61f2af0,
+-	0x20b60424,
+-	0xf094bd02,
+-	0x00800899,
+-	0x09f60237,
+-	0x8004bd00,
+-	0xf6028100,
++/* 0x0752: ctx_trace */
++	0x008000f8,
++	0x0ff60208,
++	0xf804bd00,
++/* 0x075d: ctx_trace_chan */
++	0x80f0f900,
++	0xf6020900,
+ 	0x04bd0002,
+-	0x000000d2,
+-	0x0225f080,
+-	0x02880080,
+-	0xbd0002f6,
+-	0x42100104,
+-	0x23f00200,
+-	0x0512fa02,
+-	0x94bd03f8,
++	0x00f8f0fc,
++/* 0x076c: ctx_load */
++	0x99f094bd,
++	0x37008005,
++	0x0009f602,
++	0x040f04bd,
++	0x0007527e,
++	0x00075d7e,
++	0xb87e0c0a,
++	0xf4bd0000,
++	0x02890080,
++	0xbd000ff6,
++	0xc1008004,
++	0x0002f602,
++	0x008004bd,
++	0x02f60283,
++	0x0f04bd00,
++	0x071d7e07,
++	0xc0008000,
++	0x0002f602,
++	0x0bfe04bd,
++	0x1f2af000,
++	0xb60424b6,
++	0x94bd0220,
+ 	0x800899f0,
+-	0xf6021700,
+-	0x04bd0009,
+-	0xb6810198,
+-	0x02981814,
+-	0x0825b680,
+-	0xb50512fd,
+-	0x94bd1601,
+-	0x800999f0,
+ 	0xf6023700,
+ 	0x04bd0009,
+ 	0x02810080,
+-	0xbd0001f6,
+-	0x80010204,
+-	0xf6028800,
+-	0x04bd0002,
+-	0xf0010041,
+-	0x01fa0613,
++	0xbd0002f6,
++	0x0000d204,
++	0x25f08000,
++	0x88008002,
++	0x0002f602,
++	0x100104bd,
++	0xf0020042,
++	0x12fa0223,
+ 	0xbd03f805,
+-	0x0999f094,
++	0x0899f094,
+ 	0x02170080,
+ 	0xbd0009f6,
+-	0xf094bd04,
+-	0x00800599,
+-	0x09f60217,
+-	0xf804bd00,
+-/* 0x0821: ctx_chan */
+-	0x07357e00,
+-	0x7e0c0a00,
+-	0x0f0000b8,
+-	0x071d7e05,
+-/* 0x0833: ctx_mmio_exec */
+-	0x9800f800,
+-	0x00804103,
+-	0x03f60281,
+-	0xbd04bd00,
+-/* 0x0841: ctx_mmio_loop */
+-	0xff34c434,
+-	0x450e1bf4,
+-	0x53f00200,
+-	0x0535fa06,
+-/* 0x0852: ctx_mmio_pull */
+-	0x4e9803f8,
+-	0x814f9880,
+-	0x00008f7e,
+-	0xb60830b6,
+-	0x1bf40112,
+-/* 0x0865: ctx_mmio_done */
+-	0x160398df,
+-	0x02810080,
+-	0xbd0003f6,
+-	0x4000b504,
+-	0xf0010041,
+-	0x01fa0613,
+-	0xf803f806,
+-/* 0x0881: ctx_xfer */
+-	0x80040e00,
+-	0xf6030200,
+-	0x04bd000e,
+-/* 0x088c: ctx_xfer_idle */
+-	0x0300008e,
+-	0xf100eecf,
+-	0xf42000e4,
+-	0x11f4f51b,
+-	0x0c02f406,
+-/* 0x08a0: ctx_xfer_pre */
+-	0xfe7e100f,
+-	0x11f40006,
+-/* 0x08a9: ctx_xfer_pre_load */
+-	0x7e020f1b,
+-	0x7e0006ad,
+-	0x7e0006bc,
+-	0xbd0006ce,
+-	0x06ad7ef4,
+-	0x07357e00,
+-/* 0x08c1: ctx_xfer_exec */
+-	0x16019800,
+-	0x008024bd,
+-	0x02f60105,
+-	0xb204bd00,
+-	0xa5008e1f,
+-	0x008f7e41,
+-	0x01fcf000,
+-	0xb6022cf0,
+-	0xf2fd0124,
+-	0x8effb205,
+-	0x7e41a504,
+-	0x7e00008f,
+-	0xbd000216,
+-	0x47fc8024,
+-	0x0002f602,
+-	0x2cf004bd,
+-	0x0320b601,
+-	0x024afc80,
++	0x81019804,
++	0x981814b6,
++	0x25b68002,
++	0x0512fd08,
++	0xbd1601b5,
++	0x0999f094,
++	0x02370080,
++	0xbd0009f6,
++	0x81008004,
++	0x0001f602,
++	0x010204bd,
++	0x02880080,
+ 	0xbd0002f6,
+-	0x01acf004,
+-	0x0b06a5f0,
+-	0x000c9800,
+-	0x0e010d98,
+-	0x013d7e00,
+-	0x7e080a00,
+-	0x7e0000ec,
+-	0xf400020a,
+-	0x0c0a1201,
++	0x01004104,
++	0xfa0613f0,
++	0x03f80501,
++	0x99f094bd,
++	0x17008009,
++	0x0009f602,
++	0x94bd04bd,
++	0x800599f0,
++	0xf6021700,
++	0x04bd0009,
++	0x527e050f,
++	0x00f80007,
++/* 0x0868: ctx_chan */
++	0x0007357e,
++	0x527e0b0f,
++	0x5d7e0007,
++	0x6c7e0007,
++	0x0c0a0007,
+ 	0x0000b87e,
+ 	0x1d7e050f,
+-	0x02f40007,
+-/* 0x093d: ctx_xfer_post */
+-	0x7e020f2d,
+-	0xbd0006ad,
+-	0x06fe7ef4,
+-	0x02277e00,
+-	0x06bc7e00,
+-	0x7ef4bd00,
+-	0xf40006ad,
+-	0x01981011,
+-	0x0511fd40,
+-	0x7e070bf4,
+-/* 0x0967: ctx_xfer_no_post_mmio */
+-/* 0x0967: ctx_xfer_done */
+-	0xf8000833,
++	0x0c0f0007,
++	0x0007527e,
++	0x0007457e,
++/* 0x0892: ctx_mmio_exec */
++	0x039800f8,
++	0x81008041,
++	0x0003f602,
++	0x34bd04bd,
++/* 0x08a0: ctx_mmio_loop */
++	0xf4ff34c4,
++	0x00450e1b,
++	0x0653f002,
++	0xf80535fa,
++/* 0x08b1: ctx_mmio_pull */
++	0x804e9803,
++	0x7e814f98,
++	0xb600008f,
++	0x12b60830,
++	0xdf1bf401,
++/* 0x08c4: ctx_mmio_done */
++	0x80160398,
++	0xf6028100,
++	0x04bd0003,
++	0x414000b5,
++	0x13f00100,
++	0x0601fa06,
++	0x00f803f8,
++/* 0x08e0: ctx_xfer */
++	0x0007357e,
++	0x527e010f,
++	0x5d7e0007,
++	0x040e0007,
++	0x03020080,
++	0xbd000ef6,
++/* 0x08f9: ctx_xfer_idle */
++	0x00008e04,
++	0x00eecf03,
++	0x2000e4f1,
++	0x0ff51bf4,
++	0x07527e02,
++	0x0611f400,
++/* 0x0913: ctx_xfer_pre */
++	0x0f0c02f4,
++	0x06fe7e10,
++	0x1b11f400,
++/* 0x091c: ctx_xfer_pre_load */
++	0xad7e020f,
++	0xbc7e0006,
++	0xce7e0006,
++	0xf4bd0006,
++	0x0006ad7e,
++	0x00076c7e,
++/* 0x0934: ctx_xfer_exec */
++	0x527e030f,
++	0x01980007,
++	0x8024bd16,
++	0xf6010500,
++	0x04bd0002,
++	0x008e1fb2,
++	0x8f7e41a5,
++	0xfcf00000,
++	0x022cf001,
++	0xfd0124b6,
++	0xffb205f2,
++	0x41a5048e,
++	0x00008f7e,
++	0x527e060f,
++	0x167e0007,
++	0x24bd0002,
++	0x0247fc80,
++	0xbd0002f6,
++	0x012cf004,
++	0x800320b6,
++	0xf6024afc,
++	0x04bd0002,
++	0xf001acf0,
++	0x000b06a5,
++	0x98000c98,
++	0x000e010d,
++	0x00013d7e,
++	0x527e070f,
++	0x080a0007,
++	0x0000ec7e,
++	0x527e080f,
++	0x0a7e0007,
++	0x090f0002,
++	0x0007527e,
++	0x0a1201f4,
++	0x00b87e0c,
++	0x7e050f00,
++	0xf400071d,
++/* 0x09ce: ctx_xfer_post */
++	0x020f2d02,
++	0x0006ad7e,
++	0xfe7ef4bd,
++	0x277e0006,
++	0xbc7e0002,
++	0xf4bd0006,
++	0x0006ad7e,
++	0x981011f4,
++	0x11fd4001,
++	0x070bf405,
++	0x0008927e,
++/* 0x09f8: ctx_xfer_no_post_mmio */
++/* 0x09f8: ctx_xfer_done */
++	0x527e0a0f,
++	0x457e0007,
++	0x00f80007,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
++	0x00000000,
+ 	0x00000000,
+ 	0x00000000,
+ 	0x00000000,
+diff -ruN a/nvkm/engine/gr/gf100.c b/nvkm/engine/gr/gf100.c
+--- a/nvkm/engine/gr/gf100.c	2026-12-14 11:54:06.193731922 +0530
++++ b/nvkm/engine/gr/gf100.c	2026-12-14 11:54:06.194731930 +0530
+@@ -1564,6 +1564,16 @@
+ }
+ 
+ static void
++gf100_gr_wd_work(struct work_struct *work)
++{
++	struct gf100_gr *gr = container_of(work, typeof(*gr), wd_work);
++
++	atomic_set(&gr->wd_pending, 0);
++	if (gr->base.engine.subdev.use.enabled)
++		nvkm_fifo_engine_stuck(&gr->base.engine);
++}
++
++static void
+ gf100_gr_ctxctl_isr(struct gf100_gr *gr)
+ {
+ 	struct nvkm_subdev *subdev = &gr->base.engine.subdev;
+@@ -1590,8 +1600,12 @@
+ 	}
+ 
+ 	if (!gr->firmware && (stat & 0x00080000)) {
+-		nvkm_error(subdev, "FECS watchdog timeout\n");
++		nvkm_error(subdev, "FECS watchdog timeout (ctxsw stage %#x chan %08x)\n",
++			   nvkm_rd32(device, 0x409820),
++			   nvkm_rd32(device, 0x409824));
+ 		gf100_gr_ctxctl_debug(gr);
++		if (!atomic_xchg(&gr->wd_pending, 1))
++			schedule_work(&gr->wd_work);
+ 		nvkm_wr32(device, 0x409c20, 0x00080000);
+ 		stat &= ~0x00080000;
+ 	}
+@@ -2118,6 +2132,7 @@
+ 	struct gf100_gr *gr = gf100_gr(base);
+ 	struct nvkm_subdev *subdev = &gr->base.engine.subdev;
+ 
++	cancel_work_sync(&gr->wd_work);
+ 	nvkm_inth_block(&subdev->inth);
+ 
+ 	nvkm_falcon_put(&gr->gpccs.falcon, subdev);
+@@ -2130,6 +2145,7 @@
+ {
+ 	struct gf100_gr *gr = gf100_gr(base);
+ 
++	cancel_work_sync(&gr->wd_work);
+ 	kfree(gr->data);
+ 
+ 	nvkm_memory_unref(&gr->unknown);
+@@ -2627,6 +2643,8 @@
+ 	if (!(gr = kzalloc(sizeof(*gr), GFP_KERNEL)))
+ 		return -ENOMEM;
+ 	*pgr = &gr->base;
++	INIT_WORK(&gr->wd_work, gf100_gr_wd_work);
++	atomic_set(&gr->wd_pending, 0);
+ 
+ 	ret = nvkm_gr_ctor(&gf100_gr_, device, type, inst, true, &gr->base);
+ 	if (ret)
+diff -ruN a/nvkm/engine/gr/gf100.h b/nvkm/engine/gr/gf100.h
+--- a/nvkm/engine/gr/gf100.h	2026-12-14 11:54:06.186731867 +0530
++++ b/nvkm/engine/gr/gf100.h	2026-12-14 11:54:06.188731883 +0530
+@@ -83,6 +83,9 @@
+ 
+ 	bool firmware;
+ 
++	struct work_struct wd_work;
++	atomic_t wd_pending;
++
+ 	/*
+ 	 * Used if the register packs are loaded from NVIDIA fw instead of
+ 	 * using hardcoded arrays. To be allocated with vzalloc().

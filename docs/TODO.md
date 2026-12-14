@@ -210,6 +210,19 @@ graph TD
 
 ## Falcon Microcode & Memory Controller Expansion
 
+- [x] **Custom FECS/GPC Firmware Harness (Maxwell 1, `GM107`/`GM108`)**:
+  - Added `tools/fuc-preproc.py` + `tools/build-fuc.sh`: `envyas` has no preprocessor, so the helper handles `#define`/`#include`/`#if` and the historical `/*\n*/` line-join trick. `hubgm107`/`gpcgm107`/`hubgk208`/`gpcgk208` now rebuild **byte-identically**.
+  - Mapped the host interface: `0x409500` (arg) / `0x409504` (method) is delivered to the internal `hub.fuc` as a **FIFO command** handled by the main loop, not the `FWMTHD` trap path. The internal fw implements `0x0001` (set channel), `0x0002` (save context) and `0x4001` (auto ctxsw); everything else becomes `(cmd << 16) | E_BAD_COMMAND` in `CC_SCRATCH[5]`.
+  - Probed `GM108` (`10de:1347`): `CC_SCRATCH[1]` reports a **total PGRAPH context size of `0x14b00` (84,736 bytes)**; method `0x16` is rejected with `0x00160001`.
+  - Validated a custom `0x7e` echo command end-to-end (`scratch[0]` returns the argument, `0x16` still rejected).
+  - Closed the ZCULL premise: `ctxsw_size = 0` is the documented pre-GSP value; NVK sizes the ZCULL plane from geometry and does not read `ctxsw_size`; the 16 MiB `RMForceZCullRamSize` figure is TAGRAM, not the context image.
+  - Shipped `0044-drm-nouveau-maxwell1-fecs-ctxsw-watchdog.patch`: arms `CC_WATCHDOG` (`0x409430`, `0x80000000 | 0x3fffffff`) around `ctx_chan`/`ctx_xfer` and disarms on completion, guarded so only `hubgm107.fuc5.h` changes. The counter advances with active CTXCTL time, so idle GPUs never fire it; a stuck context transfer raises the existing host-visible `"FECS watchdog timeout"` ISR path instead of hanging silently.
+  - Records the transfer stage in `CC_SCRATCH[8]` and the active channel in `CC_SCRATCH[9]` (`0x01` xfer entry, `0x02` idle done, `0x03` exec, `0x04` load entry, `0x05` load done, `0x06` GPC issued, `0x07` mmctx done, `0x08` GPC done, `0x09` strand done, `0x0a` xfer done, `0x0b` chan entry, `0x0c` chan done); `gf100_gr_ctxctl_isr()` logs both on the timeout.
+  - Measured on `GM108`: userspace `--wd-arm 0x100` plus glmark2 fired the watchdog with no GPU loss; the installed firmware leaves `0x409430 = 0` at idle and produces no timeouts under normal rendering.
+  - Turns the timeout into recovery: the GR ISR schedules `gf100_gr_wd_work`, which calls `nvkm_fifo_engine_stuck()`. The FIFO marks the GR engine stuck and runs the existing runlist recovery; `nvkm_runl_rc()` resets a stuck engine even when `cxid` is not valid, and falls back to the wedged/kill-channels path if the reset fails.
+  - Validated with an injected bad channel pointer (`0x01 0xdeadbeef`): `UNBOUND_INST_BLOCK` FIFO fault, `FECS watchdog timeout (ctxsw stage 0x4 chan deadbeef)`, `rc scheduled`, GR reset, and a clean `2148 passes/s` smoke test afterward.
+  - Details and the remaining FECS/PMU options: [`docs/research/FECS_FIRMWARE_HARNESS.md`](research/FECS_FIRMWARE_HARNESS.md).
+
 - [x] **Tier 1 — Board-Gated DDR3 Executor, Perf `v0x40` Discovery & GF108 Quadro 600 (`v2.4.0`)**:
   - Added board gate in `gf100_ram_calc_ddr3()` (`GF100_DDR3_L702X`, `GF100_DDR3_Q600`) so unsupported DDR3 boards log once cleanly and keep their boot memory clock while still scaling core, shader, and voltage (`07`/`0f`/`10`) with zero `-EINVAL` errors.
   - Added VBIOS Performance Table `v0x40` (`perfS[0x05]`) memory pair discovery in `gf100_ram_init()` (`Quadro 600` `324/800 MHz`, `GT 730` `405/500 MHz`).

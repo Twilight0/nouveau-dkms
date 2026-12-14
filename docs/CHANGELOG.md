@@ -18,6 +18,17 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - Fills the geometry for the GM10x GR block after engine init (`gm107_gr_init`), deriving the TPC-dependent width fields from `gr->tpc_total` and taking the ZCULL context size from the discovered `size_zcull`. Older non-GSP parts stay unsupported until their values are validated.
   - Keeps the UAPI definition byte-identical to `include/uapi/drm/nouveau_drm.h`, behind an `#ifndef` fallback so the module builds against kernels before the upstream ioctl landed.
 
+### Maxwell 1 FECS Context-Switch Watchdog (`0044`)
+- **Arm `CC_WATCHDOG` around `ctx_chan`/`ctx_xfer` in `hubgm107.fuc5`**:
+  - The internal (unsigned) FECS never armed the CTXCTL watchdog; only the external-FECS path calls `SET_WATCHDOG_TIMEOUT` (`0x21`). A stuck context transfer (`ctx_xfer_idle`, a bad channel pointer in `xdld`/`xdwait`, or a GPC that never completes) could therefore hang PGRAPH silently until the host's preempt timeout.
+  - Writes `CC_WATCHDOG` (`0x409430`) with `ENABLE | 0x3fffffff` at the start of `ctx_chan`/`ctx_xfer` and clears it on completion. The counter advances with active CTXCTL time, so an idle GPU cannot fire it and a normal switch disarms it long before the deadline.
+  - The change is guarded by `NVKM_FECS_CTXSW_WATCHDOG`, defined only by `hubgm107.fuc5` (which uses `CHIPSET GK208`, so a chipset check cannot isolate it); only `hubgm107.fuc5.h` changes.
+  - On a real hang the existing `gf100_gr_ctxctl_isr()` path logs `FECS watchdog timeout` and dumps the ctxctl state instead of remaining silent. The firmware also records the transfer stage in `CC_SCRATCH[8]` and the active channel in `CC_SCRATCH[9]` (`0x01` xfer entry through `0x0c` chan done), and the ISR logs `(ctxsw stage ... chan ...)` so the stall can be attributed to the idle wait, `ctx_load`, the GPC/strand transfer, or mmctx.
+  - The ISR schedules `gf100_gr_wd_work`, which flags the GR engine through `nvkm_fifo_engine_stuck()` and runs the existing runlist recovery. `nvkm_runl_rc()` now resets a stuck engine even when the engine's `cxid` does not resolve to a channel group (`cxid not valid`) and still falls back to the wedged/kill-channels `WEDGED=rebind` path if the reset fails, so a stalled context switch is recovered on the spot instead of waiting for reboot.
+  - Validated with an injected invalid channel pointer (`0x01 0xdeadbeef`): the FIFO reported `UNBOUND_INST_BLOCK`, the watchdog fired at `ctxsw stage 0x4 chan deadbeef`, runlist recovery was scheduled, GR was reset, and an offscreen NVK smoke test completed at `2148 passes/s` afterward.
+  - Measured on `GM108`: a userspace `0x100` count plus glmark2 fires the watchdog with no GPU loss, while the installed firmware leaves `0x409430 = 0` at idle and produces no timeouts under normal rendering.
+  - Adds `tools/build-fuc.sh` + `tools/fuc-preproc.py` so the in-kernel `.fuc5.h` blobs can be rebuilt byte-identically with envytools `envyas`, plus the full FECS command/register mapping in `docs/research/FECS_FIRMWARE_HARNESS.md`.
+
 ### Kernel Dynamic Clock Governor (`0043`)
 - **In-kernel pstate governor for Fermi and Maxwell 1 (`config=NvDynClkGov`)**:
   - Scales from the hardware `PPWR` GR/CE busy counters instead of a userspace daemon: `250 ms` poll, `2 s` proactive boost after resume, `400 ms` first-submit kick, `6 s` idle hold-down, a high-refresh display floor, and a thermal cap with `5 °C` hysteresis (`92 °C` on Maxwell 1, `80 °C` on Fermi).
