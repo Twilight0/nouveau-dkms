@@ -65,6 +65,13 @@ class Preproc:
 
     # ------------------------------------------------------------- expression
     def eval_if(self, expr, where):
+        # 'defined(NAME)' / 'defined NAME' are resolved before macro expansion.
+        expr = re.sub(r"defined\s*\(\s*([A-Za-z_][A-Za-z_0-9]*)\s*\)",
+                      lambda m: " 1 " if m.group(1) in self.macros else " 0 ",
+                      expr)
+        expr = re.sub(r"defined\s+([A-Za-z_][A-Za-z_0-9]*)",
+                      lambda m: " 1 " if m.group(1) in self.macros else " 0 ",
+                      expr)
         expr = self.expand(expr)
 
         def num(m):
@@ -135,6 +142,7 @@ class Preproc:
             sub = body
             for p, a in zip(params, args):
                 sub = re.sub(r"\b%s\b" % re.escape(p), lambda _m, a=a: a, sub)
+            sub = re.sub(r"\s*##\s*", "", sub)
             out.append(self.expand(sub.replace(MARK, "\n"), active | {name}))
         return "".join(out)
 
