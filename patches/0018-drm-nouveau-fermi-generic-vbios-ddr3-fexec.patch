@@ -2044,7 +2044,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  
  		/* Assert hardware PHY timing commit latch from host inside VBlank */
  		if (host_latch) {
-@@ -605,209 +1317,332 @@
+@@ -605,209 +1317,350 @@
  	return -ETIMEDOUT;
  }
  
@@ -2168,6 +2168,8 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +	struct gf100_ddr3_phy phy_lo, phy_hi, phy_tgt;
 +	struct fexec_ddr3_input *in;
 +	struct fexec_script *s;
++	bool nvd0_disp = false;
++	u32 save_610700 = 0, save_625008 = 0;
 +	u8 ver, cnt, hdr, rver, rhdr, tver = 0, thdr = 0, tcnt = 0, tlen = 0, strap;
 +	u8 lo_ver, lo_hdr, lo_cnt, lo_rver, lo_rhdr;
 +	u8 hi_ver, hi_hdr, hi_cnt, hi_rver, hi_rhdr;
@@ -2517,6 +2519,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +		}
 +	}
 +
++	nvd0_disp = (device->chipset >= 0xd0 && in->has_disp && !in->is_muxless);
 +	gf100_ddr3_build_script(in, s, &new_200, &new_808);
 +	kfree(in);
 +
@@ -2545,14 +2548,29 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 -	 * is a no-op on the post-54 form, which is exactly NVIDIA's block 61. */
 -	return gf100_ram_q600_run(ram, 1, 800000, Q600_MPLL800);
 +
++	/* GF119 (NVD0) active-display bracket observed in NVIDIA 390.157
++	 * mmiotrace (Sony VAIO GF119M): set 0x610700[0] and 0x625008 = 0x2
++	 * across the PMU MCLK switch, then restore both on completion. */
++	if (nvd0_disp) {
++		save_610700 = nvkm_rd32(device, 0x610700);
++		nvkm_wr32(device, 0x610700, save_610700 | 0x00000001U);
++		save_625008 = nvkm_rd32(device, 0x625008);
++		nvkm_wr32(device, 0x625008, 0x00000002U);
++	}
++
 +	ret = gf100_ram_fexec_run(ram, s->buf, s->nwords, 1, freq,
 +				  has_refpll);
++
++	if (nvd0_disp) {
++		nvkm_wr32(device, 0x625008, save_625008);
++		nvkm_wr32(device, 0x610700, save_610700);
++	}
 +	kfree(s);
 +	return ret;
  }
  
  static int
-@@ -815,62 +1650,78 @@
+@@ -815,62 +1668,78 @@
  {
  	struct nvkm_subdev *subdev = &ram->base.fb->subdev;
  	struct nvkm_device *device = subdev->device;
@@ -2669,7 +2687,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  }
  
  int
-@@ -1438,25 +2289,6 @@
+@@ -1438,25 +2307,6 @@
  		return ret;
  	}
  
