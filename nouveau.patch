@@ -11110,3 +11110,27 @@ diff -ruN a/nvkm/subdev/volt/base.c b/nvkm/subdev/volt/base.c
 +	return nvkm_boolopt(device->cfgopt, "NvDynClkGov",
 +			    device->card_type != NV_C0);
 +}
+diff --git a/nouveau_drm.c b/nouveau_drm.c
+--- a/nouveau_drm.c
++++ b/nouveau_drm.c
+@@ -392,6 +392,7 @@ static void
+ nouveau_accel_ce_init(struct nouveau_drm *drm)
+ {
+ 	struct nvif_device *device = &drm->client.device;
++	bool priv;
+ 	u64 runm;
+ 	int ret = 0;
+ 
+@@ -404,7 +405,11 @@ nouveau_accel_ce_init(struct nouveau_drm *drm)
+ 		return;
+ 	}
+ 
+-	ret = nouveau_channel_new(&drm->client, true, runm, NvDmaFB, NvDmaTT, &drm->cechan);
++	/* priv copy engine only works on kepler and newer. */
++	priv = device->info.family >= NV_DEVICE_INFO_V0_KEPLER;
++
++	ret = nouveau_channel_new(&drm->client, priv, runm, NvDmaFB, NvDmaTT,
++				  &drm->cechan);
+ 	if (ret)
+ 		NV_ERROR(drm, "failed to create ce channel, %d\n", ret);
+ }

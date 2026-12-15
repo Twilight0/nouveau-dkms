@@ -33,3 +33,4 @@
 0041-drm-nouveau-ucopy-ownership.patch
 0042-drm-nouveau-bind-op-array.patch
 0043-drm-nouveau-dynclk-governor.patch
+0044-drm-nouveau-ce-channel-priv.patch
