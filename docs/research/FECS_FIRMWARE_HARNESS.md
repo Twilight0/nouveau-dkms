@@ -1,11 +1,17 @@
 # Custom FECS/GPC Firmware Harness (Maxwell 1)
 
 Status: FECS toolchain and command dispatch verified on `GM108` (`GeForce 940M`,
-`10de:1347`) with `nouveau-dkms` `3.1.1` on `7.3.8-1-cachyos`.
+`10de:1347`) with `nouveau-dkms` `3.1.1` on `7.3.8-1-cachyos`.  The HUB image
+with the pipeline halt of `0046` (§8) runs on the hardware (boot, context
+switches, NVK rendering).  The idle halt and resume commands are verified:
+`0x04` answers `1` in `CC_SCRATCH[1]` and `0x05` answers `1` with no error or
+IRQ, with NVK rendering cleanly; the reset-path and under-load steps are
+unverified.
 
 This note records how the in-kernel `PGRAPH` HUB/GPC Falcon blobs are rebuilt,
-how the host talks to the FECS, and why a custom FECS does **not** unlock the
-ZCULL context-switch size.
+how the host talks to the FECS, why a custom FECS does **not** unlock the
+ZCULL context-switch size, and how the proprietary driver's own Falcon
+firmware can be read from an `mmiotrace`.
 
 ---
 
@@ -13,7 +19,7 @@ ZCULL context-switch size.
 
 The kernel ships pre-assembled `nvkm/engine/gr/fuc/*.fuc5.h` blobs; the
 `.fuc`/`.fuc3`/`.fuc5` sources are not part of the build.  The current
-envytools frontend is `envyas` (CMake build under `scratch/envytools`), and it
+envytools frontend is `envyas` (CMake build), and it
 has no preprocessor.  The nouveau sources rely on:
 
 - `#define`/`#include`/`#if` (`macros.fuc`, `os.h`);
@@ -62,6 +68,8 @@ Internal `hub.fuc` main-loop commands:
 | `0x0001` | `ctx_chan($r15)` — select current channel |
 | `0x0002` | `ctx_xfer` — save current channel context |
 | `0x4001` | automatic context switch (`CHAN_ADDR` → `CHAN_NEXT`) |
+| `0x0004` | `ctx_halt` — halt the pipeline, answers in `CC_SCRATCH[1]` (`0046`, §8) |
+| `0x0005` | `ctx_resume` — release the pause (`0046`, §8) |
 | other | `error((cmd << 16) | E_BAD_COMMAND)` |
 
 `CC_SCRATCH[0]` (`0x409800`) carries the HUB-init ready bit (`31`), and
@@ -84,11 +92,11 @@ dmesg:  gr: FECS ucode error 1441793
 Useful probes:
 
 ```bash
-sudo scratch/fecs-poke 0x16          # stock: rejected with 0x00160001
-sudo scratch/fecs-poke 0x7e 0x1234  # custom echo: returns 0x1234
+sudo fecs-poke 0x16          # stock: rejected with 0x00160001
+sudo fecs-poke 0x7e 0x1234  # custom echo: returns 0x1234
 ```
 
-`scratch/fecs-poke.c` maps BAR0 through `/dev/mem` (needs
+The `fecs-poke` helper maps BAR0 through `/dev/mem` (needs
 `iomem=relaxed`), writes the method/argument, and dumps the scratch registers.
 Do not run it while the NVIDIA driver owns the device.
 
@@ -225,16 +233,231 @@ raises a host-visible event instead of hanging silently.  Turning that event
 into automatic engine recovery still needs a kernel-side action (mark the
 runlist wedged and reset), tracked in `WEDGED_RUNLIST_HANG.md`.
 
-Remaining firmware projects:
-
-1. **ELPG / power gating** — the `0x30`/`0x31`/`0x32` reglist bind methods are
-   currently external-FECS only and gated behind `if (0)` because they need PMU
-   cooperation.  This is a PMU project more than a FECS one.
-2. **Pipeline halt / ctxsw pause** (`0x04`, `0x38`, `0x39`) — the internal path
-   skips `gf100_gr_fecs_halt_pipeline()`; implementing it could make GR reset
-   safer, but the current reset path works without it.
+The two firmware projects that were open after the watchdog are closed, one
+way or the other: the pipeline halt is implemented (§8), and ELPG is
+something the proprietary driver does not do on this board (§9).  How
+both were determined is in §7.
 
 The highest-value unsigned-Falcon target on Maxwell 1 is the **PMU**, not the
 FECS: `nvkm/subdev/pmu/gm107.c` loads the in-kernel `gk208.fuc5.h` blob, and
 the same `tools/build-fuc.sh` toolchain assembles it.  That is where PLL and
 memory reclocking live (see the Maxwell 1 row in `docs/TODO.md`).
+
+---
+
+## 6. Performance: what firmware can and cannot buy
+
+Firmware on this board is **not** a frame-rate lever.  Under NVK load the
+GM108 already runs at its ceilings (`1176 MHz` GPC, `1001 MHz` memory, PCIe
+Gen3) and reports `93..97 %` busy from the `PPWR` counters, so there is no
+clock, link or sequencing slack for a custom FECS or PMU program to recover.
+The stock PMU MEMX sequencer already drives every memory transition, and the
+host-side context image matches NVIDIA's (icmd table 845/845).
+
+What firmware work is still good for: recovery (the watchdog above and the
+pipeline halt in §8) and context-switch latency.
+
+The measured gap to NVIDIA is in fill and texture throughput, and the one
+kernel-side difference the audit found is host C, not firmware: the RM's
+second-pass GR init, ported as opt-in `config=NvMaxwell1GrTuning` in `0045`.  See
+[`GM108_GR_RM580_AUDIT.md`](GM108_GR_RM580_AUDIT.md).
+
+---
+
+## 7. Reading NVIDIA's own Falcon firmware from an `mmiotrace`
+
+The proprietary driver uploads its FECS and GPCCS as plain words through the
+falcon's memory ports, so an `mmiotrace` of its init contains both programs
+verbatim.  From the GM108 capture (`2026-12-09`, BAR0 at `0xd3000000`):
+
+| Image | Port | Words | Trace time |
+| :--- | :--- | :--- | :--- |
+| FECS code | `0x409184` | 4160 | `13.955 s` |
+| FECS data | `0x4091c4` | 485 | `13.952 s` |
+| GPCCS code | `0x41a184` | 2432 | `13.930 s` |
+| GPCCS data | `0x41a1c4` | 511 | `13.926 s` |
+
+Both disassemble completely, with no unknown instruction, using the same ISA
+the in-tree blobs are built with:
+
+```bash
+awk '$1=="W" && strtonum($5) == 0xd3409184 { printf "%08x\n", strtonum($6) }' \
+    mmiotrace.raw > fecs.hex
+envydis -m fuc -V fuc5 -w -n fecs.hex
+```
+
+`-w` is required: without it `envydis` reads its input one byte per word.
+The data section of both images begins with an ASCII build date.
+
+Registers appear as Falcon I/O addresses,
+`((offset & 0xffc) << 6) | (index << 2)` with the offset taken inside the
+falcon's own `0x409000` or `0x41a000` window.  `mov $r9 0x30700;
+iowr I[$r9]` is therefore a write to `NV_PGRAPH_FECS_INTR_UP_SET`
+(`0x409c1c`).  The names used below come from `macros.fuc` and from envytools'
+`rnndb/graph/gf100_pgraph/ctxctl.xml`.
+
+How the `580.196.07` FECS handles host commands (command in `$r10`, argument
+in `$r11`):
+
+- The interrupt handler reads `FIFO_CMD`/`FIFO_DATA`, acks the FIFO and hands
+  the pair to a dispatcher.
+- The dispatcher sorts commands into three 8-entry ring buffers with the same
+  layout as the in-tree `queue_put`/`queue_get`: a general one, one for
+  `0x04`, `0x05`, `0x07`, `0x38`, `0x39`, and one for `0x10002`.
+- The main loop sleeps until one of the three is non-empty, then services
+  each in turn.
+- Control commands answer in `CC_SCRATCH[1]`: `1` success, `2` failure.  That
+  is what the host helper `gf100_gr_fecs_ctrl_ctxsw()` polls; it was written
+  for this firmware.
+
+`HALT_PIPELINE` (`0x04`), as decoded:
+
+1. write `0x100` to `0x400144`, acknowledging a PGRAPH interrupt bit;
+2. send command `4` to every GPC (see below);
+3. wait for `SIGNAL` bit 14;
+4. set `0x12` in `0x404170` and wait for its bit 4 to clear;
+5. if `0x40988c` bit 4 is clear, done: the engine is already quiet;
+6. otherwise request a pause and keep power and enables: `RED_SWITCH`
+   (`0x409614`) `|= 0x771`, `GPC_BROADCAST.GPCCS RED_SWITCH` (`0x41a614`)
+   `|= 0xa22`, ROP broadcast (`0x408a10`) `|= 0x444`;
+7. write `PAUSE` (`8`) to `ENGINE_TRIGGER` (`0x409c08`);
+8. wait for `SIGNAL` bit 15 and then bit 8, each for at most as many polls as
+   the argument says (the host passes `0xffffffff`);
+9. set `0x11` in `0x404170` and wait for bit 4 to clear;
+10. disarm `CC_WATCHDOG`, set the firmware's halted flag and return the poll
+    count.  The caller reports `2` when the count equals the argument.
+
+On the GPC side command `4` makes each GPCCS poll a per-TPC status register
+until bit 30 is set, wait for its own `SIGNAL` bit 14, set its bit in the
+HUB's `BAR_SET` (`0x409418`), disarm its watchdog and set its halted flag.
+Command `5` is ignored there.
+
+`RESUME` (`0x05`) sends command `5` to the GPCs and clears the halted flag.
+It leaves the pause bits alone: the next context load rewrites all three
+registers, which the in-tree `ctx_redswitch()` does as well.
+
+`0x38`/`0x39` set and clear a flag that keeps the FECS from taking context
+switches (after saving the current context, when one is loaded).  nouveau
+only calls them from the GP100 MMU-fault path, so Maxwell 1 never needs them.
+
+---
+
+## 8. Implemented, running on the hardware, halt not sent yet: pipeline halt (`0046`)
+
+With the in-tree firmware `gf100_gr_reset()` used to skip the halt: disable
+the engine, `fini()` — which stops the Falcon wherever it is — and reset.
+`patches/0046-drm-nouveau-maxwell1-fecs-halt-pipeline.patch` gives the
+Maxwell 1 HUB firmware the two commands.
+
+Firmware (`hub.fuc`, under `NVKM_FECS_PIPELINE_HALT`, defined only by
+`hubgm107.fuc5`):
+
+- command `0x0004` → `ctx_halt`: trigger `IDLE` and wait for
+  `ENGINE_STATUS.IDLE_BUSY` to clear; set `0x12` in `0x404170` and wait for
+  bit 4.  If `UNK86C` (`0x40988c`) bit 4 is clear, answer `1`.  Otherwise set
+  the same three masks as the NVIDIA firmware, trigger `PAUSE`, finish the
+  `0x404170` handshake with `0x11` and answer `1`.
+- command `0x0005` → `ctx_resume`: clear the three pause bits and answer `1`.
+- Every wait is bounded: `0x400000` polls for the idle wait and `0x100000`
+  for each handshake.  A wait that runs out answers `2`.  Only the last one
+  runs after the pause has been requested.
+
+Not reproduced, because they need NVIDIA's GPC firmware: the GPC broadcast
+and the TPC idle polls behind it, the `SIGNAL` bit 14 and 15 waits, and the
+PGRAPH interrupt acknowledge.
+
+Host: `config=NvFecsHaltPipeline=true` makes `gf100_gr_fecs_halt_pipeline()`
+send `0x04` on the in-tree firmware as well.  Only the Maxwell 1 function
+table sets `fecs.halt_pipeline`, so on the other generations the option is
+ignored.  The name is generic on purpose: the host path is the same one the
+external-firmware path uses on every generation, and an in-tree firmware of
+another generation that learns the two commands enables the option by setting
+that member.  A halt the firmware cannot complete is logged as a warning and
+the reset proceeds; a completed one logs `gr: pipeline halted for reset`.
+
+Verified:
+
+- the data section is unchanged, the other GM107 blobs still build
+  byte-identically, and `hubgk208`, built from the same `hub.fuc`, is
+  unchanged;
+- `tools/fuc-equiv.py` on the old and new listing: 26 of 27 functions are
+  identical modulo relocation, the 27th gained the 8-instruction dispatch and
+  nothing else, and the only additions are `ctx_halt` (65 instructions) and
+  `ctx_resume` (24);
+- the module builds with Clang on `7.3.8` and GCC on `6.18.67`.
+
+Hardware: the image with `NvFecsHaltPipeline=true` passes three GR
+initialisations and the NVK tests in
+[`GM108_BOOT_ANOMALIES_RCA.md`](GM108_BOOT_ANOMALIES_RCA.md) §1 without a
+watchdog timeout or a reset, proving the dispatch loop and the context
+switches.  The idle poke (step 1) exercises both commands: `0x04 0xffffffff`
+changes `CC_SCRATCH[1]` from `0x00014b00` to `1` with `CC_SCRATCH[5]` clear,
+`0x05` leaves `1` in `CC_SCRATCH[1]` and `0` in `CC_SCRATCH[5]`, FECS IRQ
+status stays `0`, and an NVK `vk-gr-stress64` run produces its normal hash.
+The under-load poke (step 3) also passes: `0x04` and `0x05` keep
+`CC_SCRATCH[5]` clear and FECS IRQ at `0`, a 600-frame `vk-gr-stress64`
+workload finishes cleanly at its normal FPS and hash, and no GR fault, reset
+or watchdog timeout appears.  The fault-injection reset (step 2) recovers
+the GPU, but the halt itself times out (`pipeline halt failed (-110),
+resetting anyway`) because the injected stuck `ctx_load` keeps FECS from
+answering.  `gf100_gr_fecs_ctrl_ctxsw()` takes a `warn` flag and the in-tree
+halt path passes `false`, so the recoverable timeout logs only the single
+`nvkm_warn` line with no `dev_WARN` stack; the reset completes, the NVK
+smoke test passes (`1793.3 passes/s`), and the success path
+(`gr: pipeline halted for reset`) is unverified.
+
+After a halt the engine is meant to be reset.  A context load clears the
+pause bits too, so a later channel switch resumes it; whether `0x05` alone
+lets work continue without a switch is unknown.
+
+Testing it, least risky first:
+
+1. **Verified, GPU idle:** `sudo fecs-poke 0x04 0xffffffff` leaves `1` in
+   `scratch[1]` of the `after:` dump (`scratch[5]` clear, engine status `0`),
+   and `sudo fecs-poke 0x05` leaves `1` as well; no error, no FECS IRQ, and
+   an NVK run matches its normal readback hash.
+2. **Fault injection: recovery works with halt failure.** Injected
+   `0x01 0xdeadbeef` gives `UNBOUND_INST_BLOCK`, `FECS watchdog timeout
+   (ctxsw stage 0x4 chan deadbeef)`, `watchdog recovery - resetting stuck
+   engine`, and `gr: pipeline halt failed (-110), resetting anyway`, then a
+   clean GR reset (with tuning re-applied when the option is on) and a
+   `1793.3 passes/s` NVK smoke test.  There is no `WARNING:`/stack dump:
+   the in-tree halt path passes `warn=false` to `gf100_gr_fecs_ctrl_ctxsw()`.
+   The `pipeline halted for reset` success path is unverified.
+3. **Verified under load:** with `vk-gr-stress64 dynamic` running,
+   `0x04 0xffffffff` and `0x05` leave `CC_SCRATCH[5]` clear (`0`), FECS IRQ
+   `0`, trace stage `0x0a`; the 600-frame workload finishes with `rc=0` at
+   `78.8 fps` and its normal hash, with no new dmesg lines.
+
+---
+
+## 9. ELPG: the proprietary driver does not use it on this board
+
+Engine-level power gating needs the FECS reglist mechanism:
+`gf100_gr_fecs_elpg_bind()` sends `0x30`, `0x31` and `0x32` to bind the
+register lists that are saved before the engine loses power.  Upstream
+disables the call and notes that the RM enabled ELPG on Kepler and Turing but
+on none of the GPUs in between, as decided by PCI ID.
+
+The GM108 capture agrees:
+
+- the RM sent six FECS methods in total: `0x21`, `0x10`, `0x16`, `0x25` at
+  init and `0x03`, `0x09` when the first channel was set up.  No reglist bind.
+- the host touched the PMU only while bringing the driver up: 2552 writes in
+  BAR0 `0x10a000..0x10afff` at `13 s` (the firmware upload among them), 22 at
+  `15 s` (data-memory addressing for reads, no message) and 108 at `17 s`
+  (two short messages, one carrying an ASCII board identification:
+  `1347-655-A2`, a VBIOS-style version string, the PCI IDs and four hash
+  words).  Nothing between `17.63 s` and the end of the capture at `19.63 s`.
+- the proprietary modules hold only registry keys for it, never a symbol
+  name: `470.256.02` has `RMElpg`, `RMElpgStateOnInit`, `RmAelpgExpIdleMask`
+  and `RmBug3530097GrElpg`; `390.157` the first two, `RmAelpgExpIdleMask` and
+  `RMElpgThresholdMs`; the traced `580.196.07` only `RMElpg` and
+  `RMElpgStateOnInit`.
+- envytools' database names the per-block `ELPG0`/`ELPG1` registers and not a
+  single bit of them.
+
+There is no sequence to port.  Doing it anyway would mean writing reglist
+save and restore into both Falcon programs, inventing the PMU gating script,
+and finding the host-to-PMU protocol by experiment on hardware that may not
+support it.  Not attempted.

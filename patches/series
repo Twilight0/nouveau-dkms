@@ -34,3 +34,9 @@
 0042-drm-nouveau-bind-op-array.patch
 0043-drm-nouveau-dynclk-governor.patch
 0044-drm-nouveau-maxwell1-fecs-ctxsw-watchdog.patch
+# Maxwell 1: RM 580.196.07 GM108 second-pass GR tuning (opt-in NvMaxwell1GrTuning)
+0045-drm-nouveau-maxwell1-gr-tuning.patch
+# Maxwell 1: in-tree FECS HALT_PIPELINE / RESUME commands, opt-in halt before GR reset (NvFecsHaltPipeline)
+0046-drm-nouveau-maxwell1-fecs-halt-pipeline.patch
+# Maxwell 1: GM108 does not answer 0x619444 and the legacy VGA CRTC port, skip the reads that raise PRIVRING faults
+0050-drm-nouveau-maxwell1-gm108-privring-read-faults.patch

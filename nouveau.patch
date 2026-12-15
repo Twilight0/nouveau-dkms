@@ -10439,7 +10439,7 @@ diff -ruN a/nvkm/subdev/clk/gk104.c b/nvkm/subdev/clk/gk104.c
  
 diff -ruN a/include/nvkm/subdev/volt.h b/include/nvkm/subdev/volt.h
 --- a/include/nvkm/subdev/volt.h	2026-06-12 03:33:26.000000000 +0530
-+++ b/include/nvkm/subdev/volt.h	2026-12-13 15:45:50.674372742 +0530
++++ b/include/nvkm/subdev/volt.h	2026-12-15 03:05:38.158199375 +0530
 @@ -35,6 +35,7 @@
  int nvkm_volt_get(struct nvkm_volt *);
  int nvkm_volt_set_id(struct nvkm_volt *, u8 id, u8 min_id, u8 temp,
@@ -10449,8 +10449,8 @@ diff -ruN a/include/nvkm/subdev/volt.h b/include/nvkm/subdev/volt.h
  int nv40_volt_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_volt **);
  int gf100_volt_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_volt **);
 diff -ruN a/nouveau_drm.c b/nouveau_drm.c
---- a/nouveau_drm.c	2026-12-13 15:43:31.251324859 +0530
-+++ b/nouveau_drm.c	2026-12-13 15:45:15.530216459 +0530
+--- a/nouveau_drm.c	2026-12-15 03:05:38.135045533 +0530
++++ b/nouveau_drm.c	2026-12-15 03:05:54.912953133 +0530
 @@ -24,9 +24,11 @@
  
  #include <linux/aperture.h>
@@ -10518,7 +10518,7 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
  /* Slot order of nouveau_hw_busy_sample() */
  enum {
  	NOUVEAU_BUSY_GR = 0,
-@@ -1040,12 +1072,394 @@
+@@ -1040,12 +1072,402 @@
  	drm->sysfs_telemetry_registered = false;
  }
  
@@ -10889,10 +10889,18 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
 +		ret = nvkm_clk_ustate(clk, target, 0);
 +
 +	if (ret < 0) {
-+		NV_WARN(drm, "dynclk: pstate %02x failed: %d\n", target, ret);
++		/* The poll retries while the target differs from the applied
++		 * state, so a persistent failure must not warn on every poll.
++		 */
++		if (drm->dynclk_warn_pstate != target) {
++			NV_WARN(drm, "dynclk: pstate %02x failed: %d\n",
++				target, ret);
++			drm->dynclk_warn_pstate = target;
++		}
 +		goto arm;
 +	}
 +	WRITE_ONCE(drm->dynclk_pstate, target);
++	drm->dynclk_warn_pstate = -1;
 +
 +arm:
 +	pm_runtime_mark_last_busy(dev);
@@ -10913,7 +10921,7 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
  	if (nouveau_pmops_runtime()) {
  		pm_runtime_get_sync(dev->dev);
  		pm_runtime_forbid(dev->dev);
-@@ -1109,6 +1523,8 @@
+@@ -1109,6 +1531,8 @@
  	INIT_LIST_HEAD(&drm->clients);
  	mutex_init(&drm->clients_lock);
  	spin_lock_init(&drm->tile.lock);
@@ -10922,11 +10930,12 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
  
  	/* workaround an odd issue on nvc1 by disabling the device's
  	 * nosnoop capability.  hopefully won't cause issues until a
-@@ -1143,6 +1559,17 @@
+@@ -1143,6 +1567,18 @@
  	nouveau_hwmon_init(dev);
  	nouveau_telemetry_init(dev);
  
 +	drm->dynclk_pstate = -1;
++	drm->dynclk_warn_pstate = -1;
 +	drm->dynclk_idle_since = 0;
 +	drm->dynclk_boost_until = 0;
 +	drm->dynclk_thermal = false;
@@ -10940,7 +10949,7 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
  	nouveau_svm_init(drm);
  	nouveau_dmem_init(drm);
  	nouveau_led_init(dev);
-@@ -1510,6 +1937,9 @@
+@@ -1510,6 +1946,9 @@
  	    drm->dev->switch_power_state == DRM_SWITCH_POWER_DYNAMIC_OFF)
  		return 0;
  
@@ -10950,7 +10959,7 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
  	ret = nouveau_do_suspend(drm, false);
  	if (ret)
  		return ret;
-@@ -1544,6 +1974,12 @@
+@@ -1544,6 +1983,12 @@
  	/* Monitors may have been connected / disconnected during suspend */
  	nouveau_display_hpd_resume(drm);
  
@@ -10963,7 +10972,7 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
  	return ret;
  }
  
-@@ -1591,6 +2027,9 @@
+@@ -1591,6 +2036,9 @@
  		return -EBUSY;
  	}
  
@@ -10973,7 +10982,7 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
  	nouveau_switcheroo_optimus_dsm();
  	ret = nouveau_do_suspend(drm, true);
  	pci_save_state(pdev);
-@@ -1634,6 +2073,10 @@
+@@ -1634,6 +2082,10 @@
  	/* Monitors may have been connected / disconnected during suspend */
  	nouveau_display_hpd_resume(drm);
  
@@ -10985,8 +10994,8 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
  }
  
 diff -ruN a/nouveau_drv.h b/nouveau_drv.h
---- a/nouveau_drv.h	2026-12-13 15:43:31.244548855 +0530
-+++ b/nouveau_drv.h	2026-12-13 15:45:30.511276991 +0530
+--- a/nouveau_drv.h	2026-12-15 03:05:38.102910361 +0530
++++ b/nouveau_drv.h	2026-12-15 03:05:47.852926118 +0530
 @@ -38,6 +38,7 @@
   */
  
@@ -10995,7 +11004,7 @@ diff -ruN a/nouveau_drv.h b/nouveau_drv.h
  
  #include <nvif/client.h>
  #include <nvif/device.h>
-@@ -303,6 +304,17 @@
+@@ -340,6 +341,18 @@
  	u8 hw_busy_last_pct[4];
  	bool hw_busy_primed;
  
@@ -11003,6 +11012,7 @@ diff -ruN a/nouveau_drv.h b/nouveau_drv.h
 +	struct delayed_work clk_resume_work;
 +	struct delayed_work dynclk_work;
 +	int dynclk_pstate;		/* requested state, -1 = none yet */
++	int dynclk_warn_pstate;		/* failed target, -1 = none */
 +	unsigned long dynclk_idle_since;/* jiffies of first idle poll, 0 = busy */
 +	unsigned long dynclk_boost_until;/* jiffies until proactive boost ends */
 +	bool dynclk_thermal;
@@ -11013,7 +11023,7 @@ diff -ruN a/nouveau_drv.h b/nouveau_drv.h
  	/* led management */
  	struct nouveau_led *led;
  
-@@ -335,6 +347,7 @@
+@@ -372,6 +385,7 @@
  int nouveau_pmops_suspend(struct device *);
  int nouveau_pmops_resume(struct device *);
  bool nouveau_pmops_runtime(void);
@@ -11022,8 +11032,8 @@ diff -ruN a/nouveau_drv.h b/nouveau_drv.h
  #include <nvkm/core/tegra.h>
  
 diff -ruN a/nouveau_exec.c b/nouveau_exec.c
---- a/nouveau_exec.c	2026-12-13 15:43:31.253602346 +0530
-+++ b/nouveau_exec.c	2026-12-13 15:45:30.511276991 +0530
+--- a/nouveau_exec.c	2026-12-15 03:05:38.143916891 +0530
++++ b/nouveau_exec.c	2026-12-15 03:05:38.158871963 +0530
 @@ -380,6 +380,11 @@
  	if (unlikely(atomic_read(&chan->killed)))
  		return nouveau_abi16_put(abi16, -ENODEV);
@@ -11037,9 +11047,9 @@ diff -ruN a/nouveau_exec.c b/nouveau_exec.c
  		return nouveau_abi16_put(abi16, -ENOSYS);
  
 diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
---- a/nvkm/subdev/clk/base.c	2026-12-13 15:43:31.251582140 +0530
-+++ b/nvkm/subdev/clk/base.c	2026-12-13 15:45:55.340397117 +0530
-@@ -102,6 +102,18 @@
+--- a/nvkm/subdev/clk/base.c	2026-12-15 03:05:38.135238299 +0530
++++ b/nvkm/subdev/clk/base.c	2026-12-15 03:05:38.158999037 +0530
+@@ -104,6 +104,18 @@
  	if (!volt)
  		return true;
  
@@ -11059,8 +11069,8 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  	if (voltage < 0)
  		return false;
 diff -ruN a/nvkm/subdev/volt/base.c b/nvkm/subdev/volt/base.c
---- a/nvkm/subdev/volt/base.c	2026-06-12 03:33:26.000000000 +0530
-+++ b/nvkm/subdev/volt/base.c	2026-12-13 15:47:40.442005382 +0530
+--- a/nvkm/subdev/volt/base.c	2026-12-15 03:05:37.979671256 +0530
++++ b/nvkm/subdev/volt/base.c	2026-12-15 03:05:38.159151948 +0530
 @@ -23,6 +23,8 @@
   */
  #include "priv.h"
@@ -11070,7 +11080,7 @@ diff -ruN a/nvkm/subdev/volt/base.c b/nvkm/subdev/volt/base.c
  #include <subdev/bios.h>
  #include <subdev/bios/vmap.h>
  #include <subdev/bios/volt.h>
-@@ -167,7 +169,20 @@
+@@ -178,7 +180,20 @@
  
  	ret = nvkm_volt_map(volt, id, temp);
  	if (ret >= 0) {
@@ -11092,7 +11102,7 @@ diff -ruN a/nvkm/subdev/volt/base.c b/nvkm/subdev/volt/base.c
  		if (!condition || prev < 0 ||
  		    (condition < 0 && ret < prev) ||
  		    (condition > 0 && ret > prev)) {
-@@ -326,3 +341,22 @@
+@@ -337,3 +352,22 @@
  	nvkm_volt_ctor(func, device, type, inst, *pvolt);
  	return 0;
  }
@@ -11721,3 +11731,1218 @@ diff -ruN a/nvkm/engine/gr/gf100.h b/nvkm/engine/gr/gf100.h
  	/*
  	 * Used if the register packs are loaded from NVIDIA fw instead of
  	 * using hardcoded arrays. To be allocated with vzalloc().
+diff -ruN a/nvkm/engine/gr/ctxgm107.c b/nvkm/engine/gr/ctxgm107.c
+--- a/nvkm/engine/gr/ctxgm107.c	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/engine/gr/ctxgm107.c	2026-12-15 05:55:27.882460311 +0530
+@@ -23,6 +23,7 @@
+  */
+ #include "ctxgf100.h"
+ 
++#include <core/option.h>
+ #include <subdev/fb.h>
+ #include <subdev/mc.h>
+ 
+@@ -940,10 +941,22 @@
+ 	gf100_grctx_patch_wr32(chan, 0x419c2c, 0x10000000 | addr >> 12);
+ }
+ 
++static bool
++gm107_grctx_tuning_enabled(struct gf100_gr *gr)
++{
++	struct nvkm_device *device = gr->base.engine.subdev.device;
++
++	return nvkm_boolopt(device->cfgopt, "NvMaxwell1GrTuning", false) &&
++	       device->chipset == 0x118 && gr->gpc_nr == 1 &&
++	       gr->tpc_total == 3 && gr->tpc_nr[0] == 3;
++}
++
+ static void
+ gm107_grctx_generate_r406500(struct gf100_gr *gr)
+ {
+-	nvkm_wr32(gr->base.engine.subdev.device, 0x406500, 0x00000001);
++	struct nvkm_device *device = gr->base.engine.subdev.device;
++
++	nvkm_wr32(device, 0x406500, gm107_grctx_tuning_enabled(gr) ? 0 : 1);
+ }
+ 
+ void
+@@ -955,6 +968,63 @@
+ 	nvkm_wr32(device, TPC_UNIT(gpc, tpc, 0x088), sm);
+ }
+ 
++/*
++ * The RM 580.196.07 writes its alpha/beta table for the traced GM108 (one
++ * GPC, three TPCs) as all three TPCs to alpha for slots 0..21 and to beta
++ * for slots 22..31.  The generic gk104 generator keeps the two-PPC split
++ * instead: the PPC0 TPCs to alpha, the PPC1 TPCs to beta, swapped from
++ * slot 22 on.  Every other geometry keeps the generic table.
++ */
++static void
++gm107_grctx_generate_alpha_beta_tables(struct gf100_gr *gr)
++{
++	struct nvkm_device *device = gr->base.engine.subdev.device;
++	int i;
++
++	if (!gm107_grctx_tuning_enabled(gr)) {
++		gk104_grctx_generate_alpha_beta_tables(gr);
++		return;
++	}
++
++	for (i = 0; i < 32; i++) {
++		nvkm_wr32(device, 0x406800 + (i * 0x20), i < 22 ? 0x7 : 0x0);
++		nvkm_wr32(device, 0x406c00 + (i * 0x20), i < 22 ? 0x0 : 0x7);
++	}
++}
++
++/*
++ * RM 580.196.07 tile/ROP mapping second pass for the traced GM108
++ * geometry (one GPC, three TPCs).  The generic gf117 generator produces
++ * the same map for this geometry; the explicit RM table keeps it behind
++ * the tuning option and geometry gate.
++ */
++static void
++gm107_grctx_generate_rop_mapping(struct gf100_gr *gr)
++{
++	static const u32 map[6] = {
++		0x0e738000, 0x0e739ce7, 0x0e739ce7,
++		0x0e739ce7, 0x0e739ce7, 0x000000e7,
++	};
++	struct nvkm_device *device = gr->base.engine.subdev.device;
++	int i;
++
++	if (!gm107_grctx_tuning_enabled(gr)) {
++		gf117_grctx_generate_rop_mapping(gr);
++		return;
++	}
++
++	nvkm_wr32(device, 0x418bb8, 0x00000302);
++	for (i = 0; i < 6; i++)
++		nvkm_wr32(device, 0x418b08 + (i * 4), map[i]);
++	nvkm_wr32(device, 0x41bfd0, 0x08780302);
++	nvkm_wr32(device, 0x41bfe4, 0x11044110);
++	for (i = 0; i < 6; i++)
++		nvkm_wr32(device, 0x41bf00 + (i * 4), map[i]);
++	nvkm_wr32(device, 0x4078bc, 0x00000302);
++	for (i = 0; i < 6; i++)
++		nvkm_wr32(device, 0x40780c + (i * 4), map[i]);
++}
++
+ const struct gf100_grctx_func
+ gm107_grctx = {
+ 	.main  = gf100_grctx_generate_main,
+@@ -982,8 +1052,8 @@
+ 	.alpha_nr = 0x1000,
+ 	.sm_id = gm107_grctx_generate_sm_id,
+ 	.tpc_nr = gf100_grctx_generate_tpc_nr,
+-	.rop_mapping = gf117_grctx_generate_rop_mapping,
+-	.alpha_beta_tables = gk104_grctx_generate_alpha_beta_tables,
++	.rop_mapping = gm107_grctx_generate_rop_mapping,
++	.alpha_beta_tables = gm107_grctx_generate_alpha_beta_tables,
+ 	.dist_skip_table = gf117_grctx_generate_dist_skip_table,
+ 	.r406500 = gm107_grctx_generate_r406500,
+ 	.gpc_tpc_nr = gk104_grctx_generate_gpc_tpc_nr,
+diff -ruN a/nvkm/engine/gr/gf100.c b/nvkm/engine/gr/gf100.c
+--- a/nvkm/engine/gr/gf100.c	2026-12-15 05:55:09.414656923 +0530
++++ b/nvkm/engine/gr/gf100.c	2026-12-15 05:55:09.448759112 +0530
+@@ -2377,6 +2377,9 @@
+ 		gf100_gr_mmio(gr, gr->func->mmio);
+ 	}
+ 
++	if (gr->func->init_tuning_early)
++		gr->func->init_tuning_early(gr);
++
+ 	gf100_gr_wait_idle(gr);
+ 
+ 	if (gr->func->init_r405a14)
+@@ -2400,6 +2403,9 @@
+ 	if (gr->func->init_fs)
+ 		gr->func->init_fs(gr);
+ 
++	if (gr->func->init_tuning_late)
++		gr->func->init_tuning_late(gr);
++
+ 	nvkm_wr32(device, 0x400500, 0x00010001);
+ 
+ 	nvkm_wr32(device, 0x400100, 0xffffffff);
+diff -ruN a/nvkm/engine/gr/gf100.h b/nvkm/engine/gr/gf100.h
+--- a/nvkm/engine/gr/gf100.h	2026-12-15 05:55:09.415523522 +0530
++++ b/nvkm/engine/gr/gf100.h	2026-12-15 05:55:09.449054754 +0530
+@@ -158,6 +158,8 @@
+ 	void (*init_419bd8)(struct gf100_gr *);
+ 	void (*init_gpc_mmu)(struct gf100_gr *);
+ 	void (*init_r405a14)(struct gf100_gr *);
++	void (*init_tuning_early)(struct gf100_gr *);
++	void (*init_tuning_late)(struct gf100_gr *);
+ 	void (*init_bios)(struct gf100_gr *);
+ 	void (*init_vsc_stream_master)(struct gf100_gr *);
+ 	void (*init_zcull)(struct gf100_gr *);
+diff -ruN a/nvkm/engine/gr/gm107.c b/nvkm/engine/gr/gm107.c
+--- a/nvkm/engine/gr/gm107.c	2026-12-15 05:55:09.329841579 +0530
++++ b/nvkm/engine/gr/gm107.c	2026-12-15 05:55:27.882600066 +0530
+@@ -24,6 +24,7 @@
+ #include "gf100.h"
+ #include "ctxgf100.h"
+ 
++#include <core/option.h>
+ #include <subdev/bios.h>
+ #include <subdev/bios/bit.h>
+ #include <subdev/bios/init.h>
+@@ -306,6 +307,157 @@
+ 	nvkm_wr32(device, TPC_UNIT(gpc, tpc, 0x430), 0xc0000000);
+ }
+ 
++/*
++ * GM108 GR tuning from the 580.196.07 RM.
++ *
++ * gm107_gr_pack_mmio is the RM's base GR init script.  On the GM108 the RM
++ * follows it with a second pass over the TPC TEX/L1/SM, PE/PES, ZCULL and
++ * BE blocks: one group right after the base script, and one right before
++ * the engine is enabled.  Upstream never had this pass, so those registers
++ * keep their base values, mostly zero.
++ *
++ * The values are in trace order from a GM108 mmiotrace (2026-12-09) and
++ * are only known to be right for the traced part, one GPC with three TPCs.
++ * Addresses written more than once are tables behind a single register.
++ */
++static const u32
++gm107_gr_tuning_hash[] = {
++	0x0feef37a, 0x11111111, 0x24924911, 0x00000049, 0x00000000
++};
++
++static const u32
++gm107_gr_tuning_tex[] = {
++	0xb0800000, 0x00000003, 0x98000000, 0x00800000,
++	0x00000000, 0xc0850000, 0x2c0800a1, 0x00064000,
++	0x40500000, 0xc0000a00, 0x00580001, 0x00010600,
++	0x00088000, 0x0002801a
++};
++
++static const u32
++gm107_gr_tuning_l1c[] = {
++	0x000000a3, 0x00000014, 0x00600c00, 0x00000036, 0x04200000, 0x00000000
++};
++
++static const u32
++gm107_gr_tuning_sm[] = {
++	0x00000000, 0x00000000, 0x00000006, 0x0de0004b, 0x03e00000,
++	0x00000000, 0x00000000, 0x078000fa, 0x00000013, 0x00000000,
++	0x00000054, 0x0000c437, 0x00000000, 0x00000000, 0x0000004f
++};
++
++static void
++gm107_gr_tuning_table(struct nvkm_device *device, u32 addr,
++		      const u32 *tbl, unsigned int nr)
++{
++	while (nr--)
++		nvkm_wr32(device, addr, *tbl++);
++}
++
++static bool
++gm107_gr_tuning_enabled(struct gf100_gr *gr)
++{
++	struct nvkm_device *device = gr->base.engine.subdev.device;
++
++	if (!nvkm_boolopt(device->cfgopt, "NvMaxwell1GrTuning", false))
++		return false;
++
++	/* Only the traced configuration is known to be correct. */
++	return device->chipset == 0x118 && gr->gpc_nr == 1 && gr->tpc_nr[0] == 3;
++}
++
++static void
++gm107_gr_init_tuning_early(struct gf100_gr *gr)
++{
++	struct nvkm_device *device = gr->base.engine.subdev.device;
++	const unsigned int hash = ARRAY_SIZE(gm107_gr_tuning_hash);
++
++	if (!gm107_gr_tuning_enabled(gr))
++		return;
++
++	nvkm_info(&gr->base.engine.subdev, "applying RM 580.196.07 GR tuning\n");
++
++	/* SM */
++	nvkm_wr32(device, 0x419ed8, 0x80000f90);
++	gm107_gr_tuning_table(device, 0x419ee0, gm107_gr_tuning_hash, hash);
++
++	/* TEX */
++	gm107_gr_tuning_table(device, 0x419ad4, gm107_gr_tuning_hash, hash);
++	gm107_gr_tuning_table(device, 0x419ae4, gm107_gr_tuning_hash, hash);
++	nvkm_wr32(device, 0x419af0, 0xfc000f90);
++	gm107_gr_tuning_table(device, 0x419af4, gm107_gr_tuning_hash, hash);
++	gm107_gr_tuning_table(device, 0x419afc, gm107_gr_tuning_hash, hash);
++
++	/* The configuration check above pins the part to GPC 0 / PPC 0. */
++	nvkm_wr32(device, PPC_UNIT(0, 0, 0x018), 0x00000001);
++	nvkm_wr32(device, 0x418980, 0x00000210);
++	nvkm_wr32(device, 0x418984, 0x00000000);
++	nvkm_wr32(device, 0x418988, 0x00000000);
++	nvkm_wr32(device, 0x41898c, 0x00000000);
++	nvkm_wr32(device, GPC_UNIT(0, 0x914), 0x00000203);
++	nvkm_wr32(device, GPC_UNIT(0, 0x910), 0x00040003);
++	nvkm_wr32(device, GPC_UNIT(0, 0x918), 0x002aaaab);
++
++	/* PES, GPC, BE, SM */
++	nvkm_wr32(device, 0x41bfd4, 0x002aaaab);
++	nvkm_wr32(device, 0x4188ac, 0x00000001);
++	nvkm_wr32(device, 0x408850, 0x00000001);
++	nvkm_wr32(device, 0x408958, 0x00000031);
++	nvkm_wr32(device, 0x419f80, 0x80000000);
++}
++
++static void
++gm107_gr_init_tuning_late(struct gf100_gr *gr)
++{
++	struct nvkm_device *device = gr->base.engine.subdev.device;
++
++	if (!gm107_gr_tuning_enabled(gr))
++		return;
++
++	/* SM */
++	gm107_gr_tuning_table(device, 0x419f84, gm107_gr_tuning_sm,
++			      ARRAY_SIZE(gm107_gr_tuning_sm));
++	nvkm_wr32(device, 0x419f88, 0x80000000);
++	nvkm_wr32(device, 0x419f8c, 0x00000036);
++
++	/* TEX */
++	nvkm_wr32(device, 0x419aa8, 0x80000000);
++	gm107_gr_tuning_table(device, 0x419aac, gm107_gr_tuning_tex,
++			      ARRAY_SIZE(gm107_gr_tuning_tex));
++
++	/* BE */
++	nvkm_wr32(device, 0x40895c, 0x8001e400);
++	nvkm_wr32(device, 0x408960, 0x04706831);
++	nvkm_wr32(device, 0x408964, 0x00800c12);
++	nvkm_wr32(device, 0x408968, 0x00a01406);
++	nvkm_wr32(device, 0x40896c, 0x00010400);
++	nvkm_wr32(device, 0x408970, 0x0000001b);
++
++	/* PE */
++	nvkm_wr32(device, 0x419894, 0x01a03801);
++	nvkm_wr32(device, 0x419898, 0x02501808);
++	nvkm_wr32(device, 0x41989c, 0x00000000);
++	nvkm_wr32(device, 0x419804, 0x00000000);
++
++	/* PES */
++	nvkm_wr32(device, 0x41be3c, 0x01403000);
++	nvkm_wr32(device, 0x41be40, 0x0000000e);
++	nvkm_wr32(device, 0x41be44, 0x05008814);
++	nvkm_wr32(device, 0x41be48, 0x03500021);
++	nvkm_wr32(device, 0x41be4c, 0x0000002e);
++	nvkm_wr32(device, 0x41be00, 0x00000000);
++
++	/* L1 */
++	nvkm_wr32(device, 0x419ccc, 0x80000000);
++	gm107_gr_tuning_table(device, 0x419cd0, gm107_gr_tuning_l1c,
++			      ARRAY_SIZE(gm107_gr_tuning_l1c));
++
++	/* BE */
++	nvkm_wr32(device, 0x408878, 0x00000000);
++	nvkm_wr32(device, 0x40887c, 0x8000001c);
++	nvkm_wr32(device, 0x408880, 0x00000007);
++	nvkm_wr32(device, 0x408884, 0x00000000);
++}
++
+ static void
+ gm107_gr_init_bios_2(struct gf100_gr *gr)
+ {
+@@ -727,6 +879,8 @@
+ 	.init_rop_exceptions = gf100_gr_init_rop_exceptions,
+ 	.init_exception2 = gf100_gr_init_exception2,
+ 	.init_400054 = gm107_gr_init_400054,
++	.init_tuning_early = gm107_gr_init_tuning_early,
++	.init_tuning_late = gm107_gr_init_tuning_late,
+ 	.trap_mp = gf100_gr_trap_mp,
+ 	.mmio = gm107_gr_pack_mmio,
+ 	.fecs.ucode = &gm107_gr_fecs_ucode,
+diff -ruN a/nvkm/engine/gr/fuc/hubgm107.fuc5.h b/nvkm/engine/gr/fuc/hubgm107.fuc5.h
+--- a/nvkm/engine/gr/fuc/hubgm107.fuc5.h	2026-12-15 05:06:02.860020864 +0530
++++ b/nvkm/engine/gr/fuc/hubgm107.fuc5.h	2026-12-15 05:06:02.894704284 +0530
+@@ -441,7 +441,7 @@
+ 	0x020014fe,
+ 	0x12004002,
+ 	0xbd0002f6,
+-	0x05ca4104,
++	0x05e64104,
+ 	0xbd0010fe,
+ 	0x07004024,
+ 	0xbd0002f6,
+@@ -480,9 +480,9 @@
+ 	0x0001f601,
+ 	0x004104bd,
+ 	0x7e020f01,
+-	0x7e0006ad,
+-	0x0f0006bc,
+-	0x06fe7e10,
++	0x7e0006c9,
++	0x0f0006d8,
++	0x071a7e10,
+ 	0x000e9800,
+ 	0x7e010f98,
+ 	0x95000120,
+@@ -524,9 +524,9 @@
+ 	0x0040b700,
+ 	0x0132b680,
+ 	0x0fb41bf4,
+-	0x06fe7e00,
++	0x071a7e00,
+ 	0x7e000f00,
+-	0x800006ad,
++	0x800006c9,
+ 	0xf6020100,
+ 	0x04bd0001,
+ 	0x19f014bd,
+@@ -556,7 +556,7 @@
+ 	0x09f60237,
+ 	0xf404bd00,
+ 	0x31f40132,
+-	0x08e07e02,
++	0x0a237e02,
+ 	0xf094bd00,
+ 	0x00800799,
+ 	0x09f60217,
+@@ -565,8 +565,8 @@
+ 	0x00800699,
+ 	0x09f60237,
+ 	0xf404bd00,
+-	0xe07e0131,
+-	0x94bd0008,
++	0x237e0131,
++	0x94bd000a,
+ 	0x800699f0,
+ 	0xf6021700,
+ 	0x04bd0009,
+@@ -574,7 +574,7 @@
+ 	0xf92f0ef4,
+ 	0xf412b220,
+ 	0x32f40132,
+-	0x08e07e02,
++	0x0a237e02,
+ 	0x8020fc00,
+ 	0xf602c000,
+ 	0x04bd0002,
+@@ -584,7 +584,7 @@
+ 	0x0131f40d,
+ 	0x7e0232f4,
+ /* 0x054f: chsw_done */
+-	0x020008e0,
++	0x02000a23,
+ 	0xc3008001,
+ 	0x0002f602,
+ 	0x94bd04bd,
+@@ -595,32 +595,41 @@
+ /* 0x056c: main_not_ctx_switch */
+ 	0xf401e4b0,
+ 	0xf2b20c1b,
+-	0x0008687e,
++	0x0009ab7e,
+ /* 0x057b: main_not_ctx_chan */
+-	0xb0400ef4,
++	0xb05c0ef4,
+ 	0x1bf402e4,
+ 	0xf094bd2c,
+ 	0x00800799,
+ 	0x09f60237,
+ 	0xf404bd00,
+ 	0x32f40132,
+-	0x08e07e02,
++	0x0a237e02,
+ 	0xf094bd00,
+ 	0x00800799,
+ 	0x09f60217,
+ 	0xf404bd00,
+ /* 0x05aa: main_not_ctx_save */
+-	0xef94110e,
++	0xe4b02d0e,
++	0x0b1bf404,
++	0x0007887e,
++	0xfee40ef5,
++/* 0x05b8: main_not_halt */
++	0xf405e4b0,
++	0x617e0b1b,
++	0x0ef50008,
++/* 0x05c6: main_not_resume */
++	0xef94fed6,
+ 	0x01f5f010,
+ 	0x0002f87e,
+-	0xfee40ef5,
+-/* 0x05b8: main_done */
++	0xfec80ef5,
++/* 0x05d4: main_done */
+ 	0x29f024bd,
+ 	0x3000801f,
+ 	0x0002f602,
+ 	0x0ef504bd,
+-/* 0x05ca: ih */
+-	0x00f9fed2,
++/* 0x05e6: ih */
++	0x00f9feb6,
+ 	0x88fe80f9,
+ 	0xf980f901,
+ 	0xf9a0f990,
+@@ -637,12 +646,12 @@
+ 	0x0e0400b0,
+ 	0x1d004001,
+ 	0xbd000ef6,
+-/* 0x060d: ih_no_fifo */
++/* 0x0629: ih_no_fifo */
+ 	0x00abe404,
+ 	0x0c0bf401,
+ 	0x014e100d,
+ 	0x00047e40,
+-/* 0x061d: ih_no_ctxsw */
++/* 0x0639: ih_no_ctxsw */
+ 	0x00abe400,
+ 	0x560bf404,
+ 	0x4007088e,
+@@ -665,13 +674,13 @@
+ 	0x004b0002,
+ 	0x8ebfb201,
+ 	0x7e400144,
+-/* 0x0677: ih_no_fwmthd */
++/* 0x0693: ih_no_fwmthd */
+ 	0x4b00008f,
+ 	0xb0bd0504,
+ 	0xf4b4abff,
+ 	0x00800c0b,
+ 	0x0bf60307,
+-/* 0x068b: ih_no_other */
++/* 0x06a7: ih_no_other */
+ 	0x4004bd00,
+ 	0x0af60100,
+ 	0xfc04bd00,
+@@ -681,31 +690,31 @@
+ 	0x0088fe80,
+ 	0x00fc80fc,
+ 	0xf80032f4,
+-/* 0x06ad: ctx_4170s */
++/* 0x06c9: ctx_4170s */
+ 	0x10f5f001,
+ 	0x708effb2,
+ 	0x8f7e4041,
+ 	0x00f80000,
+-/* 0x06bc: ctx_4170w */
++/* 0x06d8: ctx_4170w */
+ 	0x4041708e,
+ 	0x0000657e,
+ 	0xf4f0ffb2,
+ 	0xf31bf410,
+-/* 0x06ce: ctx_redswitch */
++/* 0x06ea: ctx_redswitch */
+ 	0x004e00f8,
+ 	0x40e5f002,
+ 	0xf020e5f0,
+ 	0x008010e5,
+ 	0x0ef60185,
+ 	0x0f04bd00,
+-/* 0x06e5: ctx_redswitch_delay */
++/* 0x0701: ctx_redswitch_delay */
+ 	0x01f2b608,
+ 	0xf1fd1bf4,
+ 	0xf10400e5,
+ 	0x800100e5,
+ 	0xf6018500,
+ 	0x04bd000e,
+-/* 0x06fe: ctx_86c */
++/* 0x071a: ctx_86c */
+ 	0x008000f8,
+ 	0x0ff60223,
+ 	0xb204bd00,
+@@ -714,229 +723,295 @@
+ 	0x8effb200,
+ 	0x7e41a88c,
+ 	0xf800008f,
+-/* 0x071d: ctx_mem */
++/* 0x0739: ctx_mem */
+ 	0x84008000,
+ 	0x000ff602,
+-/* 0x0726: ctx_mem_wait */
++/* 0x0742: ctx_mem_wait */
+ 	0x008f04bd,
+ 	0xffcf0284,
+ 	0x05fffd00,
+ 	0xf8f61bf4,
+-/* 0x0735: watchdog_arm */
++/* 0x0751: watchdog_arm */
+ 	0xffffdf00,
+ 	0x0080bfff,
+ 	0x0ff6010c,
+ 	0xf804bd00,
+-/* 0x0745: watchdog_disarm */
++/* 0x0761: watchdog_disarm */
+ 	0x80f4bd00,
+ 	0xf6010c00,
+ 	0x04bd000f,
+-/* 0x0752: ctx_trace */
++/* 0x076e: ctx_trace */
+ 	0x008000f8,
+ 	0x0ff60208,
+ 	0xf804bd00,
+-/* 0x075d: ctx_trace_chan */
++/* 0x0779: ctx_trace_chan */
+ 	0x80f0f900,
+ 	0xf6020900,
+ 	0x04bd0002,
+ 	0x00f8f0fc,
+-/* 0x076c: ctx_load */
+-	0x99f094bd,
+-	0x37008005,
+-	0x0009f602,
+-	0x040f04bd,
+-	0x0007527e,
+-	0x00075d7e,
+-	0xb87e0c0a,
+-	0xf4bd0000,
+-	0x02890080,
++/* 0x0788: ctx_halt */
++	0x0080040f,
++	0x0ff60302,
++	0x8704bd00,
++/* 0x0797: ctx_halt_idle */
++	0x88400000,
++	0xcf030000,
++	0x84f10088,
++	0x0bf42000,
++	0x0172b60d,
++	0x00ac0bf5,
++/* 0x07af: ctx_halt_4170 */
++	0x0feb0ef4,
++	0x06c97e02,
++	0x00008700,
++/* 0x07b9: ctx_halt_4170_wait */
++	0x41708e10,
++	0x00657e40,
++	0x10f4f000,
++	0xb60d0bf4,
++	0x0bf50172,
++	0x0ef4008a,
++/* 0x07d1: ctx_halt_activity */
++	0x988c8eeb,
++	0x00657e40,
++	0x10f4f000,
++	0x8e6b0bf4,
++	0x7e409614,
++	0xf1000065,
++	0x8e0771f5,
++	0x7e409614,
++	0x8e00008f,
++	0x7e41a614,
++	0xf1000065,
++	0x8e0a22f5,
++	0x7e41a614,
++	0x8e00008f,
++	0x7e408a10,
++	0xf1000065,
++	0x8e0444f5,
++	0x7e408a10,
++	0x0f00008f,
++	0x02008008,
++	0x000ff603,
++	0x010f04bd,
++	0x0006c97e,
++	0x10000087,
++/* 0x0830: ctx_halt_4170b_wait */
++	0x4041708e,
++	0x0000657e,
++	0xf410f4f0,
++	0x72b60c0b,
++	0x130bf401,
++/* 0x0847: ctx_halt_done */
++	0x0fec0ef4,
++	0x01008001,
++	0x000ff602,
++	0x00f804bd,
++/* 0x0854: ctx_halt_timeout */
++	0x0080020f,
++	0x0ff60201,
++	0xf804bd00,
++/* 0x0861: ctx_resume */
++	0xbd010600,
++	0x96148e60,
++	0x00657e40,
++	0x04f6fd00,
++	0x4096148e,
++	0x00008f7e,
++	0x60bd0206,
++	0x41a6148e,
++	0x0000657e,
++	0x8e04f6fd,
++	0x7e41a614,
++	0x8e00008f,
++	0x7e408a10,
++	0xfd000065,
++	0x108e04f6,
++	0x8f7e408a,
++	0x010f0000,
++	0x02010080,
+ 	0xbd000ff6,
+-	0xc1008004,
+-	0x0002f602,
+-	0x008004bd,
+-	0x02f60283,
+-	0x0f04bd00,
+-	0x071d7e07,
+-	0xc0008000,
++/* 0x08af: ctx_load */
++	0xbd00f804,
++	0x0599f094,
++	0x02370080,
++	0xbd0009f6,
++	0x7e040f04,
++	0x7e00076e,
++	0x0a000779,
++	0x00b87e0c,
++	0x80f4bd00,
++	0xf6028900,
++	0x04bd000f,
++	0x02c10080,
++	0xbd0002f6,
++	0x83008004,
+ 	0x0002f602,
+-	0x0bfe04bd,
+-	0x1f2af000,
+-	0xb60424b6,
+-	0x94bd0220,
++	0x070f04bd,
++	0x0007397e,
++	0x02c00080,
++	0xbd0002f6,
++	0x000bfe04,
++	0xb61f2af0,
++	0x20b60424,
++	0xf094bd02,
++	0x00800899,
++	0x09f60237,
++	0x8004bd00,
++	0xf6028100,
++	0x04bd0002,
++	0x000000d2,
++	0x0225f080,
++	0x02880080,
++	0xbd0002f6,
++	0x42100104,
++	0x23f00200,
++	0x0512fa02,
++	0x94bd03f8,
+ 	0x800899f0,
++	0xf6021700,
++	0x04bd0009,
++	0xb6810198,
++	0x02981814,
++	0x0825b680,
++	0xb50512fd,
++	0x94bd1601,
++	0x800999f0,
+ 	0xf6023700,
+ 	0x04bd0009,
+ 	0x02810080,
+-	0xbd0002f6,
+-	0x0000d204,
+-	0x25f08000,
+-	0x88008002,
+-	0x0002f602,
+-	0x100104bd,
+-	0xf0020042,
+-	0x12fa0223,
++	0xbd0001f6,
++	0x80010204,
++	0xf6028800,
++	0x04bd0002,
++	0xf0010041,
++	0x01fa0613,
+ 	0xbd03f805,
+-	0x0899f094,
+-	0x02170080,
+-	0xbd0009f6,
+-	0x81019804,
+-	0x981814b6,
+-	0x25b68002,
+-	0x0512fd08,
+-	0xbd1601b5,
+ 	0x0999f094,
+-	0x02370080,
++	0x02170080,
+ 	0xbd0009f6,
+-	0x81008004,
+-	0x0001f602,
+-	0x010204bd,
+-	0x02880080,
+-	0xbd0002f6,
+-	0x01004104,
+-	0xfa0613f0,
+-	0x03f80501,
+-	0x99f094bd,
+-	0x17008009,
+-	0x0009f602,
+-	0x94bd04bd,
+-	0x800599f0,
+-	0xf6021700,
+-	0x04bd0009,
+-	0x527e050f,
+-	0x00f80007,
+-/* 0x0868: ctx_chan */
+-	0x0007357e,
+-	0x527e0b0f,
+-	0x5d7e0007,
+-	0x6c7e0007,
+-	0x0c0a0007,
+-	0x0000b87e,
+-	0x1d7e050f,
+-	0x0c0f0007,
+-	0x0007527e,
+-	0x0007457e,
+-/* 0x0892: ctx_mmio_exec */
+-	0x039800f8,
+-	0x81008041,
+-	0x0003f602,
+-	0x34bd04bd,
+-/* 0x08a0: ctx_mmio_loop */
+-	0xf4ff34c4,
+-	0x00450e1b,
+-	0x0653f002,
+-	0xf80535fa,
+-/* 0x08b1: ctx_mmio_pull */
+-	0x804e9803,
+-	0x7e814f98,
+-	0xb600008f,
+-	0x12b60830,
+-	0xdf1bf401,
+-/* 0x08c4: ctx_mmio_done */
+-	0x80160398,
+-	0xf6028100,
+-	0x04bd0003,
+-	0x414000b5,
+-	0x13f00100,
+-	0x0601fa06,
+-	0x00f803f8,
+-/* 0x08e0: ctx_xfer */
+-	0x0007357e,
+-	0x527e010f,
+-	0x5d7e0007,
+-	0x040e0007,
+-	0x03020080,
+-	0xbd000ef6,
+-/* 0x08f9: ctx_xfer_idle */
+-	0x00008e04,
+-	0x00eecf03,
+-	0x2000e4f1,
+-	0x0ff51bf4,
+-	0x07527e02,
+-	0x0611f400,
+-/* 0x0913: ctx_xfer_pre */
+-	0x0f0c02f4,
+-	0x06fe7e10,
+-	0x1b11f400,
+-/* 0x091c: ctx_xfer_pre_load */
+-	0xad7e020f,
+-	0xbc7e0006,
+-	0xce7e0006,
+-	0xf4bd0006,
+-	0x0006ad7e,
+-	0x00076c7e,
+-/* 0x0934: ctx_xfer_exec */
+-	0x527e030f,
+-	0x01980007,
+-	0x8024bd16,
+-	0xf6010500,
+-	0x04bd0002,
+-	0x008e1fb2,
+-	0x8f7e41a5,
+-	0xfcf00000,
+-	0x022cf001,
+-	0xfd0124b6,
+-	0xffb205f2,
+-	0x41a5048e,
+-	0x00008f7e,
+-	0x527e060f,
+-	0x167e0007,
+-	0x24bd0002,
+-	0x0247fc80,
+-	0xbd0002f6,
+-	0x012cf004,
+-	0x800320b6,
+-	0xf6024afc,
++	0xf094bd04,
++	0x00800599,
++	0x09f60217,
++	0x0f04bd00,
++	0x076e7e05,
++/* 0x09ab: ctx_chan */
++	0x7e00f800,
++	0x0f000751,
++	0x076e7e0b,
++	0x07797e00,
++	0x08af7e00,
++	0x7e0c0a00,
++	0x0f0000b8,
++	0x07397e05,
++	0x7e0c0f00,
++	0x7e00076e,
++	0xf8000761,
++/* 0x09d5: ctx_mmio_exec */
++	0x41039800,
++	0x02810080,
++	0xbd0003f6,
++/* 0x09e3: ctx_mmio_loop */
++	0xc434bd04,
++	0x1bf4ff34,
++	0x0200450e,
++	0xfa0653f0,
++	0x03f80535,
++/* 0x09f4: ctx_mmio_pull */
++	0x98804e98,
++	0x8f7e814f,
++	0x30b60000,
++	0x0112b608,
++/* 0x0a07: ctx_mmio_done */
++	0x98df1bf4,
++	0x00801603,
++	0x03f60281,
++	0xb504bd00,
++	0x00414000,
++	0x0613f001,
++	0xf80601fa,
++/* 0x0a23: ctx_xfer */
++	0x7e00f803,
++	0x0f000751,
++	0x076e7e01,
++	0x07797e00,
++	0x80040e00,
++	0xf6030200,
++	0x04bd000e,
++/* 0x0a3c: ctx_xfer_idle */
++	0x0300008e,
++	0xf100eecf,
++	0xf42000e4,
++	0x020ff51b,
++	0x00076e7e,
++	0xf40611f4,
++/* 0x0a56: ctx_xfer_pre */
++	0x100f0c02,
++	0x00071a7e,
++/* 0x0a5f: ctx_xfer_pre_load */
++	0x0f1b11f4,
++	0x06c97e02,
++	0x06d87e00,
++	0x06ea7e00,
++	0x7ef4bd00,
++	0x7e0006c9,
++/* 0x0a77: ctx_xfer_exec */
++	0x0f0008af,
++	0x076e7e03,
++	0x16019800,
++	0x008024bd,
++	0x02f60105,
++	0xb204bd00,
++	0xa5008e1f,
++	0x008f7e41,
++	0x01fcf000,
++	0xb6022cf0,
++	0xf2fd0124,
++	0x8effb205,
++	0x7e41a504,
++	0x0f00008f,
++	0x076e7e06,
++	0x02167e00,
++	0x8024bd00,
++	0xf60247fc,
+ 	0x04bd0002,
+-	0xf001acf0,
+-	0x000b06a5,
+-	0x98000c98,
+-	0x000e010d,
+-	0x00013d7e,
+-	0x527e070f,
+-	0x080a0007,
+-	0x0000ec7e,
+-	0x527e080f,
+-	0x0a7e0007,
+-	0x090f0002,
+-	0x0007527e,
+-	0x0a1201f4,
+-	0x00b87e0c,
+-	0x7e050f00,
+-	0xf400071d,
+-/* 0x09ce: ctx_xfer_post */
+-	0x020f2d02,
+-	0x0006ad7e,
+-	0xfe7ef4bd,
+-	0x277e0006,
+-	0xbc7e0002,
+-	0xf4bd0006,
+-	0x0006ad7e,
+-	0x981011f4,
+-	0x11fd4001,
+-	0x070bf405,
+-	0x0008927e,
+-/* 0x09f8: ctx_xfer_no_post_mmio */
+-/* 0x09f8: ctx_xfer_done */
+-	0x527e0a0f,
+-	0x457e0007,
+-	0x00f80007,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
++	0xb6012cf0,
++	0xfc800320,
++	0x02f6024a,
++	0xf004bd00,
++	0xa5f001ac,
++	0x98000b06,
++	0x0d98000c,
++	0x7e000e01,
++	0x0f00013d,
++	0x076e7e07,
++	0x7e080a00,
++	0x0f0000ec,
++	0x076e7e08,
++	0x020a7e00,
++	0x7e090f00,
++	0xf400076e,
++	0x0c0a1201,
++	0x0000b87e,
++	0x397e050f,
++	0x02f40007,
++/* 0x0b11: ctx_xfer_post */
++	0x7e020f2d,
++	0xbd0006c9,
++	0x071a7ef4,
++	0x02277e00,
++	0x06d87e00,
++	0x7ef4bd00,
++	0xf40006c9,
++	0x01981011,
++	0x0511fd40,
++	0x7e070bf4,
++/* 0x0b3b: ctx_xfer_no_post_mmio */
++/* 0x0b3b: ctx_xfer_done */
++	0x0f0009d5,
++	0x076e7e0a,
++	0x07617e00,
++	0x0000f800,
+ 	0x00000000,
+ 	0x00000000,
+ 	0x00000000,
+diff -ruN a/nvkm/engine/gr/gf100.c b/nvkm/engine/gr/gf100.c
+--- a/nvkm/engine/gr/gf100.c	2026-12-15 05:06:02.871700183 +0530
++++ b/nvkm/engine/gr/gf100.c	2026-12-15 05:06:08.936561679 +0530
+@@ -748,7 +748,7 @@
+ }
+ 
+ static int
+-gf100_gr_fecs_ctrl_ctxsw(struct gf100_gr *gr, u32 mthd)
++gf100_gr_fecs_ctrl_ctxsw(struct gf100_gr *gr, u32 mthd, bool warn)
+ {
+ 	struct nvkm_device *device = gr->base.engine.subdev.device;
+ 
+@@ -758,6 +758,8 @@
+ 	nvkm_wr32(device, 0x409504, mthd);
+ 	nvkm_msec(device, 2000,
+ 		u32 stat = nvkm_rd32(device, 0x409804);
++		if (!warn)
++			_warn = false;
+ 		if (stat == 0x00000002)
+ 			return -EIO;
+ 		if (stat == 0x00000001)
+@@ -775,7 +777,7 @@
+ 
+ 	mutex_lock(&gr->fecs.mutex);
+ 	if (!--gr->fecs.disable) {
+-		if (WARN_ON(ret = gf100_gr_fecs_ctrl_ctxsw(gr, 0x39)))
++		if (WARN_ON(ret = gf100_gr_fecs_ctrl_ctxsw(gr, 0x39, true)))
+ 			gr->fecs.disable++;
+ 	}
+ 	mutex_unlock(&gr->fecs.mutex);
+@@ -790,7 +792,7 @@
+ 
+ 	mutex_lock(&gr->fecs.mutex);
+ 	if (!gr->fecs.disable++) {
+-		if (WARN_ON(ret = gf100_gr_fecs_ctrl_ctxsw(gr, 0x38)))
++		if (WARN_ON(ret = gf100_gr_fecs_ctrl_ctxsw(gr, 0x38, true)))
+ 			gr->fecs.disable--;
+ 	}
+ 	mutex_unlock(&gr->fecs.mutex);
+@@ -802,9 +804,12 @@
+ {
+ 	int ret = 0;
+ 
+-	if (gr->firmware) {
++	if (gr->firmware || gr->fecs.halt_pipeline) {
+ 		mutex_lock(&gr->fecs.mutex);
+-		ret = gf100_gr_fecs_ctrl_ctxsw(gr, 0x04);
++		/* The in-tree halt path reports its own warning on timeout;
++		 * the reset below runs either way.
++		 */
++		ret = gf100_gr_fecs_ctrl_ctxsw(gr, 0x04, gr->firmware);
+ 		mutex_unlock(&gr->fecs.mutex);
+ 	}
+ 
+@@ -2341,10 +2346,23 @@
+ 	struct nvkm_subdev *subdev = &base->engine.subdev;
+ 	struct nvkm_device *device = subdev->device;
+ 	struct gf100_gr *gr = gf100_gr(base);
++	int ret;
+ 
+ 	nvkm_mask(device, 0x400500, 0x00000001, 0x00000000);
+ 
+-	WARN_ON(gf100_gr_fecs_halt_pipeline(gr));
++	if (gr->fecs.halt_pipeline) {
++		/* The in-tree firmware reports a halt it could not complete.
++		 * The reset below is the remedy either way, so this is not a
++		 * driver bug.
++		 */
++		ret = gf100_gr_fecs_halt_pipeline(gr);
++		if (ret)
++			nvkm_warn(subdev, "pipeline halt failed (%d), resetting anyway\n", ret);
++		else
++			nvkm_info(subdev, "pipeline halted for reset\n");
++	} else {
++		WARN_ON(gf100_gr_fecs_halt_pipeline(gr));
++	}
+ 
+ 	subdev->func->fini(subdev, NVKM_POWEROFF);
+ 	nvkm_mc_disable(device, subdev->type, subdev->inst);
+@@ -2662,6 +2680,11 @@
+ 
+ 	gr->func = fwif->func;
+ 
++	/* Only some in-tree HUB firmware answers HALT_PIPELINE. */
++	if (!gr->firmware && gr->func->fecs.halt_pipeline)
++		gr->fecs.halt_pipeline = nvkm_boolopt(device->cfgopt,
++						      "NvFecsHaltPipeline", false);
++
+ 	ret = nvkm_falcon_ctor(&gf100_gr_flcn, &gr->base.engine.subdev,
+ 			       "fecs", 0x409000, &gr->fecs.falcon);
+ 	if (ret)
+diff -ruN a/nvkm/engine/gr/gf100.h b/nvkm/engine/gr/gf100.h
+--- a/nvkm/engine/gr/gf100.h	2026-12-15 05:06:02.871891583 +0530
++++ b/nvkm/engine/gr/gf100.h	2026-12-15 05:06:02.895436770 +0530
+@@ -73,6 +73,7 @@
+ 
+ 		struct mutex mutex;
+ 		u32 disable;
++		bool halt_pipeline;
+ 	} fecs;
+ 
+ 	struct {
+@@ -190,6 +191,7 @@
+ 	struct {
+ 		struct gf100_gr_ucode *ucode;
+ 		void (*reset)(struct gf100_gr *);
++		bool halt_pipeline;	/* in-tree HUB firmware answers HALT_PIPELINE */
+ 	} fecs;
+ 	struct {
+ 		struct gf100_gr_ucode *ucode;
+diff -ruN a/nvkm/engine/gr/gm107.c b/nvkm/engine/gr/gm107.c
+--- a/nvkm/engine/gr/gm107.c	2026-12-15 05:06:02.890439228 +0530
++++ b/nvkm/engine/gr/gm107.c	2026-12-15 05:06:02.895548664 +0530
+@@ -893,6 +893,7 @@
+ 	.mmio = gm107_gr_pack_mmio,
+ 	.fecs.ucode = &gm107_gr_fecs_ucode,
+ 	.fecs.reset = gf100_gr_fecs_reset,
++	.fecs.halt_pipeline = true,
+ 	.gpccs.ucode = &gm107_gr_gpccs_ucode,
+ 	.rops = gf100_gr_rops,
+ 	.ppc_nr = 2,
+diff -ruN a/nvkm/engine/gr/gm107.c b/nvkm/engine/gr/gm107.c
+--- a/nvkm/engine/gr/gm107.c	2026-12-15 03:58:11.255652649 +0530
++++ b/nvkm/engine/gr/gm107.c	2026-12-15 03:58:27.817209977 +0530
+@@ -474,9 +474,17 @@
+ 			if (ver == 0x20 && hdr >= 8) {
+ 				data = nvbios_rd32(bios, data + 0x04);
+ 				if (data) {
+-					u32 save = nvkm_rd32(device, 0x619444);
++					/* GM108 does not answer a read of 0x619444:
++					 * it raises a PRIVRING fault and returns
++					 * zero, so the saved value is zero and the
++					 * restore only writes zero back.
++					 */
++					bool keep = device->chipset != 0x118;
++					u32 save = keep ? nvkm_rd32(device, 0x619444) : 0;
++
+ 					nvbios_init(subdev, data);
+-					nvkm_wr32(device, 0x619444, save);
++					if (keep)
++						nvkm_wr32(device, 0x619444, save);
+ 				}
+ 			}
+ 		}
+diff -ruN a/nvkm/subdev/devinit/base.c b/nvkm/subdev/devinit/base.c
+--- a/nvkm/subdev/devinit/base.c	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/subdev/devinit/base.c	2026-12-15 03:58:27.817411596 +0530
+@@ -90,8 +90,12 @@
+ 		init->force_post = false;
+ 	}
+ 
+-	/* unlock the extended vga crtc regs */
+-	nvkm_lockvgac(subdev->device, false);
++	/* unlock the extended vga crtc regs; the legacy VGA ports of a GM108
++	 * do not answer, a read raises a PRIVRING fault, so there is nothing
++	 * to unlock there
++	 */
++	if (subdev->device->chipset != 0x118)
++		nvkm_lockvgac(subdev->device, false);
+ 	return 0;
+ }
+ 
+@@ -113,8 +117,9 @@
+ 	if (init->func->dtor)
+ 		data = init->func->dtor(init);
+ 
+-	/* lock crtc regs */
+-	nvkm_lockvgac(subdev->device, true);
++	/* lock crtc regs; the legacy VGA ports of a GM108 do not answer */
++	if (subdev->device->chipset != 0x118)
++		nvkm_lockvgac(subdev->device, true);
+ 	return data;
+ }
+ 
+diff -ruN a/nvkm/subdev/devinit/nv50.c b/nvkm/subdev/devinit/nv50.c
+--- a/nvkm/subdev/devinit/nv50.c	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/subdev/devinit/nv50.c	2026-12-15 03:58:27.817519786 +0530
+@@ -99,7 +99,11 @@
+ 	 */
+ 	if (!base->post) {
+ 		nvkm_devinit_disable(base);
+-		if (!device->disp)
++		/* GM108's legacy VGA CRTC registers do not answer, so the
++		 * probe below would only fault and read zero; assume the
++		 * board was not initialised, as for a GPU without display
++		 */
++		if (!device->disp || device->chipset == 0x118)
+ 			base->post = true;
+ 	}
+ 
+diff -ruN a/nvkm/subdev/fb/ramgk104.c b/nvkm/subdev/fb/ramgk104.c
+--- a/nvkm/subdev/fb/ramgk104.c	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/subdev/fb/ramgk104.c	2026-12-15 03:58:23.134001941 +0530
+@@ -1546,7 +1546,15 @@
+ 	 * the others....
+ 	 */
+ 	ram->parts = nvkm_rd32(device, 0x022438);
+-	ram->pmask = nvkm_rd32(device, 0x022554);
++	/* Maxwell moved the FBPA disable mask to 0x021c14; 0x022554 is the
++	 * Fermi/Kepler register and a read faults on GM108 (PRIVRING) and
++	 * returns zero.  GM107/GM108 already read 0x021c14 in
++	 * gm107_ram_probe_fbp().
++	 */
++	if (device->card_type == GM100)
++		ram->pmask = nvkm_rd32(device, 0x021c14);
++	else
++		ram->pmask = nvkm_rd32(device, 0x022554);
+ 	ram->pnuts = 0;
+ 	for (i = 0, tmp = 0; i < ram->parts; i++) {
+ 		if (!(ram->pmask & (1 << i))) {

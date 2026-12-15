@@ -6,10 +6,10 @@ Manages, validates, and builds nouveau-dkms driver flavors across NVIDIA
 pre-Nova chip generations:
   - Universal (0001..0009, 0016): Common fixes, 256b alignment, TTM telemetry, FIFO recovery, compat shims
   - Universal ext (0039..0044): Clock telemetry, dynclk governor, EXEC/VM_BIND cleanup and Maxwell 1 FECS watchdog
-  - Tesla     (0045..0049): GT215..GT218 PDAEMON / host clk reclocking
+  - Tesla     (0047..0049): GT215..GT218 PDAEMON / host clk reclocking
   - Fermi     (0010..0015, 0017..0019): GF100..GF119 core/shader/voltage, resident Falcon DDR3, vblank
   - Kepler    (0020..0029): GK104..GK208 pstates, boost curves, mobile RAM timings
-  - Maxwell 1 (0030..0038): GM107..GM108 PTherm fuse fallback, BLCG/SLCG & NVK compression
+  - Maxwell 1 (0030..0038, 0045, 0046, 0050): GM107..GM108 PTherm fuse fallback, BLCG/SLCG, NVK compression, RM580 GR tuning & FECS halt, GM108 PRIVRING read faults
   - All / Unified: Consolidated multi-architecture production driver
 
 Usage:
@@ -124,9 +124,10 @@ GENERATIONS = {
     },
     "maxwell1": {
         "name": "Maxwell 1 (NV117 / NV118)",
-        "description": "GM107/GM108 PTherm fuse fallback, RM-derived BLCG/SLCG clock gating, and NVK/UVMM compression",
+        "description": "GM107/GM108 PTherm fuse fallback, RM-derived BLCG/SLCG clock gating, NVK/UVMM compression, RM580 GR tuning, FECS halt pipeline and the GM108 PRIVRING read faults",
         "chips": "GeForce GTX 750 / 750 Ti, GTX 850M..960M, MX110 / MX130 (GM107, GM108)",
         "patch_range": (30, 38),
+        "extra_patch_numbers": [45, 46, 50],
         "status": "active",
         "always_include": False,
         "subdev_targets": [
@@ -135,20 +136,27 @@ GENERATIONS = {
             "nouveau_bo.c",
             "nouveau_uvmm.c",
             "nouveau_uvmm.h",
+            "nvkm/engine/gr/fuc/hubgm107.fuc5.h",
+            "nvkm/engine/gr/gf100.c",
+            "nvkm/engine/gr/gf100.h",
             "nvkm/engine/gr/gm107.c",
+            "nvkm/engine/gr/ctxgm107.c",
             "nvkm/subdev/pmu/gm107.c",
             "nvkm/subdev/clk/gm107.c",
             "nvkm/subdev/fb/gm107.c",
             "nvkm/subdev/fb/ramgm107.c",
+            "nvkm/subdev/fb/ramgk104.c",
             "nvkm/subdev/mmu/uvmm.c",
             "nvkm/subdev/therm/gm107.c",
+            "nvkm/subdev/devinit/base.c",
+            "nvkm/subdev/devinit/nv50.c",
         ],
     },
     "tesla": {
         "name": "Tesla (NV50 / NVA8)",
         "description": "Tesla GT215..GT218 PDAEMON and host clock reclocking",
         "chips": "GeForce 8000 / 9000 / 200 / 300 series (GT215, GT216, GT218, etc.)",
-        "patch_range": (45, 49),
+        "patch_range": (47, 49),
         "status": "staged",
         "always_include": False,
         "subdev_targets": [

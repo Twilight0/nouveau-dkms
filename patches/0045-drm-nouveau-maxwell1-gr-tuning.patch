@@ -1,0 +1,324 @@
+# Maxwell 1: RM GR second-pass tuning, alpha/beta table, tile/ROP map and 0x406500 behind NvMaxwell1GrTuning
+diff -ruN a/nvkm/engine/gr/ctxgm107.c b/nvkm/engine/gr/ctxgm107.c
+--- a/nvkm/engine/gr/ctxgm107.c	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/engine/gr/ctxgm107.c	2026-12-15 05:55:27.882460311 +0530
+@@ -23,6 +23,7 @@
+  */
+ #include "ctxgf100.h"
+ 
++#include <core/option.h>
+ #include <subdev/fb.h>
+ #include <subdev/mc.h>
+ 
+@@ -940,10 +941,22 @@
+ 	gf100_grctx_patch_wr32(chan, 0x419c2c, 0x10000000 | addr >> 12);
+ }
+ 
++static bool
++gm107_grctx_tuning_enabled(struct gf100_gr *gr)
++{
++	struct nvkm_device *device = gr->base.engine.subdev.device;
++
++	return nvkm_boolopt(device->cfgopt, "NvMaxwell1GrTuning", false) &&
++	       device->chipset == 0x118 && gr->gpc_nr == 1 &&
++	       gr->tpc_total == 3 && gr->tpc_nr[0] == 3;
++}
++
+ static void
+ gm107_grctx_generate_r406500(struct gf100_gr *gr)
+ {
+-	nvkm_wr32(gr->base.engine.subdev.device, 0x406500, 0x00000001);
++	struct nvkm_device *device = gr->base.engine.subdev.device;
++
++	nvkm_wr32(device, 0x406500, gm107_grctx_tuning_enabled(gr) ? 0 : 1);
+ }
+ 
+ void
+@@ -955,6 +968,63 @@
+ 	nvkm_wr32(device, TPC_UNIT(gpc, tpc, 0x088), sm);
+ }
+ 
++/*
++ * The RM 580.196.07 writes its alpha/beta table for the traced GM108 (one
++ * GPC, three TPCs) as all three TPCs to alpha for slots 0..21 and to beta
++ * for slots 22..31.  The generic gk104 generator keeps the two-PPC split
++ * instead: the PPC0 TPCs to alpha, the PPC1 TPCs to beta, swapped from
++ * slot 22 on.  Every other geometry keeps the generic table.
++ */
++static void
++gm107_grctx_generate_alpha_beta_tables(struct gf100_gr *gr)
++{
++	struct nvkm_device *device = gr->base.engine.subdev.device;
++	int i;
++
++	if (!gm107_grctx_tuning_enabled(gr)) {
++		gk104_grctx_generate_alpha_beta_tables(gr);
++		return;
++	}
++
++	for (i = 0; i < 32; i++) {
++		nvkm_wr32(device, 0x406800 + (i * 0x20), i < 22 ? 0x7 : 0x0);
++		nvkm_wr32(device, 0x406c00 + (i * 0x20), i < 22 ? 0x0 : 0x7);
++	}
++}
++
++/*
++ * RM 580.196.07 tile/ROP mapping second pass for the traced GM108
++ * geometry (one GPC, three TPCs).  The generic gf117 generator produces
++ * the same map for this geometry; the explicit RM table keeps it behind
++ * the tuning option and geometry gate.
++ */
++static void
++gm107_grctx_generate_rop_mapping(struct gf100_gr *gr)
++{
++	static const u32 map[6] = {
++		0x0e738000, 0x0e739ce7, 0x0e739ce7,
++		0x0e739ce7, 0x0e739ce7, 0x000000e7,
++	};
++	struct nvkm_device *device = gr->base.engine.subdev.device;
++	int i;
++
++	if (!gm107_grctx_tuning_enabled(gr)) {
++		gf117_grctx_generate_rop_mapping(gr);
++		return;
++	}
++
++	nvkm_wr32(device, 0x418bb8, 0x00000302);
++	for (i = 0; i < 6; i++)
++		nvkm_wr32(device, 0x418b08 + (i * 4), map[i]);
++	nvkm_wr32(device, 0x41bfd0, 0x08780302);
++	nvkm_wr32(device, 0x41bfe4, 0x11044110);
++	for (i = 0; i < 6; i++)
++		nvkm_wr32(device, 0x41bf00 + (i * 4), map[i]);
++	nvkm_wr32(device, 0x4078bc, 0x00000302);
++	for (i = 0; i < 6; i++)
++		nvkm_wr32(device, 0x40780c + (i * 4), map[i]);
++}
++
+ const struct gf100_grctx_func
+ gm107_grctx = {
+ 	.main  = gf100_grctx_generate_main,
+@@ -982,8 +1052,8 @@
+ 	.alpha_nr = 0x1000,
+ 	.sm_id = gm107_grctx_generate_sm_id,
+ 	.tpc_nr = gf100_grctx_generate_tpc_nr,
+-	.rop_mapping = gf117_grctx_generate_rop_mapping,
+-	.alpha_beta_tables = gk104_grctx_generate_alpha_beta_tables,
++	.rop_mapping = gm107_grctx_generate_rop_mapping,
++	.alpha_beta_tables = gm107_grctx_generate_alpha_beta_tables,
+ 	.dist_skip_table = gf117_grctx_generate_dist_skip_table,
+ 	.r406500 = gm107_grctx_generate_r406500,
+ 	.gpc_tpc_nr = gk104_grctx_generate_gpc_tpc_nr,
+diff -ruN a/nvkm/engine/gr/gf100.c b/nvkm/engine/gr/gf100.c
+--- a/nvkm/engine/gr/gf100.c	2026-12-15 05:55:09.414656923 +0530
++++ b/nvkm/engine/gr/gf100.c	2026-12-15 05:55:09.448759112 +0530
+@@ -2377,6 +2377,9 @@
+ 		gf100_gr_mmio(gr, gr->func->mmio);
+ 	}
+ 
++	if (gr->func->init_tuning_early)
++		gr->func->init_tuning_early(gr);
++
+ 	gf100_gr_wait_idle(gr);
+ 
+ 	if (gr->func->init_r405a14)
+@@ -2400,6 +2403,9 @@
+ 	if (gr->func->init_fs)
+ 		gr->func->init_fs(gr);
+ 
++	if (gr->func->init_tuning_late)
++		gr->func->init_tuning_late(gr);
++
+ 	nvkm_wr32(device, 0x400500, 0x00010001);
+ 
+ 	nvkm_wr32(device, 0x400100, 0xffffffff);
+diff -ruN a/nvkm/engine/gr/gf100.h b/nvkm/engine/gr/gf100.h
+--- a/nvkm/engine/gr/gf100.h	2026-12-15 05:55:09.415523522 +0530
++++ b/nvkm/engine/gr/gf100.h	2026-12-15 05:55:09.449054754 +0530
+@@ -158,6 +158,8 @@
+ 	void (*init_419bd8)(struct gf100_gr *);
+ 	void (*init_gpc_mmu)(struct gf100_gr *);
+ 	void (*init_r405a14)(struct gf100_gr *);
++	void (*init_tuning_early)(struct gf100_gr *);
++	void (*init_tuning_late)(struct gf100_gr *);
+ 	void (*init_bios)(struct gf100_gr *);
+ 	void (*init_vsc_stream_master)(struct gf100_gr *);
+ 	void (*init_zcull)(struct gf100_gr *);
+diff -ruN a/nvkm/engine/gr/gm107.c b/nvkm/engine/gr/gm107.c
+--- a/nvkm/engine/gr/gm107.c	2026-12-15 05:55:09.329841579 +0530
++++ b/nvkm/engine/gr/gm107.c	2026-12-15 05:55:27.882600066 +0530
+@@ -24,6 +24,7 @@
+ #include "gf100.h"
+ #include "ctxgf100.h"
+ 
++#include <core/option.h>
+ #include <subdev/bios.h>
+ #include <subdev/bios/bit.h>
+ #include <subdev/bios/init.h>
+@@ -306,6 +307,157 @@
+ 	nvkm_wr32(device, TPC_UNIT(gpc, tpc, 0x430), 0xc0000000);
+ }
+ 
++/*
++ * GM108 GR tuning from the 580.196.07 RM.
++ *
++ * gm107_gr_pack_mmio is the RM's base GR init script.  On the GM108 the RM
++ * follows it with a second pass over the TPC TEX/L1/SM, PE/PES, ZCULL and
++ * BE blocks: one group right after the base script, and one right before
++ * the engine is enabled.  Upstream never had this pass, so those registers
++ * keep their base values, mostly zero.
++ *
++ * The values are in trace order from a GM108 mmiotrace (2026-12-09) and
++ * are only known to be right for the traced part, one GPC with three TPCs.
++ * Addresses written more than once are tables behind a single register.
++ */
++static const u32
++gm107_gr_tuning_hash[] = {
++	0x0feef37a, 0x11111111, 0x24924911, 0x00000049, 0x00000000
++};
++
++static const u32
++gm107_gr_tuning_tex[] = {
++	0xb0800000, 0x00000003, 0x98000000, 0x00800000,
++	0x00000000, 0xc0850000, 0x2c0800a1, 0x00064000,
++	0x40500000, 0xc0000a00, 0x00580001, 0x00010600,
++	0x00088000, 0x0002801a
++};
++
++static const u32
++gm107_gr_tuning_l1c[] = {
++	0x000000a3, 0x00000014, 0x00600c00, 0x00000036, 0x04200000, 0x00000000
++};
++
++static const u32
++gm107_gr_tuning_sm[] = {
++	0x00000000, 0x00000000, 0x00000006, 0x0de0004b, 0x03e00000,
++	0x00000000, 0x00000000, 0x078000fa, 0x00000013, 0x00000000,
++	0x00000054, 0x0000c437, 0x00000000, 0x00000000, 0x0000004f
++};
++
++static void
++gm107_gr_tuning_table(struct nvkm_device *device, u32 addr,
++		      const u32 *tbl, unsigned int nr)
++{
++	while (nr--)
++		nvkm_wr32(device, addr, *tbl++);
++}
++
++static bool
++gm107_gr_tuning_enabled(struct gf100_gr *gr)
++{
++	struct nvkm_device *device = gr->base.engine.subdev.device;
++
++	if (!nvkm_boolopt(device->cfgopt, "NvMaxwell1GrTuning", false))
++		return false;
++
++	/* Only the traced configuration is known to be correct. */
++	return device->chipset == 0x118 && gr->gpc_nr == 1 && gr->tpc_nr[0] == 3;
++}
++
++static void
++gm107_gr_init_tuning_early(struct gf100_gr *gr)
++{
++	struct nvkm_device *device = gr->base.engine.subdev.device;
++	const unsigned int hash = ARRAY_SIZE(gm107_gr_tuning_hash);
++
++	if (!gm107_gr_tuning_enabled(gr))
++		return;
++
++	nvkm_info(&gr->base.engine.subdev, "applying RM 580.196.07 GR tuning\n");
++
++	/* SM */
++	nvkm_wr32(device, 0x419ed8, 0x80000f90);
++	gm107_gr_tuning_table(device, 0x419ee0, gm107_gr_tuning_hash, hash);
++
++	/* TEX */
++	gm107_gr_tuning_table(device, 0x419ad4, gm107_gr_tuning_hash, hash);
++	gm107_gr_tuning_table(device, 0x419ae4, gm107_gr_tuning_hash, hash);
++	nvkm_wr32(device, 0x419af0, 0xfc000f90);
++	gm107_gr_tuning_table(device, 0x419af4, gm107_gr_tuning_hash, hash);
++	gm107_gr_tuning_table(device, 0x419afc, gm107_gr_tuning_hash, hash);
++
++	/* The configuration check above pins the part to GPC 0 / PPC 0. */
++	nvkm_wr32(device, PPC_UNIT(0, 0, 0x018), 0x00000001);
++	nvkm_wr32(device, 0x418980, 0x00000210);
++	nvkm_wr32(device, 0x418984, 0x00000000);
++	nvkm_wr32(device, 0x418988, 0x00000000);
++	nvkm_wr32(device, 0x41898c, 0x00000000);
++	nvkm_wr32(device, GPC_UNIT(0, 0x914), 0x00000203);
++	nvkm_wr32(device, GPC_UNIT(0, 0x910), 0x00040003);
++	nvkm_wr32(device, GPC_UNIT(0, 0x918), 0x002aaaab);
++
++	/* PES, GPC, BE, SM */
++	nvkm_wr32(device, 0x41bfd4, 0x002aaaab);
++	nvkm_wr32(device, 0x4188ac, 0x00000001);
++	nvkm_wr32(device, 0x408850, 0x00000001);
++	nvkm_wr32(device, 0x408958, 0x00000031);
++	nvkm_wr32(device, 0x419f80, 0x80000000);
++}
++
++static void
++gm107_gr_init_tuning_late(struct gf100_gr *gr)
++{
++	struct nvkm_device *device = gr->base.engine.subdev.device;
++
++	if (!gm107_gr_tuning_enabled(gr))
++		return;
++
++	/* SM */
++	gm107_gr_tuning_table(device, 0x419f84, gm107_gr_tuning_sm,
++			      ARRAY_SIZE(gm107_gr_tuning_sm));
++	nvkm_wr32(device, 0x419f88, 0x80000000);
++	nvkm_wr32(device, 0x419f8c, 0x00000036);
++
++	/* TEX */
++	nvkm_wr32(device, 0x419aa8, 0x80000000);
++	gm107_gr_tuning_table(device, 0x419aac, gm107_gr_tuning_tex,
++			      ARRAY_SIZE(gm107_gr_tuning_tex));
++
++	/* BE */
++	nvkm_wr32(device, 0x40895c, 0x8001e400);
++	nvkm_wr32(device, 0x408960, 0x04706831);
++	nvkm_wr32(device, 0x408964, 0x00800c12);
++	nvkm_wr32(device, 0x408968, 0x00a01406);
++	nvkm_wr32(device, 0x40896c, 0x00010400);
++	nvkm_wr32(device, 0x408970, 0x0000001b);
++
++	/* PE */
++	nvkm_wr32(device, 0x419894, 0x01a03801);
++	nvkm_wr32(device, 0x419898, 0x02501808);
++	nvkm_wr32(device, 0x41989c, 0x00000000);
++	nvkm_wr32(device, 0x419804, 0x00000000);
++
++	/* PES */
++	nvkm_wr32(device, 0x41be3c, 0x01403000);
++	nvkm_wr32(device, 0x41be40, 0x0000000e);
++	nvkm_wr32(device, 0x41be44, 0x05008814);
++	nvkm_wr32(device, 0x41be48, 0x03500021);
++	nvkm_wr32(device, 0x41be4c, 0x0000002e);
++	nvkm_wr32(device, 0x41be00, 0x00000000);
++
++	/* L1 */
++	nvkm_wr32(device, 0x419ccc, 0x80000000);
++	gm107_gr_tuning_table(device, 0x419cd0, gm107_gr_tuning_l1c,
++			      ARRAY_SIZE(gm107_gr_tuning_l1c));
++
++	/* BE */
++	nvkm_wr32(device, 0x408878, 0x00000000);
++	nvkm_wr32(device, 0x40887c, 0x8000001c);
++	nvkm_wr32(device, 0x408880, 0x00000007);
++	nvkm_wr32(device, 0x408884, 0x00000000);
++}
++
+ static void
+ gm107_gr_init_bios_2(struct gf100_gr *gr)
+ {
+@@ -727,6 +879,8 @@
+ 	.init_rop_exceptions = gf100_gr_init_rop_exceptions,
+ 	.init_exception2 = gf100_gr_init_exception2,
+ 	.init_400054 = gm107_gr_init_400054,
++	.init_tuning_early = gm107_gr_init_tuning_early,
++	.init_tuning_late = gm107_gr_init_tuning_late,
+ 	.trap_mp = gf100_gr_trap_mp,
+ 	.mmio = gm107_gr_pack_mmio,
+ 	.fecs.ucode = &gm107_gr_fecs_ucode,

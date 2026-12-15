@@ -13,6 +13,12 @@ Do **not** edit files in `src/` or `build/` directly expecting changes to persis
 3. **Monolithic Artifact**: [`nouveau.patch`](nouveau.patch) is **generated** from `patches/series` via `make regen-patch` (consumed by [`PKGBUILD`](PKGBUILD), [`packaging/debian/rules`](packaging/debian/rules), and [`packaging/rpm/nouveau-dkms.spec`](packaging/rpm/nouveau-dkms.spec)). Always edit the numbered `patches/*.patch` file and run `make regen-patch`.
 4. **Mandatory Pre-Commit Arch Checksums**: Whenever any file listed in [`PKGBUILD`](PKGBUILD)'s `source=()` array changes (especially [`nouveau.patch`](nouveau.patch), `dkms.conf`, `nouveau.conf`, or `nouveau-load.conf`), **always update `sha256sums` in [`PKGBUILD`](PKGBUILD) and regenerate [`.SRCINFO`](.SRCINFO) before committing** (`updpkgsums && makepkg --printsrcinfo > .SRCINFO`), otherwise the Arch Linux package build fails checksum validation.
 5. **Gitignored Local Directories**: `build/`, `src/`, `pkg/`, `binary_driver/`, `vbios_database/`, `scratch/`, `tmp/` (plus `nouveau_fermi_diag_report.md`, `fermi_memory_reclock_report.md`, and local root helper [`dev-reload.sh`](dev-reload.sh)).
+6. **Mandatory Runtime Logging / Disk-Write Budget**: every new or changed patch must be audited for console output and SSD write amplification before it lands (journald persists `/var/log/journal`, so kernel `printk` volume is disk traffic):
+   - `nvkm_info` / `NV_INFO` / `dev_info` only for one-off probe/init events or transitions that occur at human-observable rates (e.g. one line per GR init, per memory reclock). Anything per frame, draw, submit, fence, BO or vblank must be `nvkm_debug` / `NV_DEBUG` / `nvkm_trace`, which are off at the default `CONFIG_NOUVEAU_DEBUG_DEFAULT=3` and `drm.debug=0`.
+   - Never log unconditionally from a periodic work item (governor poll, thermal, watchdog) or from a retry loop. Gate it on a state change or `*_once`: a `250 ms` poll that warns on every failure writes roughly `14 MB/day`.
+   - Recoverable hot-path errors use `nvkm_error_ratelimited()` / `*_ONCE`; `WARN_ON` is for genuine driver bugs and dumps a stack, so keep it off recoverable paths.
+   - No new file writes, `sysfs_notify`, `kobject_uevent`, `request_firmware` or `dump_stack` unless the event is exceptional and self-limiting.
+   - Quantify before committing: keep the patch's added kernel output in the KB/day range. See the measurement row in §5.
 
 ---
 
@@ -21,8 +27,8 @@ Do **not** edit files in `src/` or `build/` directly expecting changes to persis
 | Path | Purpose | Key Files |
 | :--- | :--- | :--- |
 | Root | Build, DKMS, modprobe, Arch packaging | [`Makefile`](Makefile), [`dkms.conf`](dkms.conf), [`nouveau.conf`](nouveau.conf), [`nouveau-load.conf`](nouveau-load.conf), [`PKGBUILD`](PKGBUILD), [`.SRCINFO`](.SRCINFO), [`README.md`](README.md) |
-| `patches/` | Modular `--fuzz=0` patch queue | [`patches/series`](patches/series), `0001`..`0009` (Universal), `0010`..`0019` (Fermi) |
-| `tools/` | Microcode generators, matrix builder, diags | [`nouveau-matrix-builder.py`](tools/nouveau-matrix-builder.py), [`build-fexec-interp.py`](tools/build-fexec-interp.py), [`nouveau-fermi-diag.py`](tools/nouveau-fermi-diag.py), [`reload_nouveau.sh`](tools/reload_nouveau.sh) |
+| `patches/` | Modular `--fuzz=0` patch queue | [`patches/series`](patches/series), `0001`..`0009` + `0016` (Universal), `0010`..`0019` (Fermi), `0030`..`0038` + `0045`/`0046`/`0050` (Maxwell 1), `0039`..`0044` (Universal ext) |
+| `tools/` | Microcode generators, matrix builder, diags | [`nouveau-matrix-builder.py`](tools/nouveau-matrix-builder.py), [`build-fexec-interp.py`](tools/build-fexec-interp.py), [`build-fuc.sh`](tools/build-fuc.sh), [`fuc-equiv.py`](tools/fuc-equiv.py), [`nouveau-fermi-diag.py`](tools/nouveau-fermi-diag.py), [`reload_nouveau.sh`](tools/reload_nouveau.sh) |
 | `testing/` | C/Python DDR3 tests, CI kernel matrix, traces | [`test_fermi_golden.py`](testing/test_fermi_golden.py), [`test_fermi_fexec_c.c`](testing/test_fermi_fexec_c.c), [`test-kernel-matrix.sh`](testing/test-kernel-matrix.sh), [`testing/README.md`](testing/README.md) |
 | `docs/` | Architecture specs, options, changelog, TODO | [`MEMORY_RECLOCK_TRIAGE.md`](docs/MEMORY_RECLOCK_TRIAGE.md), [`RECLOCKING_NOTES.md`](docs/RECLOCKING_NOTES.md), [`MODULE_OPTIONS.md`](docs/MODULE_OPTIONS.md), [`TODO.md`](docs/TODO.md), [`CHANGELOG.md`](docs/CHANGELOG.md), [`CONTRIBUTING.md`](docs/CONTRIBUTING.md) |
 | `docs/research/` | Hardware deep-dives & incident RCAs | [`NOUVEAU_FIX_AUDIT_AND_FERMI_FINDINGS.md`](docs/research/NOUVEAU_FIX_AUDIT_AND_FERMI_FINDINGS.md), [`GF108_QUADRO600.md`](docs/research/GF108_QUADRO600.md), [`WEDGED_RUNLIST_HANG.md`](docs/research/WEDGED_RUNLIST_HANG.md) |
@@ -33,9 +39,9 @@ Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/no
 - `0001`..`0009`, `0016`: `universal` (active)
 - `0010`..`0015`, `0017`..`0019`: `fermi` (active)
 - `0020`..`0029`: `kepler` (staged)
-- `0030`..`0038`: `maxwell1` (active)
+- `0030`..`0038`, `0045`, `0046`, `0050`: `maxwell1` (active)
 - `0039`..`0044`: `universal_ext` (active)
-- `0045`..`0049`: `tesla` (staged)
+- `0047`..`0049`: `tesla` (staged)
 
 ---
 
@@ -75,6 +81,10 @@ Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/no
 | `0041` | [`0041-drm-nouveau-ucopy-ownership.patch`](patches/0041-drm-nouveau-ucopy-ownership.patch) | `nouveau_sched.c`, `nouveau_sched.h`, `nouveau_exec.c`, `nouveau_uvmm.c` | Hands the `vmemdup_user()` push/sync buffers to the exec/bind job instead of copying them again. |
 | `0042` | [`0042-drm-nouveau-bind-op-array.patch`](patches/0042-drm-nouveau-bind-op-array.patch) | `nouveau_uvmm.c`, `nouveau_uvmm.h` | Allocates VM_BIND ops as one array and frees them once. |
 | `0043` | [`0043-drm-nouveau-dynclk-governor.patch`](patches/0043-drm-nouveau-dynclk-governor.patch) | `nouveau_drm.c`, `nouveau_drv.h`, `nouveau_exec.c`, `include/nvkm/subdev/volt.h`, `nvkm/subdev/clk/base.c`, `nvkm/subdev/volt/base.c` | In-kernel `NvDynClkGov` governor for Fermi (`NV_C0`) and Maxwell 1 (`0x110..0x11f`): `PPWR` busy decision, resume restore, first-submit kick, modeset-locked high-refresh floor, runtime-PM-safe reads, and generation-scoped cstate-voltage acceptance. |
+| `0044` | [`0044-drm-nouveau-maxwell1-fecs-ctxsw-watchdog.patch`](patches/0044-drm-nouveau-maxwell1-fecs-ctxsw-watchdog.patch) | `include/nvkm/engine/fifo.h`, `nvkm/engine/fifo/{runl.h,runl.c}`, `nvkm/engine/gr/fuc/hubgm107.fuc5.h`, `nvkm/engine/gr/{gf100.c,gf100.h}` | Arms `CC_WATCHDOG` (`0x409430`) around `ctx_chan`/`ctx_xfer` in the Maxwell 1 HUB Falcon, records the ctxsw stage and channel in `CC_SCRATCH[8..9]`, and turns a `FECS watchdog timeout` into runlist recovery even when `cxid` is not valid. |
+| `0045` | [`0045-drm-nouveau-maxwell1-gr-tuning.patch`](patches/0045-drm-nouveau-maxwell1-gr-tuning.patch) | `nvkm/engine/gr/{ctxgm107.c,gf100.c,gf100.h,gm107.c}` | Opt-in `NvMaxwell1GrTuning`: replays the RM `580.196.07` second-pass GR init (47 registers over SM, TEX, L1, ZCULL, PE, PES, GPC/PPC, BE) through `init_tuning_early`/`init_tuning_late` hooks, the RM alpha/beta table, the RM tile/ROP map second pass and `0x406500 = 0` for the traced GM108 configuration (one GPC, three TPCs). |
+| `0046` | [`0046-drm-nouveau-maxwell1-fecs-halt-pipeline.patch`](patches/0046-drm-nouveau-maxwell1-fecs-halt-pipeline.patch) | `nvkm/engine/gr/fuc/hubgm107.fuc5.h`, `nvkm/engine/gr/{gf100.c,gf100.h,gm107.c}` | Adds `HALT_PIPELINE` (`0x0004` → `ctx_halt`) and `RESUME` (`0x0005` → `ctx_resume`) to the Maxwell 1 HUB Falcon (`NVKM_FECS_PIPELINE_HALT`, bounded waits, `1`/`2` replies in `CC_SCRATCH[1]`); opt-in `NvFecsHaltPipeline` sends the halt before a GR reset. The firmware runs on the hardware; idle and under-load `0x04`/`0x05` pass (`CC_SCRATCH[1] = 1`, no error/IRQ, NVK workload completes), and fault-injected reset recovers after `pipeline halt failed (-110), resetting anyway` with no `WARNING:`/stack dump; the `pipeline halted for reset` success path is unverified. |
+| `0050` | [`0050-drm-nouveau-maxwell1-gm108-privring-read-faults.patch`](patches/0050-drm-nouveau-maxwell1-gm108-privring-read-faults.patch) | `nvkm/engine/gr/gm107.c`, `nvkm/subdev/devinit/{base.c,nv50.c}`, `nvkm/subdev/fb/ramgk104.c` | On GM108 (`chipset 0x118`), skips the `0x619444` save/restore around the ICCSENSE init script, the `nvkm_lockvgac()` unlock/lock pair and the legacy VGA CRTC POST probe, and reads the Maxwell FBPA mask `0x021c14` instead of the Fermi/Kepler `0x022554`, all of which raise `PRIVRING` read faults on a chip that does not answer those registers/ports. |
 
 ---
 
@@ -88,7 +98,7 @@ Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/no
 - **Module options & `config=` flags**: Documented in [`docs/MODULE_OPTIONS.md`](docs/MODULE_OPTIONS.md) and [`nouveau.conf`](nouveau.conf):
   - Shipped default: `options nouveau modeset=1 vblank_continuous=1 config=NvFermiMemReclock=true`
   - Custom `module_param`: `vblank_continuous` (`0003`)
-  - Custom `config=` (`nvkm_boolopt`): `NvFermiMemReclock` (`0010`/`0018`), `NvFermiSynthClocks` (`0010`), `NvFermiVblankSync` (`0012`/`0018`), `NvFermiDiag` (`0011`), `NvFermiMemStep1Only` (`0018` debug flag)
+  - Custom `config=` (`nvkm_boolopt`): `NvFermiMemReclock` (`0010`/`0018`), `NvFermiSynthClocks` (`0010`), `NvFermiVblankSync` (`0012`/`0018`), `NvFermiDiag` (`0011`), `NvFermiMemStep1Only` (`0018` debug flag), `NvMaxwell1GrTuning` (`0045`, Maxwell 1 GR init), `NvFecsHaltPipeline` (`0046`, halt before GR reset)
 - **Sysfs / Debugfs / fdinfo telemetry**:
   - `/sys/class/drm/card*/device/{gpu_busy_percent,gpu_busy_detail,mem_info_vram_total,mem_info_vram_used}`: [`0006`](patches/0006-drm-nouveau-pmu-hw-busy-sysfs.patch)
   - `/sys/kernel/debug/dri/*/pstate` (`VRAM:` line): [`0002`](patches/0002-drm-nouveau-ttm-vram-accounting-debugfs.patch)
@@ -97,7 +107,9 @@ Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/no
 - **Hardware research & reverse-engineering corpus**:
   - Primary register / Falcon / `390.157` RM notes: [`docs/RECLOCKING_NOTES.md`](docs/RECLOCKING_NOTES.md)
   - Empirical cross-audit (`nouveau-fix`, 47/47 DDR3 rules, `GF119`, `GDDR5`): [`docs/research/NOUVEAU_FIX_AUDIT_AND_FERMI_FINDINGS.md`](docs/research/NOUVEAU_FIX_AUDIT_AND_FERMI_FINDINGS.md)
-  - Specific hardware & crash RCAs: [`GF108_QUADRO600.md`](docs/research/GF108_QUADRO600.md), [`FENCE_SYNC_NULL_DEREF_OOPS.md`](docs/research/FENCE_SYNC_NULL_DEREF_OOPS.md), [`WEDGED_RUNLIST_HANG.md`](docs/research/WEDGED_RUNLIST_HANG.md)
+  - Maxwell 1 Falcon firmware harness (`tools/build-fuc.sh`, FECS commands, `0044` watchdog, reading the proprietary FECS image from an `mmiotrace`, the `0046` pipeline halt, why ELPG is not ported): [`docs/research/FECS_FIRMWARE_HARNESS.md`](docs/research/FECS_FIRMWARE_HARNESS.md)
+  - Maxwell 1 performance audit (why custom Falcon firmware adds no frame rate on `GM108`, RM `580.196.07` second-pass GR init, unported deltas): [`docs/research/GM108_GR_RM580_AUDIT.md`](docs/research/GM108_GR_RM580_AUDIT.md)
+  - Specific hardware & crash RCAs: [`GF108_QUADRO600.md`](docs/research/GF108_QUADRO600.md), [`FENCE_SYNC_NULL_DEREF_OOPS.md`](docs/research/FENCE_SYNC_NULL_DEREF_OOPS.md), [`WEDGED_RUNLIST_HANG.md`](docs/research/WEDGED_RUNLIST_HANG.md), [`GM108_BOOT_ANOMALIES_RCA.md`](docs/research/GM108_BOOT_ANOMALIES_RCA.md) (hardware boots of `0045`/`0046`/`0050`: the `PRIVRING` read faults at `0x619444`, `0x6013d5` and `0x022554`, how the fault handler masks addresses, the NVK `VM_BIND` range that is not page-aligned, the `nvidia.ko` load loop behind `NVRM ... already bound to nouveau`)
   - Exploratory research (separate from core driver): [`vulkan-on-fermi.md`](docs/research/vulkan-on-fermi.md), [`video-encoding-architecture.md`](docs/research/video-encoding-architecture.md), [`vram-pooling-and-compression.md`](docs/research/vram-pooling-and-compression.md), [`stereoscopic-3d-vision.md`](docs/research/stereoscopic-3d-vision.md)
   - Open tasks & backlog: [`docs/TODO.md`](docs/TODO.md)
 
@@ -110,7 +122,9 @@ Generation patch slot allocation in [`tools/nouveau-matrix-builder.py`](tools/no
 | Rebuild monolithic patch | `make regen-patch` | Regenerates `nouveau.patch` from `patches/series` (stripping `# ` comment headers). |
 | Run unit + patch matrix suite | `make check` | Runs `python3 -m unittest testing/test_fermi_golden.py -v` (9 tests incl. `gcc -Werror` `FEXEC_CORE` parity via `testing/test_fermi_fexec_c.c` + VBIOS DB sweep) and `bash testing/test-kernel-matrix.sh --check-series --upstream-matrix`. |
 | Compile against installed kernels | `make test-compile` | Runs `bash testing/test-kernel-matrix.sh --compile-installed` across `/usr/lib/modules/*/build`. |
-| Check generation isolation | `python3 tools/nouveau-matrix-builder.py --check-isolation` | Ensures non-universal generation patch ranges (`0010..0019`, `0020..0029`, etc.) do not collide on subdev files and apply with `--fuzz=0`. |
+| Check generation isolation | `python3 tools/nouveau-matrix-builder.py check-isolation` | Ensures non-universal generation patch ranges (`0010..0019`, `0020..0029`, etc.) do not collide on subdev files and apply with `--fuzz=0`. |
+| Audit logging / disk traffic | `journalctl -k -b -o cat \| wc -c` and `journalctl -k -b -o cat \| sed -E 's/[0-9a-f]+/N/g' \| sort \| uniq -c \| sort -rn \| head` | Required for every new patch (§1.6): kernel journal bytes per boot and the top repeated messages. Keep new output in KB/day; any per-poll/per-frame message is a bug. |
+| Rebuild a GR Falcon blob | `tools/build-fuc.sh <name>.fuc5 <out.h> <include dir>` + `tools/fuc-equiv.py old.dis new.dis <added functions>` | Assembles `hubgm107`/`gpcgm107`/`hubgk208`/`gpcgk208` byte-identically with envytools, then proves from two `envydis` listings that a changed blob only adds code (see [`docs/research/FECS_FIRMWARE_HARNESS.md`](docs/research/FECS_FIRMWARE_HARNESS.md)). |
 | Prepare build tree | `make src-prep` | Extracts `nouveau-source.tar.gz` and applies `patches/series` into `build/nouveau-source` + `build/nouveau-dkms-$(VERSION)`. |
 | Collect hardware telemetry | `sudo python3 tools/nouveau-fermi-diag.py` | Dumps PCI IDs, VBIOS BIT tables (`P`, `M`, `U`, `C`, `d`), and live MMIO regs into `nouveau_fermi_diag_report.md`. |
 | Sniff / trace NVIDIA reclock | `sudo python3 tools/sniff-memory-reclock.py` / [`run-mmiotrace.sh`](tools/run-mmiotrace.sh) | Captures idle vs 3D BAR0 register diffs or kernel `mmiotrace` + `demmt`/`demmio` decode; decode PMU scripts with [`decode-pmu-memx.py`](tools/decode-pmu-memx.py) or RM disassembly with [`extract-nv6997-writes.py`](tools/extract-nv6997-writes.py). |

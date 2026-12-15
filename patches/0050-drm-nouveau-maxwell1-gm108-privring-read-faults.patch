@@ -1,0 +1,90 @@
+# Maxwell 1: GM108 does not answer 0x619444, the legacy VGA CRTC port, or the Fermi FBPA mask 0x022554; skip or redirect the reads that raise PRIVRING faults
+diff -ruN a/nvkm/engine/gr/gm107.c b/nvkm/engine/gr/gm107.c
+--- a/nvkm/engine/gr/gm107.c	2026-12-15 03:58:11.255652649 +0530
++++ b/nvkm/engine/gr/gm107.c	2026-12-15 03:58:27.817209977 +0530
+@@ -474,9 +474,17 @@
+ 			if (ver == 0x20 && hdr >= 8) {
+ 				data = nvbios_rd32(bios, data + 0x04);
+ 				if (data) {
+-					u32 save = nvkm_rd32(device, 0x619444);
++					/* GM108 does not answer a read of 0x619444:
++					 * it raises a PRIVRING fault and returns
++					 * zero, so the saved value is zero and the
++					 * restore only writes zero back.
++					 */
++					bool keep = device->chipset != 0x118;
++					u32 save = keep ? nvkm_rd32(device, 0x619444) : 0;
++
+ 					nvbios_init(subdev, data);
+-					nvkm_wr32(device, 0x619444, save);
++					if (keep)
++						nvkm_wr32(device, 0x619444, save);
+ 				}
+ 			}
+ 		}
+diff -ruN a/nvkm/subdev/devinit/base.c b/nvkm/subdev/devinit/base.c
+--- a/nvkm/subdev/devinit/base.c	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/subdev/devinit/base.c	2026-12-15 03:58:27.817411596 +0530
+@@ -90,8 +90,12 @@
+ 		init->force_post = false;
+ 	}
+ 
+-	/* unlock the extended vga crtc regs */
+-	nvkm_lockvgac(subdev->device, false);
++	/* unlock the extended vga crtc regs; the legacy VGA ports of a GM108
++	 * do not answer, a read raises a PRIVRING fault, so there is nothing
++	 * to unlock there
++	 */
++	if (subdev->device->chipset != 0x118)
++		nvkm_lockvgac(subdev->device, false);
+ 	return 0;
+ }
+ 
+@@ -113,8 +117,9 @@
+ 	if (init->func->dtor)
+ 		data = init->func->dtor(init);
+ 
+-	/* lock crtc regs */
+-	nvkm_lockvgac(subdev->device, true);
++	/* lock crtc regs; the legacy VGA ports of a GM108 do not answer */
++	if (subdev->device->chipset != 0x118)
++		nvkm_lockvgac(subdev->device, true);
+ 	return data;
+ }
+ 
+diff -ruN a/nvkm/subdev/devinit/nv50.c b/nvkm/subdev/devinit/nv50.c
+--- a/nvkm/subdev/devinit/nv50.c	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/subdev/devinit/nv50.c	2026-12-15 03:58:27.817519786 +0530
+@@ -99,7 +99,11 @@
+ 	 */
+ 	if (!base->post) {
+ 		nvkm_devinit_disable(base);
+-		if (!device->disp)
++		/* GM108's legacy VGA CRTC registers do not answer, so the
++		 * probe below would only fault and read zero; assume the
++		 * board was not initialised, as for a GPU without display
++		 */
++		if (!device->disp || device->chipset == 0x118)
+ 			base->post = true;
+ 	}
+ 
+diff -ruN a/nvkm/subdev/fb/ramgk104.c b/nvkm/subdev/fb/ramgk104.c
+--- a/nvkm/subdev/fb/ramgk104.c	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/subdev/fb/ramgk104.c	2026-12-15 03:58:23.134001941 +0530
+@@ -1546,7 +1546,15 @@
+ 	 * the others....
+ 	 */
+ 	ram->parts = nvkm_rd32(device, 0x022438);
+-	ram->pmask = nvkm_rd32(device, 0x022554);
++	/* Maxwell moved the FBPA disable mask to 0x021c14; 0x022554 is the
++	 * Fermi/Kepler register and a read faults on GM108 (PRIVRING) and
++	 * returns zero.  GM107/GM108 already read 0x021c14 in
++	 * gm107_ram_probe_fbp().
++	 */
++	if (device->card_type == GM100)
++		ram->pmask = nvkm_rd32(device, 0x021c14);
++	else
++		ram->pmask = nvkm_rd32(device, 0x022554);
+ 	ram->pnuts = 0;
+ 	for (i = 0, tmp = 0; i < ram->parts; i++) {
+ 		if (!(ram->pmask & (1 << i))) {
