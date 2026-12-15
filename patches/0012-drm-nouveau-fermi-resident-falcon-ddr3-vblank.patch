@@ -983,7 +983,7 @@ diff -ruN a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ramgf100.c
  	/* lookup memory config data relevant to the target frequency */
  	rammap.data = nvbios_rammapEm(bios, freq / 1000, &ver, &rammap.size,
  				      &cnt, &ramcfg.size, &cfg);
-@@ -408,6 +890,22 @@
+@@ -408,8 +890,23 @@
  {
  	struct gf100_ram *ram = gf100_ram(base);
  	struct nvkm_device *device = ram->base.fb->subdev.device;
@@ -1003,9 +1003,12 @@ diff -ruN a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ramgf100.c
 +		return 0;
 +	}
 +
- 	ram_exec(&ram->fuc, nvkm_boolopt(device->cfgopt, "NvMemExec", true));
- 	return 0;
+-	ram_exec(&ram->fuc, nvkm_boolopt(device->cfgopt, "NvMemExec", true));
+-	return 0;
++	return ram_exec(&ram->fuc, nvkm_boolopt(device->cfgopt, "NvMemExec", true));
  }
+ 
+ void
 @@ -436,7 +934,65 @@
  	};
  	struct gf100_ram *ram = gf100_ram(base);

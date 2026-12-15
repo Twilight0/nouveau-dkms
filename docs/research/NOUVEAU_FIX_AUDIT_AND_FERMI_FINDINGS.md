@@ -123,3 +123,27 @@ Relevant for `GT 730` (`500 MHz`), `nvc1#2` mid-band straps, and synthetic P3 `0
 * **Cold-Chip Voltage (`byte 14`/`16`), PWM Regulators & VID GPIO Mask (`volt-levels.md`, `gf108-two-traces.md`):** Parse VBIOS perf **byte 14** (cold voltage, `!= 0x0f`) and **byte 16** (`°C` threshold, `+5 °C` hysteresis) to stop `20–30 mV` cold undervolting on `GT 630M`/`NVS 5200M`/`Quadro 600`/`NVS 315`; add mobile PWM voltage support in `volt/gf100.c`; mask ALL VBIOS VID GPIO lines across `0x00e104`/`0x00e108`/`0x00e280` (e.g., `Quadro 600` GPIO 16–17 in `0x00e280`).
 * **Verified Fermi Hardware Clock Counters (`gpc-counter.md`):** `0x134124/28 + i*0x200` (`GPCCLK = GPC2CLK/2`), `0x1373b0/b4` (`0=SYS2CLK`, `1=HUB2CLK`, `2=copy`, `3=MSDCLK`, `4=PCIe ~100.89 MHz`), `0x1373c0/c4` (`0=GPC2CLK`, `1=LTC2CLK`, `2=XBAR2CLK`, `3..5=PLL refs`, `6..7=GPC/LTC div`).
 * **`0x10a5xx` & PowerMizer Notes (`nvidia-logic.md`):** Counters `0x10a504..` are **31-bit** (`~10.6 s` wrap at `202.5 MHz`) and reset on S3; NVIDIA ramps straight `03 -> 0f` (`~0.25 s`, `>60%` load) and steps down one level every `8 s` (`<22%` / `<6%`). Also note stale `0x13b154` `GF114` boot fault comes harmlessly from VBIOS `init` writing 4 `PXBAR` ports on 2-GPC silicon.
+
+---
+
+## 7. Delta Audit (`2026-12-05`..`2026-12-15`, `xnderv/nouveau-fix`)
+
+Reviewed 20+ new commits (`399aa60f`..`933d8718`) added after the `2026-12-04` audit:
+
+### 7.1 `GF117` & `GF119` Single-Strobe GPIO Voltage ID (`00dfd8a8`) — **Ported in `v3.1.1-rc4` (`0019`)**
+* Upstream `gf119_gpio_drive()` fires `0x00d604 |= BIT(0)` after **every individual GPIO pin**, causing multi-pin VID ramps (`07 -> 0f`) to step through transient intermediate voltages.
+* NVIDIA `390.157` stages all VBIOS-mapped VID pins (`0x00d610 + line*4`) under a spinlock and commits them atomically with **one single strobe** (`0x00d604 |= BIT(0)`, polling bit 0 clear up to `1000 us`).
+* Ported to `patches/0019-drm-nouveau-gf119-optimus-head-fix.patch` (`gf119_gpio_set_vid()`, gated to `chipset == 0xd7 || chipset == 0xd9`, `drive_lock` spinlock serializing `gf119_gpio_drive()`/`gf119_gpio_reset()`).
+
+### 7.2 `nvkm_memx_fini` & `gf100_ram_prog` Error Propagation (`7acba3c0`, `2c44a6d3`) — **Ported in `v3.1.1-rc4` (`0011`, `0012`)**
+* `nvkm_memx_fini()` previously ignored `nvkm_pmu_send()` errors (such as `-EBUSY`), logging uninitialized `reply[0..1]` and returning `0`. Now checks `ret`, frees `memx`, and returns `ret` (`patches/0011`).
+* `gf100_ram_prog()` previously discarded `ram_exec()`'s return code and returned `0`. Now returns `ram_exec(...)` directly (`patches/0012`).
+
+### 7.3 `GF119` DDR3 Timing Order & `GF108`/`GF116` Conditional `0x10f324` MR3 (`fccd082a`, `e89e5fe9`, `3df2ce1c`, `90ecc3d8`)
+* Independently confirms single-controller `GF119` DDR3 `0x62c000` (`0x03030000` / `0x03030300`) across 26/27 captured scripts (note: `nouveau-fix` has not yet run live active-display `GF119`; our `v3.1.1-rc3` `0x610700`/`0x625008` host bracket from `@Bonjour540`'s Sony VAIO trace is ahead on active-display `GF119`).
+* On `GF119` boards with `500`/`600 MHz` targets (`P >= 3`, `<= 750 MHz`), `390.157` updates `0x10f290[16:8]` (`tRFC`) before `0x10f210 = 0`; on `800`/`900 MHz` (`P = 2`), it writes `tRFC` with the rest of the timing block.
+* On `GF108` and 3-partition `GF116` (`GT 555M`), the 6× `0x10f324` (`3cb 6cb 1cb 3ca 6ca 1ca`) MR3 sequence on `324 MHz` DLL-ON PLL entry is governed by a 58-byte `BIT 'I'` init subroutine testing raw strap `(0x101000 & 0x3c) == 0x18` (25/25 trace match).
+
+### 7.4 VBIOS-Driven Fermi GDDR5 Generator (`1ea5fdd4`, `cdfe70cf`, `151153c7`) & Sync P-State Errors (`512a1c6e`)
+* Complete plain-C VBIOS-driven Fermi **GDDR5** memory reclocking generator (`130/135` scripts word-for-word across 13 boards / 7 chips; hardware-verified overnight on `GF114` `GTX 560 Ti` with active display and `Gigabyte GTS 450` `GF106` GDDR5) — prime reference for our `v3.2.0` Phase 3 Fermi GDDR5 milestone (`#57` `Quadro 3000M`).
+* `512a1c6e` also propagates synchronous pstate transition errors back to `debugfs/pstate` writers (tracked for `v3.2.0`).

@@ -27,6 +27,7 @@ UPSTREAM_FILES=(
     "include/nvkm/engine/fifo.h"
     "include/nvkm/engine/disp.h"
     "include/nvkm/subdev/clk.h"
+    "include/nvkm/subdev/gpio.h"
     "include/nvkm/subdev/therm.h"
     "include/nvkm/subdev/volt.h"
     "nouveau_abi16.c"
@@ -67,6 +68,8 @@ UPSTREAM_FILES=(
     "nvkm/subdev/fb/ramgf100.c"
     "nvkm/subdev/fb/ramgk104.c"
     "nvkm/subdev/fb/sddr3.c"
+    "nvkm/subdev/gpio/base.c"
+    "nvkm/subdev/gpio/gf119.c"
     "nvkm/subdev/mmu/uvmm.c"
     "nvkm/subdev/pci/pcie.c"
     "nvkm/subdev/pmu/fuc/gf100.fuc3.h"
@@ -76,6 +79,7 @@ UPSTREAM_FILES=(
     "nvkm/subdev/therm/gm107.c"
     "nvkm/subdev/therm/nv50.c"
     "nvkm/subdev/volt/base.c"
+    "nvkm/subdev/volt/gpio.c"
 )
 
 log_info() { printf '\033[1;34m[INFO]\033[0m %s\n' "$*"; }

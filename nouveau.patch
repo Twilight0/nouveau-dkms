@@ -3379,7 +3379,14 @@ diff -ruN a/nvkm/subdev/pmu/memx.c b/nvkm/subdev/pmu/memx.c
  	nvkm_wr32(device, 0x10a1c0, 0x01000000 | memx->base);
  	return 0;
  }
-@@ -82,7 +84,8 @@
+@@ -76,24 +78,30 @@
+ 	struct nvkm_subdev *subdev = &pmu->subdev;
+ 	struct nvkm_device *device = subdev->device;
+ 	u32 finish, reply[2];
++	int ret = 0;
+ 
+ 	/* flush the cache... */
+ 	memx_out(memx);
  
  	/* release data segment access */
  	finish = nvkm_rd32(device, 0x10a1c0) & 0x00ffffff;
@@ -3389,6 +3396,24 @@ diff -ruN a/nvkm/subdev/pmu/memx.c b/nvkm/subdev/pmu/memx.c
  
  	/* call MEMX process to execute the script, and wait for reply */
  	if (exec) {
+-		nvkm_pmu_send(pmu, reply, PROC_MEMX, MEMX_MSG_EXEC,
+-			      memx->base, finish);
++		ret = nvkm_pmu_send(pmu, reply, PROC_MEMX, MEMX_MSG_EXEC,
++				    memx->base, finish);
++		if (ret)
++			goto out_free;
++
+ 		nvkm_debug(subdev, "Exec took %uns, PMU_IN %08x\n",
+ 			   reply[0], reply[1]);
+ 	}
+ 
++out_free:
+ 	kfree(memx);
+-	return 0;
++	return ret;
+ }
+ 
+ void
 diff -ruN a/nvkm/subdev/fb/fexec_code.inc b/nvkm/subdev/fb/fexec_code.inc
 --- a/nvkm/subdev/fb/fexec_code.inc	1970-01-01 02:00:00.000000000 +0200
 +++ b/nvkm/subdev/fb/fexec_code.inc	2026-11-02 19:09:37.397171319 +0200
@@ -4373,7 +4398,7 @@ diff -ruN a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ramgf100.c
  	/* lookup memory config data relevant to the target frequency */
  	rammap.data = nvbios_rammapEm(bios, freq / 1000, &ver, &rammap.size,
  				      &cnt, &ramcfg.size, &cfg);
-@@ -408,6 +890,22 @@
+@@ -408,8 +890,23 @@
  {
  	struct gf100_ram *ram = gf100_ram(base);
  	struct nvkm_device *device = ram->base.fb->subdev.device;
@@ -4393,9 +4418,12 @@ diff -ruN a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ramgf100.c
 +		return 0;
 +	}
 +
- 	ram_exec(&ram->fuc, nvkm_boolopt(device->cfgopt, "NvMemExec", true));
- 	return 0;
+-	ram_exec(&ram->fuc, nvkm_boolopt(device->cfgopt, "NvMemExec", true));
+-	return 0;
++	return ram_exec(&ram->fuc, nvkm_boolopt(device->cfgopt, "NvMemExec", true));
  }
+ 
+ void
 @@ -436,7 +934,65 @@
  	};
  	struct gf100_ram *ram = gf100_ram(base);
@@ -8575,6 +8603,145 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/sddr3.c b/nvkm/subdev/fb/sddr3
  		break;
  	}
  }
+--- a/include/nvkm/subdev/gpio.h
++++ b/include/nvkm/subdev/gpio.h
+@@ -17,6 +17,7 @@
+ };
+ 
+ struct nvkm_gpio {
++	spinlock_t drive_lock;
+ 	const struct nvkm_gpio_func *func;
+ 	struct nvkm_subdev subdev;
+ 
+@@ -35,6 +36,7 @@
+ int nv10_gpio_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_gpio **);
+ int nv50_gpio_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_gpio **);
+ int g94_gpio_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_gpio **);
++int gf119_gpio_set_vid(struct nvkm_gpio *, const u8 tags[8], u8 mask, u8 vid);
+ int gf119_gpio_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_gpio **);
+ int gk104_gpio_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_gpio **);
+ int ga102_gpio_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_gpio **);
+--- a/nvkm/subdev/gpio/base.c
++++ b/nvkm/subdev/gpio/base.c
+@@ -231,6 +231,7 @@
+ 		return -ENOMEM;
+ 
+ 	nvkm_subdev_ctor(&nvkm_gpio, device, type, inst, &gpio->subdev);
++	spin_lock_init(&gpio->drive_lock);
+ 	gpio->func = func;
+ 
+ 	return nvkm_event_init(&nvkm_gpio_intr_func, &gpio->subdev, 2, func->lines, &gpio->event);
+--- a/nvkm/subdev/gpio/gf119.c
++++ b/nvkm/subdev/gpio/gf119.c
+@@ -23,6 +23,8 @@
+  */
+ #include "priv.h"
+ 
++#include <linux/iopoll.h>
++
+ void
+ gf119_gpio_reset(struct nvkm_gpio *gpio, u8 match)
+ {
+@@ -30,6 +32,7 @@
+ 	struct nvkm_bios *bios = device->bios;
+ 	u8 ver, len;
+ 	u16 entry;
++	unsigned long flags;
+ 	int ent = -1;
+ 
+ 	while ((entry = dcb_gpio_entry(bios, 0, ++ent, &ver, &len))) {
+@@ -46,20 +49,76 @@
+ 
+ 		nvkm_gpio_set(gpio, 0, func, line, defs);
+ 
++		spin_lock_irqsave(&gpio->drive_lock, flags);
+ 		nvkm_mask(device, 0x00d610 + (line * 4), 0xff, unk0);
++		spin_unlock_irqrestore(&gpio->drive_lock, flags);
+ 		if (unk1--)
+ 			nvkm_mask(device, 0x00d740 + (unk1 * 4), 0xff, line);
+ 	}
++}
++
++static void
++gf119_gpio_stage(struct nvkm_device *device, int line, int dir, int out)
++{
++	u32 data = ((dir ^ 1) << 13) | (out << 12);
++
++	nvkm_mask(device, 0x00d610 + (line * 4), 0x00003000, data);
+ }
+ 
+ int
+ gf119_gpio_drive(struct nvkm_gpio *gpio, int line, int dir, int out)
+ {
+ 	struct nvkm_device *device = gpio->subdev.device;
+-	u32 data = ((dir ^ 1) << 13) | (out << 12);
+-	nvkm_mask(device, 0x00d610 + (line * 4), 0x00003000, data);
+-	nvkm_mask(device, 0x00d604, 0x00000001, 0x00000001); /* update? */
++	unsigned long flags;
++
++	spin_lock_irqsave(&gpio->drive_lock, flags);
++	gf119_gpio_stage(device, line, dir, out);
++	nvkm_mask(device, 0x00d604, BIT(0), BIT(0));
++	spin_unlock_irqrestore(&gpio->drive_lock, flags);
+ 	return 0;
++}
++
++/* On GF117/GF119 the strobe applies all prepared output lines together.
++ * Resolve every VBIOS mapping before touching any pending output. */
++int
++gf119_gpio_set_vid(struct nvkm_gpio *gpio, const u8 tags[8], u8 mask, u8 vid)
++{
++	struct nvkm_device *device = gpio->subdev.device;
++	struct dcb_gpio_func pins[8];
++	unsigned long flags;
++	u32 lines = 0, status;
++	int bit, ret;
++
++	if (!mask)
++		return 0;
++
++	for (bit = 0; bit < ARRAY_SIZE(pins); bit++) {
++		if (!(mask & BIT(bit)))
++			continue;
++		ret = nvkm_gpio_find(gpio, 0, tags[bit], 0xff, &pins[bit]);
++		if (ret)
++			return ret;
++		if (pins[bit].line >= 32 || (lines & BIT(pins[bit].line)))
++			return -EINVAL;
++		lines |= BIT(pins[bit].line);
++	}
++
++	spin_lock_irqsave(&gpio->drive_lock, flags);
++	for (bit = 0; bit < ARRAY_SIZE(pins); bit++) {
++		if (mask & BIT(bit)) {
++			u8 logic = pins[bit].log[!!(vid & BIT(bit))];
++
++			gf119_gpio_stage(device, pins[bit].line,
++					 !!(logic & 2), logic & 1);
++		}
++	}
++	nvkm_mask(device, 0x00d604, BIT(0), BIT(0));
++	ret = read_poll_timeout_atomic(nvkm_rd32, status,
++				       !(status & BIT(0)) || status == ~0U,
++				       1, 1000, false, device, 0x00d604);
++	spin_unlock_irqrestore(&gpio->drive_lock, flags);
++
++	return status == ~0U ? -EIO : ret;
+ }
+ 
+ int
+--- a/nvkm/subdev/volt/gpio.c
++++ b/nvkm/subdev/volt/gpio.c
+@@ -57,6 +57,9 @@
+ 	struct nvkm_gpio *gpio = volt->subdev.device->gpio;
+ 	int i;
+ 
++	if (volt->subdev.device->chipset == 0xd7 || volt->subdev.device->chipset == 0xd9)
++		return gf119_gpio_set_vid(gpio, tags, volt->vid_mask, vid);
++
+ 	for (i = 0; i < ARRAY_SIZE(tags); i++, vid >>= 1) {
+ 		if (volt->vid_mask & (1 << i)) {
+ 			int ret = nvkm_gpio_set(gpio, 0, tags[i], 0xff, vid & 1);
 --- a/nvkm/subdev/therm/gm107.c	2026-06-12 03:33:26.000000000 +0530
 +++ b/nvkm/subdev/therm/gm107.c	2026-12-09 19:39:40.973836204 +0530
 @@ -23,6 +23,8 @@
