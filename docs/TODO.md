@@ -11,6 +11,9 @@ This document tracks completed milestones, open engineering tasks, and the multi
 - **[`research/stereoscopic-3d-vision.md`](research/stereoscopic-3d-vision.md)**: Active-shutter stereoscopic 3D hardware reference and USB IR emitter protocol.
 - **[`research/WINDOWS_391_35_OEM_QUIRKS_AND_3DVISION.md`](research/WINDOWS_391_35_OEM_QUIRKS_AND_3DVISION.md)**: Cross-OEM Fermi/Kepler/Maxwell notebook RM quirks (`VarBusLinkWidth`, `DitherAlgo6`, `ModesetBlankDelay`, `RmCeElcgWar1895530`, `RMI2cRevalidateDdcPortWAR`, `RMEdpPowerOnToMLTimeMs`) and 3D Vision USB PIDs/FX2 `0xC2` firmware layout from Windows WHQL `391.35`.
 - **[`research/NVIDIA_470_256_KEPLER_MAXWELL1_FINDINGS.md`](research/NVIDIA_470_256_KEPLER_MAXWELL1_FINDINGS.md)**: Static binary findings from `NVIDIA-Linux-x86_64-470.256.02` (`flcnBootstrapOS_GK104` unsigned PMU through `GM107`/`GM108`, `acr*_GM200` ACR boundary, `750 us` `ISOHUB` MCLK FB-stop budget, `RMPcieGenSwitchOnPmu`, `RmMClkP5LinkTrainingWckStopClks`).
+- **[`research/FECS_FIRMWARE_HARNESS.md`](research/FECS_FIRMWARE_HARNESS.md)**: Maxwell 1 custom FECS/GPC Falcon build toolchain (`tools/build-fuc.sh`), the host-to-FECS command path, why `ctxsw_size = 0` is correct, the `0044` context-switch watchdog, how the proprietary FECS/GPCCS images are read from an `mmiotrace`, the `0046` pipeline halt, and why ELPG is not ported.
+- **[`research/GM108_GR_RM580_AUDIT.md`](research/GM108_GR_RM580_AUDIT.md)**: `GM108` GR audit against a `580.196.07` `mmiotrace`: why a custom Falcon firmware adds no frame rate at `1176 MHz` / `1001 MHz` / Gen3, context and icmd parity, the RM second-pass GR init behind `NvMaxwell1GrTuning`, and the deltas left unported.
+- **[`research/GM108_BOOT_ANOMALIES_RCA.md`](research/GM108_BOOT_ANOMALIES_RCA.md)**: GM108 boot analysis and hardware results: the three `PRIVRING` read faults (`0x619444`, `0x6013d5`, `0x022554`), how the fault handler masks addresses, the NVK `VM_BIND` range that is not page-aligned, and the `nvidia.ko` load loop behind `NVRM ... already bound to nouveau`.
 - **[`research/NVIDIA_340_108_TESLA_FERMI_FINDINGS.md`](research/NVIDIA_340_108_TESLA_FERMI_FINDINGS.md)**: Static binary findings from `NVIDIA-Linux-x86_64-340.108` (Tesla `GT212`/`GT21x` `OBJSEQ` `0x14` & `0x2d` VBlank opcodes, `750 us` / `1.2 ms` `ISOHUB` FB-stop ceiling, `GT21x` SDDR3 shmoo registers `0x100720`/`0x1111e0`/`0x111400`, `RMFBTrainingCMOS`/`CML`, and HWSQ `RmUnrollBurstForFbstop`).
 - **[`CHANGELOG.md`](CHANGELOG.md)**: Release changelog and version history.
 
@@ -209,6 +212,24 @@ graph TD
 ---
 
 ## Falcon Microcode & Memory Controller Expansion
+
+- [x] **Custom FECS/GPC Firmware Harness (Maxwell 1, `GM107`/`GM108`)**:
+  - Added `tools/fuc-preproc.py` + `tools/build-fuc.sh`: `envyas` has no preprocessor, so the helper handles `#define`/`#include`/`#if` and the historical `/*\n*/` line-join trick. `hubgm107`/`gpcgm107`/`hubgk208`/`gpcgk208` now rebuild **byte-identically**.
+  - Mapped the host interface: `0x409500` (arg) / `0x409504` (method) is delivered to the internal `hub.fuc` as a **FIFO command** handled by the main loop, not the `FWMTHD` trap path. The internal fw implements `0x0001` (set channel), `0x0002` (save context) and `0x4001` (auto ctxsw); everything else becomes `(cmd << 16) | E_BAD_COMMAND` in `CC_SCRATCH[5]`.
+  - Probed `GM108` (`10de:1347`): `CC_SCRATCH[1]` reports a **total PGRAPH context size of `0x14b00` (84,736 bytes)**; method `0x16` is rejected with `0x00160001`.
+  - Validated a custom `0x7e` echo command end-to-end (`scratch[0]` returns the argument, `0x16` still rejected).
+  - Closed the ZCULL premise: `ctxsw_size = 0` is the documented pre-GSP value; NVK sizes the ZCULL plane from geometry and does not read `ctxsw_size`; the 16 MiB `RMForceZCullRamSize` figure is TAGRAM, not the context image.
+  - Shipped `0044-drm-nouveau-maxwell1-fecs-ctxsw-watchdog.patch`: arms `CC_WATCHDOG` (`0x409430`, `0x80000000 | 0x3fffffff`) around `ctx_chan`/`ctx_xfer` and disarms on completion, guarded so only `hubgm107.fuc5.h` changes. The counter advances with active CTXCTL time, so idle GPUs never fire it; a stuck context transfer raises the existing host-visible `"FECS watchdog timeout"` ISR path instead of hanging silently.
+  - Records the transfer stage in `CC_SCRATCH[8]` and the active channel in `CC_SCRATCH[9]` (`0x01` xfer entry, `0x02` idle done, `0x03` exec, `0x04` load entry, `0x05` load done, `0x06` GPC issued, `0x07` mmctx done, `0x08` GPC done, `0x09` strand done, `0x0a` xfer done, `0x0b` chan entry, `0x0c` chan done); `gf100_gr_ctxctl_isr()` logs both on the timeout.
+  - Measured on `GM108`: userspace `--wd-arm 0x100` plus glmark2 fired the watchdog with no GPU loss; the installed firmware leaves `0x409430 = 0` at idle and produces no timeouts under normal rendering.
+  - Turns the timeout into recovery: the GR ISR schedules `gf100_gr_wd_work`, which calls `nvkm_fifo_engine_stuck()`. The FIFO marks the GR engine stuck and runs the existing runlist recovery; `nvkm_runl_rc()` resets a stuck engine even when `cxid` is not valid, and falls back to the wedged/kill-channels path if the reset fails.
+  - Validated with an injected bad channel pointer (`0x01 0xdeadbeef`): `UNBOUND_INST_BLOCK` FIFO fault, `FECS watchdog timeout (ctxsw stage 0x4 chan deadbeef)`, `rc scheduled`, GR reset, and a clean `2148 passes/s` smoke test afterward.
+  - Details and the remaining FECS/PMU options: [`docs/research/FECS_FIRMWARE_HARNESS.md`](research/FECS_FIRMWARE_HARNESS.md).
+
+- [ ] **Maxwell 1 Open Items (`0045`, `0046`)**:
+  - [ ] **`0045` reset-phase writes** (`0x418c74`/`0x418cf4`/`0x419024`): left unported until a fault report justifies them; they are exception/status masks with no RM handlers.
+  - [ ] **`0046` finish the halt path**: idle and under-load `0x04`/`0x05` pass (no error/IRQ, NVK workload completes with normal hash); fault-injected reset recovers via `pipeline halt failed (-110), resetting anyway` with no `WARNING:`/stack dump, and the NVK smoke test passes. Still unverified: the `pipeline halted for reset` success path and the `NvFecsHaltPipeline` default decision.
+  - Details: [`docs/research/GM108_GR_RM580_AUDIT.md`](research/GM108_GR_RM580_AUDIT.md), [`docs/research/FECS_FIRMWARE_HARNESS.md`](research/FECS_FIRMWARE_HARNESS.md), [`docs/research/GM108_BOOT_ANOMALIES_RCA.md`](research/GM108_BOOT_ANOMALIES_RCA.md).
 
 - [x] **Tier 1 — Board-Gated DDR3 Executor, Perf `v0x40` Discovery & GF108 Quadro 600 (`v2.4.0`)**:
   - Added board gate in `gf100_ram_calc_ddr3()` (`GF100_DDR3_L702X`, `GF100_DDR3_Q600`) so unsupported DDR3 boards log once cleanly and keep their boot memory clock while still scaling core, shader, and voltage (`07`/`0f`/`10`) with zero `-EINVAL` errors.

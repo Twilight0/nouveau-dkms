@@ -1,7 +1,6 @@
-# Maxwell 1: ZCULL info ioctl (GSP RM backport + GM10x geometry)
 diff -ruN a/include/nvkm/engine/gr.h b/include/nvkm/engine/gr.h
---- a/include/nvkm/engine/gr.h	2026-06-12 03:33:26.000000000 +0530
-+++ b/include/nvkm/engine/gr.h	2026-12-13 16:04:13.142797107 +0530
+--- a/include/nvkm/engine/gr.h
++++ b/include/nvkm/engine/gr.h
 @@ -3,9 +3,27 @@
  #define __NVKM_GR_H__
  #include <core/engine.h>
@@ -31,8 +30,8 @@ diff -ruN a/include/nvkm/engine/gr.h b/include/nvkm/engine/gr.h
  
  u64 nvkm_gr_units(struct nvkm_gr *);
 diff -ruN a/nouveau_abi16.c b/nouveau_abi16.c
---- a/nouveau_abi16.c	2026-12-13 16:03:23.199569243 +0530
-+++ b/nouveau_abi16.c	2026-12-13 16:04:24.351738566 +0530
+--- a/nouveau_abi16.c
++++ b/nouveau_abi16.c
 @@ -357,6 +357,36 @@
  }
  
@@ -71,8 +70,8 @@ diff -ruN a/nouveau_abi16.c b/nouveau_abi16.c
  {
  	struct drm_nouveau_channel_alloc *init = data;
 diff -ruN a/nouveau_abi16.h b/nouveau_abi16.h
---- a/nouveau_abi16.h	2026-06-12 03:33:26.000000000 +0530
-+++ b/nouveau_abi16.h	2026-12-13 16:04:13.186796870 +0530
+--- a/nouveau_abi16.h
++++ b/nouveau_abi16.h
 @@ -6,6 +6,7 @@
  	struct drm_device *dev, void *data, struct drm_file *file_priv
  
@@ -82,8 +81,8 @@ diff -ruN a/nouveau_abi16.h b/nouveau_abi16.h
  int nouveau_abi16_ioctl_channel_free(ABI16_IOCTL_ARGS);
  int nouveau_abi16_ioctl_grobj_alloc(ABI16_IOCTL_ARGS);
 diff -ruN a/nouveau_drm.c b/nouveau_drm.c
---- a/nouveau_drm.c	2026-12-13 16:03:23.174039793 +0530
-+++ b/nouveau_drm.c	2026-12-13 16:04:13.186796870 +0530
+--- a/nouveau_drm.c
++++ b/nouveau_drm.c
 @@ -1603,6 +1603,7 @@
  	DRM_IOCTL_DEF_DRV(NOUVEAU_GROBJ_ALLOC, nouveau_abi16_ioctl_grobj_alloc, DRM_RENDER_ALLOW),
  	DRM_IOCTL_DEF_DRV(NOUVEAU_NOTIFIEROBJ_ALLOC, nouveau_abi16_ioctl_notifierobj_alloc, DRM_RENDER_ALLOW),
@@ -93,8 +92,8 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
  	DRM_IOCTL_DEF_DRV(NOUVEAU_SVM_BIND, nouveau_svmm_bind, DRM_RENDER_ALLOW),
  	DRM_IOCTL_DEF_DRV(NOUVEAU_GEM_NEW, nouveau_gem_ioctl_new, DRM_RENDER_ALLOW),
 diff -ruN a/nouveau_drv.h b/nouveau_drv.h
---- a/nouveau_drv.h	2026-12-13 16:03:23.168699663 +0530
-+++ b/nouveau_drv.h	2026-12-13 16:04:24.351738566 +0530
+--- a/nouveau_drv.h
++++ b/nouveau_drv.h
 @@ -58,6 +58,43 @@
  
  #include "uapi/drm/nouveau_drm.h"
@@ -140,9 +139,9 @@ diff -ruN a/nouveau_drv.h b/nouveau_drv.h
  struct platform_device;
  
 diff -ruN a/nvkm/engine/gr/gm107.c b/nvkm/engine/gr/gm107.c
---- a/nvkm/engine/gr/gm107.c	2026-12-13 16:03:23.195663669 +0530
-+++ b/nvkm/engine/gr/gm107.c	2026-12-13 16:04:49.423620284 +0530
-@@ -655,11 +655,56 @@
+--- a/nvkm/engine/gr/gm107.c
++++ b/nvkm/engine/gr/gm107.c
+@@ -655,11 +655,61 @@
  	{}
  };
  
@@ -171,6 +170,11 @@ diff -ruN a/nvkm/engine/gr/gm107.c b/nvkm/engine/gr/gm107.c
 +	z->subregion_count = 16;
 +	z->subregion_width_align_pixels = width;
 +	z->subregion_height_align_pixels = 64;
++
++	/* The internal-FECS path does not expose a ZCULL image size; the
++	 * external-FECS path fills it from the FECS discovery.  Keep
++	 * ctxsw_size zero here until the context-buffer size is available.
++	 */
 +	z->ctxsw_size = gr->size_zcull;
 +	z->ctxsw_align = 0;
 +	gr->base.has_zcull_info = true;
@@ -201,8 +205,8 @@ diff -ruN a/nvkm/engine/gr/gm107.c b/nvkm/engine/gr/gm107.c
  	.init_bios = gm107_gr_init_bios,
  	.init_vsc_stream_master = gk104_gr_init_vsc_stream_master,
 diff -ruN a/nvkm/subdev/gsp/rm/gr.h b/nvkm/subdev/gsp/rm/gr.h
---- a/nvkm/subdev/gsp/rm/gr.h	2026-06-12 03:33:26.000000000 +0530
-+++ b/nvkm/subdev/gsp/rm/gr.h	2026-12-13 16:04:56.227591119 +0530
+--- a/nvkm/subdev/gsp/rm/gr.h
++++ b/nvkm/subdev/gsp/rm/gr.h
 @@ -52,4 +52,5 @@
  struct NV2080_CTRL_INTERNAL_ENGINE_CONTEXT_BUFFER_INFO;
  void r535_gr_get_ctxbuf_info(struct r535_gr *, int i,
@@ -210,8 +214,8 @@ diff -ruN a/nvkm/subdev/gsp/rm/gr.h b/nvkm/subdev/gsp/rm/gr.h
 +int r535_gr_get_zcull_info(struct r535_gr *, u32 ctxsw_size, u32 ctxsw_align);
  #endif
 diff -ruN a/nvkm/subdev/gsp/rm/r535/gr.c b/nvkm/subdev/gsp/rm/r535/gr.c
---- a/nvkm/subdev/gsp/rm/r535/gr.c	2026-06-12 03:33:26.000000000 +0530
-+++ b/nvkm/subdev/gsp/rm/r535/gr.c	2026-12-13 16:05:10.757532912 +0530
+--- a/nvkm/subdev/gsp/rm/r535/gr.c
++++ b/nvkm/subdev/gsp/rm/r535/gr.c
 @@ -248,12 +248,47 @@
  	}
  }
@@ -280,8 +284,8 @@ diff -ruN a/nvkm/subdev/gsp/rm/r535/gr.c b/nvkm/subdev/gsp/rm/r535/gr.c
  
  int
 diff -ruN a/nvkm/subdev/gsp/rm/r535/nvrm/gr.h b/nvkm/subdev/gsp/rm/r535/nvrm/gr.h
---- a/nvkm/subdev/gsp/rm/r535/nvrm/gr.h	2026-06-12 03:33:26.000000000 +0530
-+++ b/nvkm/subdev/gsp/rm/r535/nvrm/gr.h	2026-12-13 16:04:56.235591086 +0530
+--- a/nvkm/subdev/gsp/rm/r535/nvrm/gr.h
++++ b/nvkm/subdev/gsp/rm/r535/nvrm/gr.h
 @@ -10,6 +10,21 @@
  
  #define NV2080_CTRL_CMD_INTERNAL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO (0x20800a32) /* finn: Evaluated from "(FINN_NV20_SUBDEVICE_0_INTERNAL_INTERFACE_ID << 8) | NV2080_CTRL_INTERNAL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO_PARAMS_MESSAGE_ID" */
@@ -305,8 +309,8 @@ diff -ruN a/nvkm/subdev/gsp/rm/r535/nvrm/gr.h b/nvkm/subdev/gsp/rm/r535/nvrm/gr.
  
  #define NV2080_CTRL_INTERNAL_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID_COUNT 0x19
 diff -ruN a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gsp/rm/r570/gr.c
---- a/nvkm/subdev/gsp/rm/r570/gr.c	2026-06-12 03:33:26.000000000 +0530
-+++ b/nvkm/subdev/gsp/rm/r570/gr.c	2026-12-13 16:05:10.787532797 +0530
+--- a/nvkm/subdev/gsp/rm/r570/gr.c
++++ b/nvkm/subdev/gsp/rm/r570/gr.c
 @@ -169,6 +169,7 @@
  	NV2080_CTRL_INTERNAL_STATIC_GR_GET_CONTEXT_BUFFERS_INFO_PARAMS *info;
  	struct nvkm_subdev *subdev = &gr->base.engine.subdev;

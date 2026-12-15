@@ -1,0 +1,804 @@
+# Maxwell 1: in-tree FECS HALT_PIPELINE / RESUME commands, opt-in halt before GR reset (NvFecsHaltPipeline)
+diff -ruN a/nvkm/engine/gr/fuc/hubgm107.fuc5.h b/nvkm/engine/gr/fuc/hubgm107.fuc5.h
+--- a/nvkm/engine/gr/fuc/hubgm107.fuc5.h	2026-12-15 05:06:02.860020864 +0530
++++ b/nvkm/engine/gr/fuc/hubgm107.fuc5.h	2026-12-15 05:06:02.894704284 +0530
+@@ -441,7 +441,7 @@
+ 	0x020014fe,
+ 	0x12004002,
+ 	0xbd0002f6,
+-	0x05ca4104,
++	0x05e64104,
+ 	0xbd0010fe,
+ 	0x07004024,
+ 	0xbd0002f6,
+@@ -480,9 +480,9 @@
+ 	0x0001f601,
+ 	0x004104bd,
+ 	0x7e020f01,
+-	0x7e0006ad,
+-	0x0f0006bc,
+-	0x06fe7e10,
++	0x7e0006c9,
++	0x0f0006d8,
++	0x071a7e10,
+ 	0x000e9800,
+ 	0x7e010f98,
+ 	0x95000120,
+@@ -524,9 +524,9 @@
+ 	0x0040b700,
+ 	0x0132b680,
+ 	0x0fb41bf4,
+-	0x06fe7e00,
++	0x071a7e00,
+ 	0x7e000f00,
+-	0x800006ad,
++	0x800006c9,
+ 	0xf6020100,
+ 	0x04bd0001,
+ 	0x19f014bd,
+@@ -556,7 +556,7 @@
+ 	0x09f60237,
+ 	0xf404bd00,
+ 	0x31f40132,
+-	0x08e07e02,
++	0x0a237e02,
+ 	0xf094bd00,
+ 	0x00800799,
+ 	0x09f60217,
+@@ -565,8 +565,8 @@
+ 	0x00800699,
+ 	0x09f60237,
+ 	0xf404bd00,
+-	0xe07e0131,
+-	0x94bd0008,
++	0x237e0131,
++	0x94bd000a,
+ 	0x800699f0,
+ 	0xf6021700,
+ 	0x04bd0009,
+@@ -574,7 +574,7 @@
+ 	0xf92f0ef4,
+ 	0xf412b220,
+ 	0x32f40132,
+-	0x08e07e02,
++	0x0a237e02,
+ 	0x8020fc00,
+ 	0xf602c000,
+ 	0x04bd0002,
+@@ -584,7 +584,7 @@
+ 	0x0131f40d,
+ 	0x7e0232f4,
+ /* 0x054f: chsw_done */
+-	0x020008e0,
++	0x02000a23,
+ 	0xc3008001,
+ 	0x0002f602,
+ 	0x94bd04bd,
+@@ -595,32 +595,41 @@
+ /* 0x056c: main_not_ctx_switch */
+ 	0xf401e4b0,
+ 	0xf2b20c1b,
+-	0x0008687e,
++	0x0009ab7e,
+ /* 0x057b: main_not_ctx_chan */
+-	0xb0400ef4,
++	0xb05c0ef4,
+ 	0x1bf402e4,
+ 	0xf094bd2c,
+ 	0x00800799,
+ 	0x09f60237,
+ 	0xf404bd00,
+ 	0x32f40132,
+-	0x08e07e02,
++	0x0a237e02,
+ 	0xf094bd00,
+ 	0x00800799,
+ 	0x09f60217,
+ 	0xf404bd00,
+ /* 0x05aa: main_not_ctx_save */
+-	0xef94110e,
++	0xe4b02d0e,
++	0x0b1bf404,
++	0x0007887e,
++	0xfee40ef5,
++/* 0x05b8: main_not_halt */
++	0xf405e4b0,
++	0x617e0b1b,
++	0x0ef50008,
++/* 0x05c6: main_not_resume */
++	0xef94fed6,
+ 	0x01f5f010,
+ 	0x0002f87e,
+-	0xfee40ef5,
+-/* 0x05b8: main_done */
++	0xfec80ef5,
++/* 0x05d4: main_done */
+ 	0x29f024bd,
+ 	0x3000801f,
+ 	0x0002f602,
+ 	0x0ef504bd,
+-/* 0x05ca: ih */
+-	0x00f9fed2,
++/* 0x05e6: ih */
++	0x00f9feb6,
+ 	0x88fe80f9,
+ 	0xf980f901,
+ 	0xf9a0f990,
+@@ -637,12 +646,12 @@
+ 	0x0e0400b0,
+ 	0x1d004001,
+ 	0xbd000ef6,
+-/* 0x060d: ih_no_fifo */
++/* 0x0629: ih_no_fifo */
+ 	0x00abe404,
+ 	0x0c0bf401,
+ 	0x014e100d,
+ 	0x00047e40,
+-/* 0x061d: ih_no_ctxsw */
++/* 0x0639: ih_no_ctxsw */
+ 	0x00abe400,
+ 	0x560bf404,
+ 	0x4007088e,
+@@ -665,13 +674,13 @@
+ 	0x004b0002,
+ 	0x8ebfb201,
+ 	0x7e400144,
+-/* 0x0677: ih_no_fwmthd */
++/* 0x0693: ih_no_fwmthd */
+ 	0x4b00008f,
+ 	0xb0bd0504,
+ 	0xf4b4abff,
+ 	0x00800c0b,
+ 	0x0bf60307,
+-/* 0x068b: ih_no_other */
++/* 0x06a7: ih_no_other */
+ 	0x4004bd00,
+ 	0x0af60100,
+ 	0xfc04bd00,
+@@ -681,31 +690,31 @@
+ 	0x0088fe80,
+ 	0x00fc80fc,
+ 	0xf80032f4,
+-/* 0x06ad: ctx_4170s */
++/* 0x06c9: ctx_4170s */
+ 	0x10f5f001,
+ 	0x708effb2,
+ 	0x8f7e4041,
+ 	0x00f80000,
+-/* 0x06bc: ctx_4170w */
++/* 0x06d8: ctx_4170w */
+ 	0x4041708e,
+ 	0x0000657e,
+ 	0xf4f0ffb2,
+ 	0xf31bf410,
+-/* 0x06ce: ctx_redswitch */
++/* 0x06ea: ctx_redswitch */
+ 	0x004e00f8,
+ 	0x40e5f002,
+ 	0xf020e5f0,
+ 	0x008010e5,
+ 	0x0ef60185,
+ 	0x0f04bd00,
+-/* 0x06e5: ctx_redswitch_delay */
++/* 0x0701: ctx_redswitch_delay */
+ 	0x01f2b608,
+ 	0xf1fd1bf4,
+ 	0xf10400e5,
+ 	0x800100e5,
+ 	0xf6018500,
+ 	0x04bd000e,
+-/* 0x06fe: ctx_86c */
++/* 0x071a: ctx_86c */
+ 	0x008000f8,
+ 	0x0ff60223,
+ 	0xb204bd00,
+@@ -714,229 +723,295 @@
+ 	0x8effb200,
+ 	0x7e41a88c,
+ 	0xf800008f,
+-/* 0x071d: ctx_mem */
++/* 0x0739: ctx_mem */
+ 	0x84008000,
+ 	0x000ff602,
+-/* 0x0726: ctx_mem_wait */
++/* 0x0742: ctx_mem_wait */
+ 	0x008f04bd,
+ 	0xffcf0284,
+ 	0x05fffd00,
+ 	0xf8f61bf4,
+-/* 0x0735: watchdog_arm */
++/* 0x0751: watchdog_arm */
+ 	0xffffdf00,
+ 	0x0080bfff,
+ 	0x0ff6010c,
+ 	0xf804bd00,
+-/* 0x0745: watchdog_disarm */
++/* 0x0761: watchdog_disarm */
+ 	0x80f4bd00,
+ 	0xf6010c00,
+ 	0x04bd000f,
+-/* 0x0752: ctx_trace */
++/* 0x076e: ctx_trace */
+ 	0x008000f8,
+ 	0x0ff60208,
+ 	0xf804bd00,
+-/* 0x075d: ctx_trace_chan */
++/* 0x0779: ctx_trace_chan */
+ 	0x80f0f900,
+ 	0xf6020900,
+ 	0x04bd0002,
+ 	0x00f8f0fc,
+-/* 0x076c: ctx_load */
+-	0x99f094bd,
+-	0x37008005,
+-	0x0009f602,
+-	0x040f04bd,
+-	0x0007527e,
+-	0x00075d7e,
+-	0xb87e0c0a,
+-	0xf4bd0000,
+-	0x02890080,
++/* 0x0788: ctx_halt */
++	0x0080040f,
++	0x0ff60302,
++	0x8704bd00,
++/* 0x0797: ctx_halt_idle */
++	0x88400000,
++	0xcf030000,
++	0x84f10088,
++	0x0bf42000,
++	0x0172b60d,
++	0x00ac0bf5,
++/* 0x07af: ctx_halt_4170 */
++	0x0feb0ef4,
++	0x06c97e02,
++	0x00008700,
++/* 0x07b9: ctx_halt_4170_wait */
++	0x41708e10,
++	0x00657e40,
++	0x10f4f000,
++	0xb60d0bf4,
++	0x0bf50172,
++	0x0ef4008a,
++/* 0x07d1: ctx_halt_activity */
++	0x988c8eeb,
++	0x00657e40,
++	0x10f4f000,
++	0x8e6b0bf4,
++	0x7e409614,
++	0xf1000065,
++	0x8e0771f5,
++	0x7e409614,
++	0x8e00008f,
++	0x7e41a614,
++	0xf1000065,
++	0x8e0a22f5,
++	0x7e41a614,
++	0x8e00008f,
++	0x7e408a10,
++	0xf1000065,
++	0x8e0444f5,
++	0x7e408a10,
++	0x0f00008f,
++	0x02008008,
++	0x000ff603,
++	0x010f04bd,
++	0x0006c97e,
++	0x10000087,
++/* 0x0830: ctx_halt_4170b_wait */
++	0x4041708e,
++	0x0000657e,
++	0xf410f4f0,
++	0x72b60c0b,
++	0x130bf401,
++/* 0x0847: ctx_halt_done */
++	0x0fec0ef4,
++	0x01008001,
++	0x000ff602,
++	0x00f804bd,
++/* 0x0854: ctx_halt_timeout */
++	0x0080020f,
++	0x0ff60201,
++	0xf804bd00,
++/* 0x0861: ctx_resume */
++	0xbd010600,
++	0x96148e60,
++	0x00657e40,
++	0x04f6fd00,
++	0x4096148e,
++	0x00008f7e,
++	0x60bd0206,
++	0x41a6148e,
++	0x0000657e,
++	0x8e04f6fd,
++	0x7e41a614,
++	0x8e00008f,
++	0x7e408a10,
++	0xfd000065,
++	0x108e04f6,
++	0x8f7e408a,
++	0x010f0000,
++	0x02010080,
+ 	0xbd000ff6,
+-	0xc1008004,
+-	0x0002f602,
+-	0x008004bd,
+-	0x02f60283,
+-	0x0f04bd00,
+-	0x071d7e07,
+-	0xc0008000,
++/* 0x08af: ctx_load */
++	0xbd00f804,
++	0x0599f094,
++	0x02370080,
++	0xbd0009f6,
++	0x7e040f04,
++	0x7e00076e,
++	0x0a000779,
++	0x00b87e0c,
++	0x80f4bd00,
++	0xf6028900,
++	0x04bd000f,
++	0x02c10080,
++	0xbd0002f6,
++	0x83008004,
+ 	0x0002f602,
+-	0x0bfe04bd,
+-	0x1f2af000,
+-	0xb60424b6,
+-	0x94bd0220,
++	0x070f04bd,
++	0x0007397e,
++	0x02c00080,
++	0xbd0002f6,
++	0x000bfe04,
++	0xb61f2af0,
++	0x20b60424,
++	0xf094bd02,
++	0x00800899,
++	0x09f60237,
++	0x8004bd00,
++	0xf6028100,
++	0x04bd0002,
++	0x000000d2,
++	0x0225f080,
++	0x02880080,
++	0xbd0002f6,
++	0x42100104,
++	0x23f00200,
++	0x0512fa02,
++	0x94bd03f8,
+ 	0x800899f0,
++	0xf6021700,
++	0x04bd0009,
++	0xb6810198,
++	0x02981814,
++	0x0825b680,
++	0xb50512fd,
++	0x94bd1601,
++	0x800999f0,
+ 	0xf6023700,
+ 	0x04bd0009,
+ 	0x02810080,
+-	0xbd0002f6,
+-	0x0000d204,
+-	0x25f08000,
+-	0x88008002,
+-	0x0002f602,
+-	0x100104bd,
+-	0xf0020042,
+-	0x12fa0223,
++	0xbd0001f6,
++	0x80010204,
++	0xf6028800,
++	0x04bd0002,
++	0xf0010041,
++	0x01fa0613,
+ 	0xbd03f805,
+-	0x0899f094,
+-	0x02170080,
+-	0xbd0009f6,
+-	0x81019804,
+-	0x981814b6,
+-	0x25b68002,
+-	0x0512fd08,
+-	0xbd1601b5,
+ 	0x0999f094,
+-	0x02370080,
++	0x02170080,
+ 	0xbd0009f6,
+-	0x81008004,
+-	0x0001f602,
+-	0x010204bd,
+-	0x02880080,
+-	0xbd0002f6,
+-	0x01004104,
+-	0xfa0613f0,
+-	0x03f80501,
+-	0x99f094bd,
+-	0x17008009,
+-	0x0009f602,
+-	0x94bd04bd,
+-	0x800599f0,
+-	0xf6021700,
+-	0x04bd0009,
+-	0x527e050f,
+-	0x00f80007,
+-/* 0x0868: ctx_chan */
+-	0x0007357e,
+-	0x527e0b0f,
+-	0x5d7e0007,
+-	0x6c7e0007,
+-	0x0c0a0007,
+-	0x0000b87e,
+-	0x1d7e050f,
+-	0x0c0f0007,
+-	0x0007527e,
+-	0x0007457e,
+-/* 0x0892: ctx_mmio_exec */
+-	0x039800f8,
+-	0x81008041,
+-	0x0003f602,
+-	0x34bd04bd,
+-/* 0x08a0: ctx_mmio_loop */
+-	0xf4ff34c4,
+-	0x00450e1b,
+-	0x0653f002,
+-	0xf80535fa,
+-/* 0x08b1: ctx_mmio_pull */
+-	0x804e9803,
+-	0x7e814f98,
+-	0xb600008f,
+-	0x12b60830,
+-	0xdf1bf401,
+-/* 0x08c4: ctx_mmio_done */
+-	0x80160398,
+-	0xf6028100,
+-	0x04bd0003,
+-	0x414000b5,
+-	0x13f00100,
+-	0x0601fa06,
+-	0x00f803f8,
+-/* 0x08e0: ctx_xfer */
+-	0x0007357e,
+-	0x527e010f,
+-	0x5d7e0007,
+-	0x040e0007,
+-	0x03020080,
+-	0xbd000ef6,
+-/* 0x08f9: ctx_xfer_idle */
+-	0x00008e04,
+-	0x00eecf03,
+-	0x2000e4f1,
+-	0x0ff51bf4,
+-	0x07527e02,
+-	0x0611f400,
+-/* 0x0913: ctx_xfer_pre */
+-	0x0f0c02f4,
+-	0x06fe7e10,
+-	0x1b11f400,
+-/* 0x091c: ctx_xfer_pre_load */
+-	0xad7e020f,
+-	0xbc7e0006,
+-	0xce7e0006,
+-	0xf4bd0006,
+-	0x0006ad7e,
+-	0x00076c7e,
+-/* 0x0934: ctx_xfer_exec */
+-	0x527e030f,
+-	0x01980007,
+-	0x8024bd16,
+-	0xf6010500,
+-	0x04bd0002,
+-	0x008e1fb2,
+-	0x8f7e41a5,
+-	0xfcf00000,
+-	0x022cf001,
+-	0xfd0124b6,
+-	0xffb205f2,
+-	0x41a5048e,
+-	0x00008f7e,
+-	0x527e060f,
+-	0x167e0007,
+-	0x24bd0002,
+-	0x0247fc80,
+-	0xbd0002f6,
+-	0x012cf004,
+-	0x800320b6,
+-	0xf6024afc,
++	0xf094bd04,
++	0x00800599,
++	0x09f60217,
++	0x0f04bd00,
++	0x076e7e05,
++/* 0x09ab: ctx_chan */
++	0x7e00f800,
++	0x0f000751,
++	0x076e7e0b,
++	0x07797e00,
++	0x08af7e00,
++	0x7e0c0a00,
++	0x0f0000b8,
++	0x07397e05,
++	0x7e0c0f00,
++	0x7e00076e,
++	0xf8000761,
++/* 0x09d5: ctx_mmio_exec */
++	0x41039800,
++	0x02810080,
++	0xbd0003f6,
++/* 0x09e3: ctx_mmio_loop */
++	0xc434bd04,
++	0x1bf4ff34,
++	0x0200450e,
++	0xfa0653f0,
++	0x03f80535,
++/* 0x09f4: ctx_mmio_pull */
++	0x98804e98,
++	0x8f7e814f,
++	0x30b60000,
++	0x0112b608,
++/* 0x0a07: ctx_mmio_done */
++	0x98df1bf4,
++	0x00801603,
++	0x03f60281,
++	0xb504bd00,
++	0x00414000,
++	0x0613f001,
++	0xf80601fa,
++/* 0x0a23: ctx_xfer */
++	0x7e00f803,
++	0x0f000751,
++	0x076e7e01,
++	0x07797e00,
++	0x80040e00,
++	0xf6030200,
++	0x04bd000e,
++/* 0x0a3c: ctx_xfer_idle */
++	0x0300008e,
++	0xf100eecf,
++	0xf42000e4,
++	0x020ff51b,
++	0x00076e7e,
++	0xf40611f4,
++/* 0x0a56: ctx_xfer_pre */
++	0x100f0c02,
++	0x00071a7e,
++/* 0x0a5f: ctx_xfer_pre_load */
++	0x0f1b11f4,
++	0x06c97e02,
++	0x06d87e00,
++	0x06ea7e00,
++	0x7ef4bd00,
++	0x7e0006c9,
++/* 0x0a77: ctx_xfer_exec */
++	0x0f0008af,
++	0x076e7e03,
++	0x16019800,
++	0x008024bd,
++	0x02f60105,
++	0xb204bd00,
++	0xa5008e1f,
++	0x008f7e41,
++	0x01fcf000,
++	0xb6022cf0,
++	0xf2fd0124,
++	0x8effb205,
++	0x7e41a504,
++	0x0f00008f,
++	0x076e7e06,
++	0x02167e00,
++	0x8024bd00,
++	0xf60247fc,
+ 	0x04bd0002,
+-	0xf001acf0,
+-	0x000b06a5,
+-	0x98000c98,
+-	0x000e010d,
+-	0x00013d7e,
+-	0x527e070f,
+-	0x080a0007,
+-	0x0000ec7e,
+-	0x527e080f,
+-	0x0a7e0007,
+-	0x090f0002,
+-	0x0007527e,
+-	0x0a1201f4,
+-	0x00b87e0c,
+-	0x7e050f00,
+-	0xf400071d,
+-/* 0x09ce: ctx_xfer_post */
+-	0x020f2d02,
+-	0x0006ad7e,
+-	0xfe7ef4bd,
+-	0x277e0006,
+-	0xbc7e0002,
+-	0xf4bd0006,
+-	0x0006ad7e,
+-	0x981011f4,
+-	0x11fd4001,
+-	0x070bf405,
+-	0x0008927e,
+-/* 0x09f8: ctx_xfer_no_post_mmio */
+-/* 0x09f8: ctx_xfer_done */
+-	0x527e0a0f,
+-	0x457e0007,
+-	0x00f80007,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
+-	0x00000000,
++	0xb6012cf0,
++	0xfc800320,
++	0x02f6024a,
++	0xf004bd00,
++	0xa5f001ac,
++	0x98000b06,
++	0x0d98000c,
++	0x7e000e01,
++	0x0f00013d,
++	0x076e7e07,
++	0x7e080a00,
++	0x0f0000ec,
++	0x076e7e08,
++	0x020a7e00,
++	0x7e090f00,
++	0xf400076e,
++	0x0c0a1201,
++	0x0000b87e,
++	0x397e050f,
++	0x02f40007,
++/* 0x0b11: ctx_xfer_post */
++	0x7e020f2d,
++	0xbd0006c9,
++	0x071a7ef4,
++	0x02277e00,
++	0x06d87e00,
++	0x7ef4bd00,
++	0xf40006c9,
++	0x01981011,
++	0x0511fd40,
++	0x7e070bf4,
++/* 0x0b3b: ctx_xfer_no_post_mmio */
++/* 0x0b3b: ctx_xfer_done */
++	0x0f0009d5,
++	0x076e7e0a,
++	0x07617e00,
++	0x0000f800,
+ 	0x00000000,
+ 	0x00000000,
+ 	0x00000000,
+diff -ruN a/nvkm/engine/gr/gf100.c b/nvkm/engine/gr/gf100.c
+--- a/nvkm/engine/gr/gf100.c	2026-12-15 05:06:02.871700183 +0530
++++ b/nvkm/engine/gr/gf100.c	2026-12-15 05:06:08.936561679 +0530
+@@ -748,7 +748,7 @@
+ }
+ 
+ static int
+-gf100_gr_fecs_ctrl_ctxsw(struct gf100_gr *gr, u32 mthd)
++gf100_gr_fecs_ctrl_ctxsw(struct gf100_gr *gr, u32 mthd, bool warn)
+ {
+ 	struct nvkm_device *device = gr->base.engine.subdev.device;
+ 
+@@ -758,6 +758,8 @@
+ 	nvkm_wr32(device, 0x409504, mthd);
+ 	nvkm_msec(device, 2000,
+ 		u32 stat = nvkm_rd32(device, 0x409804);
++		if (!warn)
++			_warn = false;
+ 		if (stat == 0x00000002)
+ 			return -EIO;
+ 		if (stat == 0x00000001)
+@@ -775,7 +777,7 @@
+ 
+ 	mutex_lock(&gr->fecs.mutex);
+ 	if (!--gr->fecs.disable) {
+-		if (WARN_ON(ret = gf100_gr_fecs_ctrl_ctxsw(gr, 0x39)))
++		if (WARN_ON(ret = gf100_gr_fecs_ctrl_ctxsw(gr, 0x39, true)))
+ 			gr->fecs.disable++;
+ 	}
+ 	mutex_unlock(&gr->fecs.mutex);
+@@ -790,7 +792,7 @@
+ 
+ 	mutex_lock(&gr->fecs.mutex);
+ 	if (!gr->fecs.disable++) {
+-		if (WARN_ON(ret = gf100_gr_fecs_ctrl_ctxsw(gr, 0x38)))
++		if (WARN_ON(ret = gf100_gr_fecs_ctrl_ctxsw(gr, 0x38, true)))
+ 			gr->fecs.disable--;
+ 	}
+ 	mutex_unlock(&gr->fecs.mutex);
+@@ -802,9 +804,12 @@
+ {
+ 	int ret = 0;
+ 
+-	if (gr->firmware) {
++	if (gr->firmware || gr->fecs.halt_pipeline) {
+ 		mutex_lock(&gr->fecs.mutex);
+-		ret = gf100_gr_fecs_ctrl_ctxsw(gr, 0x04);
++		/* The in-tree halt path reports its own warning on timeout;
++		 * the reset below runs either way.
++		 */
++		ret = gf100_gr_fecs_ctrl_ctxsw(gr, 0x04, gr->firmware);
+ 		mutex_unlock(&gr->fecs.mutex);
+ 	}
+ 
+@@ -2341,10 +2346,23 @@
+ 	struct nvkm_subdev *subdev = &base->engine.subdev;
+ 	struct nvkm_device *device = subdev->device;
+ 	struct gf100_gr *gr = gf100_gr(base);
++	int ret;
+ 
+ 	nvkm_mask(device, 0x400500, 0x00000001, 0x00000000);
+ 
+-	WARN_ON(gf100_gr_fecs_halt_pipeline(gr));
++	if (gr->fecs.halt_pipeline) {
++		/* The in-tree firmware reports a halt it could not complete.
++		 * The reset below is the remedy either way, so this is not a
++		 * driver bug.
++		 */
++		ret = gf100_gr_fecs_halt_pipeline(gr);
++		if (ret)
++			nvkm_warn(subdev, "pipeline halt failed (%d), resetting anyway\n", ret);
++		else
++			nvkm_info(subdev, "pipeline halted for reset\n");
++	} else {
++		WARN_ON(gf100_gr_fecs_halt_pipeline(gr));
++	}
+ 
+ 	subdev->func->fini(subdev, NVKM_POWEROFF);
+ 	nvkm_mc_disable(device, subdev->type, subdev->inst);
+@@ -2662,6 +2680,11 @@
+ 
+ 	gr->func = fwif->func;
+ 
++	/* Only some in-tree HUB firmware answers HALT_PIPELINE. */
++	if (!gr->firmware && gr->func->fecs.halt_pipeline)
++		gr->fecs.halt_pipeline = nvkm_boolopt(device->cfgopt,
++						      "NvFecsHaltPipeline", false);
++
+ 	ret = nvkm_falcon_ctor(&gf100_gr_flcn, &gr->base.engine.subdev,
+ 			       "fecs", 0x409000, &gr->fecs.falcon);
+ 	if (ret)
+diff -ruN a/nvkm/engine/gr/gf100.h b/nvkm/engine/gr/gf100.h
+--- a/nvkm/engine/gr/gf100.h	2026-12-15 05:06:02.871891583 +0530
++++ b/nvkm/engine/gr/gf100.h	2026-12-15 05:06:02.895436770 +0530
+@@ -73,6 +73,7 @@
+ 
+ 		struct mutex mutex;
+ 		u32 disable;
++		bool halt_pipeline;
+ 	} fecs;
+ 
+ 	struct {
+@@ -190,6 +191,7 @@
+ 	struct {
+ 		struct gf100_gr_ucode *ucode;
+ 		void (*reset)(struct gf100_gr *);
++		bool halt_pipeline;	/* in-tree HUB firmware answers HALT_PIPELINE */
+ 	} fecs;
+ 	struct {
+ 		struct gf100_gr_ucode *ucode;
+diff -ruN a/nvkm/engine/gr/gm107.c b/nvkm/engine/gr/gm107.c
+--- a/nvkm/engine/gr/gm107.c	2026-12-15 05:06:02.890439228 +0530
++++ b/nvkm/engine/gr/gm107.c	2026-12-15 05:06:02.895548664 +0530
+@@ -893,6 +893,7 @@
+ 	.mmio = gm107_gr_pack_mmio,
+ 	.fecs.ucode = &gm107_gr_fecs_ucode,
+ 	.fecs.reset = gf100_gr_fecs_reset,
++	.fecs.halt_pipeline = true,
+ 	.gpccs.ucode = &gm107_gr_gpccs_ucode,
+ 	.rops = gf100_gr_rops,
+ 	.ppc_nr = 2,

@@ -1,7 +1,7 @@
 # Universal extension: in-kernel dynamic clock governor (Fermi / Maxwell 1) and first-submit kick
 diff -ruN a/include/nvkm/subdev/volt.h b/include/nvkm/subdev/volt.h
 --- a/include/nvkm/subdev/volt.h	2026-06-12 03:33:26.000000000 +0530
-+++ b/include/nvkm/subdev/volt.h	2026-12-13 15:45:50.674372742 +0530
++++ b/include/nvkm/subdev/volt.h	2026-12-15 03:05:38.158199375 +0530
 @@ -35,6 +35,7 @@
  int nvkm_volt_get(struct nvkm_volt *);
  int nvkm_volt_set_id(struct nvkm_volt *, u8 id, u8 min_id, u8 temp,
@@ -11,8 +11,8 @@ diff -ruN a/include/nvkm/subdev/volt.h b/include/nvkm/subdev/volt.h
  int nv40_volt_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_volt **);
  int gf100_volt_new(struct nvkm_device *, enum nvkm_subdev_type, int inst, struct nvkm_volt **);
 diff -ruN a/nouveau_drm.c b/nouveau_drm.c
---- a/nouveau_drm.c	2026-12-13 15:43:31.251324859 +0530
-+++ b/nouveau_drm.c	2026-12-13 15:45:15.530216459 +0530
+--- a/nouveau_drm.c	2026-12-15 03:05:38.135045533 +0530
++++ b/nouveau_drm.c	2026-12-15 03:05:54.912953133 +0530
 @@ -24,9 +24,11 @@
  
  #include <linux/aperture.h>
@@ -80,7 +80,7 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
  /* Slot order of nouveau_hw_busy_sample() */
  enum {
  	NOUVEAU_BUSY_GR = 0,
-@@ -1040,12 +1072,394 @@
+@@ -1040,12 +1072,402 @@
  	drm->sysfs_telemetry_registered = false;
  }
  
@@ -451,10 +451,18 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
 +		ret = nvkm_clk_ustate(clk, target, 0);
 +
 +	if (ret < 0) {
-+		NV_WARN(drm, "dynclk: pstate %02x failed: %d\n", target, ret);
++		/* The poll retries while the target differs from the applied
++		 * state, so a persistent failure must not warn on every poll.
++		 */
++		if (drm->dynclk_warn_pstate != target) {
++			NV_WARN(drm, "dynclk: pstate %02x failed: %d\n",
++				target, ret);
++			drm->dynclk_warn_pstate = target;
++		}
 +		goto arm;
 +	}
 +	WRITE_ONCE(drm->dynclk_pstate, target);
++	drm->dynclk_warn_pstate = -1;
 +
 +arm:
 +	pm_runtime_mark_last_busy(dev);
@@ -475,7 +483,7 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
  	if (nouveau_pmops_runtime()) {
  		pm_runtime_get_sync(dev->dev);
  		pm_runtime_forbid(dev->dev);
-@@ -1109,6 +1523,8 @@
+@@ -1109,6 +1531,8 @@
  	INIT_LIST_HEAD(&drm->clients);
  	mutex_init(&drm->clients_lock);
  	spin_lock_init(&drm->tile.lock);
@@ -484,11 +492,12 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
  
  	/* workaround an odd issue on nvc1 by disabling the device's
  	 * nosnoop capability.  hopefully won't cause issues until a
-@@ -1143,6 +1559,17 @@
+@@ -1143,6 +1567,18 @@
  	nouveau_hwmon_init(dev);
  	nouveau_telemetry_init(dev);
  
 +	drm->dynclk_pstate = -1;
++	drm->dynclk_warn_pstate = -1;
 +	drm->dynclk_idle_since = 0;
 +	drm->dynclk_boost_until = 0;
 +	drm->dynclk_thermal = false;
@@ -502,7 +511,7 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
  	nouveau_svm_init(drm);
  	nouveau_dmem_init(drm);
  	nouveau_led_init(dev);
-@@ -1510,6 +1937,9 @@
+@@ -1510,6 +1946,9 @@
  	    drm->dev->switch_power_state == DRM_SWITCH_POWER_DYNAMIC_OFF)
  		return 0;
  
@@ -512,7 +521,7 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
  	ret = nouveau_do_suspend(drm, false);
  	if (ret)
  		return ret;
-@@ -1544,6 +1974,12 @@
+@@ -1544,6 +1983,12 @@
  	/* Monitors may have been connected / disconnected during suspend */
  	nouveau_display_hpd_resume(drm);
  
@@ -525,7 +534,7 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
  	return ret;
  }
  
-@@ -1591,6 +2027,9 @@
+@@ -1591,6 +2036,9 @@
  		return -EBUSY;
  	}
  
@@ -535,7 +544,7 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
  	nouveau_switcheroo_optimus_dsm();
  	ret = nouveau_do_suspend(drm, true);
  	pci_save_state(pdev);
-@@ -1634,6 +2073,10 @@
+@@ -1634,6 +2082,10 @@
  	/* Monitors may have been connected / disconnected during suspend */
  	nouveau_display_hpd_resume(drm);
  
@@ -547,8 +556,8 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
  }
  
 diff -ruN a/nouveau_drv.h b/nouveau_drv.h
---- a/nouveau_drv.h	2026-12-13 15:43:31.244548855 +0530
-+++ b/nouveau_drv.h	2026-12-13 15:45:30.511276991 +0530
+--- a/nouveau_drv.h	2026-12-15 03:05:38.102910361 +0530
++++ b/nouveau_drv.h	2026-12-15 03:05:47.852926118 +0530
 @@ -38,6 +38,7 @@
   */
  
@@ -557,7 +566,7 @@ diff -ruN a/nouveau_drv.h b/nouveau_drv.h
  
  #include <nvif/client.h>
  #include <nvif/device.h>
-@@ -303,6 +304,17 @@
+@@ -340,6 +341,18 @@
  	u8 hw_busy_last_pct[4];
  	bool hw_busy_primed;
  
@@ -565,6 +574,7 @@ diff -ruN a/nouveau_drv.h b/nouveau_drv.h
 +	struct delayed_work clk_resume_work;
 +	struct delayed_work dynclk_work;
 +	int dynclk_pstate;		/* requested state, -1 = none yet */
++	int dynclk_warn_pstate;		/* failed target, -1 = none */
 +	unsigned long dynclk_idle_since;/* jiffies of first idle poll, 0 = busy */
 +	unsigned long dynclk_boost_until;/* jiffies until proactive boost ends */
 +	bool dynclk_thermal;
@@ -575,7 +585,7 @@ diff -ruN a/nouveau_drv.h b/nouveau_drv.h
  	/* led management */
  	struct nouveau_led *led;
  
-@@ -335,6 +347,7 @@
+@@ -372,6 +385,7 @@
  int nouveau_pmops_suspend(struct device *);
  int nouveau_pmops_resume(struct device *);
  bool nouveau_pmops_runtime(void);
@@ -584,8 +594,8 @@ diff -ruN a/nouveau_drv.h b/nouveau_drv.h
  #include <nvkm/core/tegra.h>
  
 diff -ruN a/nouveau_exec.c b/nouveau_exec.c
---- a/nouveau_exec.c	2026-12-13 15:43:31.253602346 +0530
-+++ b/nouveau_exec.c	2026-12-13 15:45:30.511276991 +0530
+--- a/nouveau_exec.c	2026-12-15 03:05:38.143916891 +0530
++++ b/nouveau_exec.c	2026-12-15 03:05:38.158871963 +0530
 @@ -380,6 +380,11 @@
  	if (unlikely(atomic_read(&chan->killed)))
  		return nouveau_abi16_put(abi16, -ENODEV);
@@ -599,9 +609,9 @@ diff -ruN a/nouveau_exec.c b/nouveau_exec.c
  		return nouveau_abi16_put(abi16, -ENOSYS);
  
 diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
---- a/nvkm/subdev/clk/base.c	2026-12-13 15:43:31.251582140 +0530
-+++ b/nvkm/subdev/clk/base.c	2026-12-13 15:45:55.340397117 +0530
-@@ -102,6 +102,18 @@
+--- a/nvkm/subdev/clk/base.c	2026-12-15 03:05:38.135238299 +0530
++++ b/nvkm/subdev/clk/base.c	2026-12-15 03:05:38.158999037 +0530
+@@ -104,6 +104,18 @@
  	if (!volt)
  		return true;
  
@@ -621,8 +631,8 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  	if (voltage < 0)
  		return false;
 diff -ruN a/nvkm/subdev/volt/base.c b/nvkm/subdev/volt/base.c
---- a/nvkm/subdev/volt/base.c	2026-06-12 03:33:26.000000000 +0530
-+++ b/nvkm/subdev/volt/base.c	2026-12-13 15:47:40.442005382 +0530
+--- a/nvkm/subdev/volt/base.c	2026-12-15 03:05:37.979671256 +0530
++++ b/nvkm/subdev/volt/base.c	2026-12-15 03:05:38.159151948 +0530
 @@ -23,6 +23,8 @@
   */
  #include "priv.h"
@@ -632,7 +642,7 @@ diff -ruN a/nvkm/subdev/volt/base.c b/nvkm/subdev/volt/base.c
  #include <subdev/bios.h>
  #include <subdev/bios/vmap.h>
  #include <subdev/bios/volt.h>
-@@ -167,7 +169,20 @@
+@@ -178,7 +180,20 @@
  
  	ret = nvkm_volt_map(volt, id, temp);
  	if (ret >= 0) {
@@ -654,7 +664,7 @@ diff -ruN a/nvkm/subdev/volt/base.c b/nvkm/subdev/volt/base.c
  		if (!condition || prev < 0 ||
  		    (condition < 0 && ret < prev) ||
  		    (condition > 0 && ret > prev)) {
-@@ -326,3 +341,22 @@
+@@ -337,3 +352,22 @@
  	nvkm_volt_ctor(func, device, type, inst, *pvolt);
  	return 0;
  }
