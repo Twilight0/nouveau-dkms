@@ -9652,9 +9652,13 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/sddr3.c b/nvkm/subdev/fb/sddr3
  };
  
  #define uvmm_from_gpuvm(x) container_of((x), struct nouveau_uvmm, base)
+#
+#
+#
+#
 diff -ruN a/include/nvkm/engine/gr.h b/include/nvkm/engine/gr.h
---- a/include/nvkm/engine/gr.h
-+++ b/include/nvkm/engine/gr.h
+--- a/include/nvkm/engine/gr.h	2026-06-12 03:33:26.000000000 +0530
++++ b/include/nvkm/engine/gr.h	2026-12-15 23:13:14.487123341 +0530
 @@ -3,9 +3,27 @@
  #define __NVKM_GR_H__
  #include <core/engine.h>
@@ -9684,8 +9688,8 @@ diff -ruN a/include/nvkm/engine/gr.h b/include/nvkm/engine/gr.h
  
  u64 nvkm_gr_units(struct nvkm_gr *);
 diff -ruN a/nouveau_abi16.c b/nouveau_abi16.c
---- a/nouveau_abi16.c
-+++ b/nouveau_abi16.c
+--- a/nouveau_abi16.c	2026-12-15 23:13:14.434711258 +0530
++++ b/nouveau_abi16.c	2026-12-15 23:13:14.487246591 +0530
 @@ -357,6 +357,36 @@
  }
  
@@ -9724,8 +9728,8 @@ diff -ruN a/nouveau_abi16.c b/nouveau_abi16.c
  {
  	struct drm_nouveau_channel_alloc *init = data;
 diff -ruN a/nouveau_abi16.h b/nouveau_abi16.h
---- a/nouveau_abi16.h
-+++ b/nouveau_abi16.h
+--- a/nouveau_abi16.h	2026-06-12 03:33:26.000000000 +0530
++++ b/nouveau_abi16.h	2026-12-15 23:13:14.487368863 +0530
 @@ -6,6 +6,7 @@
  	struct drm_device *dev, void *data, struct drm_file *file_priv
  
@@ -9735,8 +9739,8 @@ diff -ruN a/nouveau_abi16.h b/nouveau_abi16.h
  int nouveau_abi16_ioctl_channel_free(ABI16_IOCTL_ARGS);
  int nouveau_abi16_ioctl_grobj_alloc(ABI16_IOCTL_ARGS);
 diff -ruN a/nouveau_drm.c b/nouveau_drm.c
---- a/nouveau_drm.c
-+++ b/nouveau_drm.c
+--- a/nouveau_drm.c	2026-12-15 23:13:14.399197705 +0530
++++ b/nouveau_drm.c	2026-12-15 23:13:14.487495075 +0530
 @@ -1603,6 +1603,7 @@
  	DRM_IOCTL_DEF_DRV(NOUVEAU_GROBJ_ALLOC, nouveau_abi16_ioctl_grobj_alloc, DRM_RENDER_ALLOW),
  	DRM_IOCTL_DEF_DRV(NOUVEAU_NOTIFIEROBJ_ALLOC, nouveau_abi16_ioctl_notifierobj_alloc, DRM_RENDER_ALLOW),
@@ -9746,8 +9750,8 @@ diff -ruN a/nouveau_drm.c b/nouveau_drm.c
  	DRM_IOCTL_DEF_DRV(NOUVEAU_SVM_BIND, nouveau_svmm_bind, DRM_RENDER_ALLOW),
  	DRM_IOCTL_DEF_DRV(NOUVEAU_GEM_NEW, nouveau_gem_ioctl_new, DRM_RENDER_ALLOW),
 diff -ruN a/nouveau_drv.h b/nouveau_drv.h
---- a/nouveau_drv.h
-+++ b/nouveau_drv.h
+--- a/nouveau_drv.h	2026-12-15 23:13:14.396743310 +0530
++++ b/nouveau_drv.h	2026-12-15 23:13:14.487725808 +0530
 @@ -58,6 +58,43 @@
  
  #include "uapi/drm/nouveau_drm.h"
@@ -9792,75 +9796,115 @@ diff -ruN a/nouveau_drv.h b/nouveau_drv.h
  struct nouveau_channel;
  struct platform_device;
  
-diff -ruN a/nvkm/engine/gr/gm107.c b/nvkm/engine/gr/gm107.c
---- a/nvkm/engine/gr/gm107.c
-+++ b/nvkm/engine/gr/gm107.c
-@@ -655,11 +655,61 @@
- 	{}
- };
+diff -ruN a/nvkm/engine/gr/gf100.c b/nvkm/engine/gr/gf100.c
+--- a/nvkm/engine/gr/gf100.c	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/engine/gr/gf100.c	2026-12-15 23:13:35.611421890 +0530
+@@ -2108,6 +2108,17 @@
+ 	if (ret)
+ 		return ret;
  
-+static void
-+gm107_gr_zcull_info(struct gf100_gr *gr)
-+{
-+	struct nvkm_gr_zcull_info *z = &gr->base.zcull_info;
-+	u32 width = gr->tpc_total * 16;
++	/* Maxwell 1 answered the ioctl before the geometry was computed, so
++	 * it stays on by default.  Every other pre-GSP family opts in with
++	 * config=NvZcullInfo=true until its geometry has been checked on
++	 * hardware.
++	 */
++	if (nvkm_boolopt(device->cfgopt, "NvZcullInfo",
++			 device->card_type == GM100 &&
++			 device->chipset >= 0x110 && device->chipset <= 0x11f) &&
++	    !gr->base.has_zcull_info)
++		gf100_gr_zcull_info(gr);
 +
-+	if (!gr->tpc_total)
+ 	nvkm_inth_allow(&subdev->inth);
+ 	return 0;
+ }
+@@ -2312,6 +2323,73 @@
+ 	nvkm_wr32(device, GPC_BCAST(0x1bd4), magicgpc918);
+ }
+ 
++/* ZCULL geometry for pre-GSP parts.  The values follow gr_gk20a_init_zcull()
++ * and gr_gk20a_get_zcull_info() in NVIDIA's open-source Tegra GPU driver
++ * (nvgpu), the only public implementation for hardware without a GSP:
++ *
++ *   width_align_pixels            = TPCs * 16
++ *   height_align_pixels           = 32
++ *   pixel_squares_by_aliquots     = banks * 16 * 16 * TPCs / (GPCs * TPCs in GPC0)
++ *   aliquot_total                 = GPC0 0x0920 [15:0]
++ *   region_byte_multiplier        = active GPCs * 32
++ *   region_header_size            = chip GPCs * 32
++ *   subregion_header_size         = chip GPCs * 192
++ *   subregion_count               = 16
++ *   subregion_width_align_pixels  = TPCs * 16
++ *   subregion_height_align_pixels = 64
++ *
++ * The header sizes describe the fixed context-buffer layout, so nvgpu sizes
++ * them from the chip's GPC count; pre-GSP nouveau parts only know the enabled
++ * count, which is the same on an unfused chip.  The bank count comes from
++ * the same register that carries the TPC count (GPC 0x2608 [20:16]), one
++ * per TPC on a part that reports none.  The aliquot pool comes from
++ * GPC0 0x0920; when that reads back as zero, the ioctl stays unsupported.
++ */
++void
++gf100_gr_zcull_info(struct gf100_gr *gr)
++{
++	struct nvkm_device *device = gr->base.engine.subdev.device;
++	struct nvkm_subdev *subdev = &gr->base.engine.subdev;
++	struct nvkm_gr_zcull_info *z = &gr->base.zcull_info;
++	u32 aliquots, banks = 0;
++	int gpc;
++
++	if (!gr->gpc_nr || !gr->tpc_total || !gr->tpc_nr[0])
 +		return;
 +
-+	/* Geometry returned by NV2080_CTRL_CMD_GR_GET_ZCULL_INFO on the GM10x
-+	 * GR block.  The width fields scale with the enabled TPC count, so
-+	 * GM107 and GM108 compute their own alignment while sharing the pool
-+	 * sizes and header geometry.  Other pre-GSP parts keep the ioctl
-+	 * unsupported until their values are validated.
-+	 */
-+	z->width_align_pixels = width;
++	for (gpc = 0; gpc < gr->gpc_nr; gpc++)
++		banks += (nvkm_rd32(device, GPC_UNIT(gpc, 0x2608)) >> 16) & 0x1f;
++
++	/* Parts that do not report a bank count get one bank per TPC. */
++	if (!banks)
++		banks = gr->tpc_total;
++
++	aliquots = nvkm_rd32(device, GPC_UNIT(0, 0x0920)) & 0xffff;
++	if (!aliquots)
++		return;
++
++	z->width_align_pixels = gr->tpc_total * 16;
 +	z->height_align_pixels = 32;
-+	z->pixel_squares_by_aliquots = 4 * 16 * 16;
-+	z->aliquot_total = 5120;
-+	z->zcull_region_byte_multiplier = 128;
-+	z->zcull_region_header_size = 224;
-+	z->zcull_subregion_header_size = 1344;
++	z->pixel_squares_by_aliquots =
++		banks * 16 * 16 * gr->tpc_total / (gr->gpc_nr * gr->tpc_nr[0]);
++	z->aliquot_total = aliquots;
++	z->zcull_region_byte_multiplier = gr->gpc_nr * 32;
++	z->zcull_region_header_size = gr->gpc_nr * 32;
++	z->zcull_subregion_header_size = gr->gpc_nr * 192;
 +	z->subregion_count = 16;
-+	z->subregion_width_align_pixels = width;
++	z->subregion_width_align_pixels = gr->tpc_total * 16;
 +	z->subregion_height_align_pixels = 64;
 +
-+	/* The internal-FECS path does not expose a ZCULL image size; the
-+	 * external-FECS path fills it from the FECS discovery.  Keep
-+	 * ctxsw_size zero here until the context-buffer size is available.
++	/* Without GSP the context switch image size is only known to the
++	 * external FECS firmware, if that reports it at all.
 +	 */
 +	z->ctxsw_size = gr->size_zcull;
 +	z->ctxsw_align = 0;
 +	gr->base.has_zcull_info = true;
++
++	nvkm_info(subdev, "zcull: %u aliquots, %u banks\n", aliquots, banks);
 +}
 +
-+static int
-+gm107_gr_init(struct gf100_gr *gr)
-+{
-+	int ret = gf100_gr_init(gr);
-+
-+	if (ret)
-+		return ret;
-+
-+	/* size_zcull is discovered by the context-control bootstrap, so the
-+	 * geometry is filled once the engine init has completed.
-+	 */
-+	gm107_gr_zcull_info(gr);
-+	return 0;
-+}
-+
- static const struct gf100_gr_func
- gm107_gr = {
- 	.oneinit_tiles = gf100_gr_oneinit_tiles,
- 	.oneinit_sm_id = gf100_gr_oneinit_sm_id,
--	.init = gf100_gr_init,
-+	.init = gm107_gr_init,
- 	.init_gpc_mmu = gm107_gr_init_gpc_mmu,
- 	.init_bios = gm107_gr_init_bios,
- 	.init_vsc_stream_master = gk104_gr_init_vsc_stream_master,
+ void
+ gf100_gr_init_vsc_stream_master(struct gf100_gr *gr)
+ {
+diff -ruN a/nvkm/engine/gr/gf100.h b/nvkm/engine/gr/gf100.h
+--- a/nvkm/engine/gr/gf100.h	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/engine/gr/gf100.h	2026-12-15 23:13:35.611643852 +0530
+@@ -206,6 +206,7 @@
+ int gf100_gr_init(struct gf100_gr *);
+ void gf100_gr_init_vsc_stream_master(struct gf100_gr *);
+ void gf100_gr_init_zcull(struct gf100_gr *);
++void gf100_gr_zcull_info(struct gf100_gr *);
+ void gf100_gr_init_num_active_ltcs(struct gf100_gr *);
+ void gf100_gr_init_fecs_exceptions(struct gf100_gr *);
+ void gf100_gr_init_40601c(struct gf100_gr *);
 diff -ruN a/nvkm/subdev/gsp/rm/gr.h b/nvkm/subdev/gsp/rm/gr.h
---- a/nvkm/subdev/gsp/rm/gr.h
-+++ b/nvkm/subdev/gsp/rm/gr.h
+--- a/nvkm/subdev/gsp/rm/gr.h	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/subdev/gsp/rm/gr.h	2026-12-15 23:13:14.488006908 +0530
 @@ -52,4 +52,5 @@
  struct NV2080_CTRL_INTERNAL_ENGINE_CONTEXT_BUFFER_INFO;
  void r535_gr_get_ctxbuf_info(struct r535_gr *, int i,
@@ -9868,8 +9912,8 @@ diff -ruN a/nvkm/subdev/gsp/rm/gr.h b/nvkm/subdev/gsp/rm/gr.h
 +int r535_gr_get_zcull_info(struct r535_gr *, u32 ctxsw_size, u32 ctxsw_align);
  #endif
 diff -ruN a/nvkm/subdev/gsp/rm/r535/gr.c b/nvkm/subdev/gsp/rm/r535/gr.c
---- a/nvkm/subdev/gsp/rm/r535/gr.c
-+++ b/nvkm/subdev/gsp/rm/r535/gr.c
+--- a/nvkm/subdev/gsp/rm/r535/gr.c	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/subdev/gsp/rm/r535/gr.c	2026-12-15 23:13:14.488109309 +0530
 @@ -248,12 +248,47 @@
  	}
  }
@@ -9938,8 +9982,8 @@ diff -ruN a/nvkm/subdev/gsp/rm/r535/gr.c b/nvkm/subdev/gsp/rm/r535/gr.c
  
  int
 diff -ruN a/nvkm/subdev/gsp/rm/r535/nvrm/gr.h b/nvkm/subdev/gsp/rm/r535/nvrm/gr.h
---- a/nvkm/subdev/gsp/rm/r535/nvrm/gr.h
-+++ b/nvkm/subdev/gsp/rm/r535/nvrm/gr.h
+--- a/nvkm/subdev/gsp/rm/r535/nvrm/gr.h	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/subdev/gsp/rm/r535/nvrm/gr.h	2026-12-15 23:13:14.488233444 +0530
 @@ -10,6 +10,21 @@
  
  #define NV2080_CTRL_CMD_INTERNAL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO (0x20800a32) /* finn: Evaluated from "(FINN_NV20_SUBDEVICE_0_INTERNAL_INTERFACE_ID << 8) | NV2080_CTRL_INTERNAL_STATIC_KGR_GET_CONTEXT_BUFFERS_INFO_PARAMS_MESSAGE_ID" */
@@ -9963,8 +10007,8 @@ diff -ruN a/nvkm/subdev/gsp/rm/r535/nvrm/gr.h b/nvkm/subdev/gsp/rm/r535/nvrm/gr.
  
  #define NV2080_CTRL_INTERNAL_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID_COUNT 0x19
 diff -ruN a/nvkm/subdev/gsp/rm/r570/gr.c b/nvkm/subdev/gsp/rm/r570/gr.c
---- a/nvkm/subdev/gsp/rm/r570/gr.c
-+++ b/nvkm/subdev/gsp/rm/r570/gr.c
+--- a/nvkm/subdev/gsp/rm/r570/gr.c	2026-06-12 03:33:26.000000000 +0530
++++ b/nvkm/subdev/gsp/rm/r570/gr.c	2026-12-15 23:13:14.488341295 +0530
 @@ -169,6 +169,7 @@
  	NV2080_CTRL_INTERNAL_STATIC_GR_GET_CONTEXT_BUFFERS_INFO_PARAMS *info;
  	struct nvkm_subdev *subdev = &gr->base.engine.subdev;
