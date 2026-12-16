@@ -484,8 +484,10 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
         wr(0x137380, 0x00000001)
         if chipset < 0xd0:
             wr(0x100b0c, 0x00080012)
-        wr(disp_reg, disp_pause)
+            wr(disp_reg, disp_pause)
         ops.append((FEXEC_OP_BLOCK,))
+        if chipset >= 0xd0:
+            wr(disp_reg, disp_pause)
         wr(0x10f200, cur_200 & ~0x800)
         wr(0x10f314, 1)
         wr(0x10f210, 0)
@@ -513,7 +515,8 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
         wr(0x10f824, (cur_824 & 0xffff0000) | 0x79e7)
         if chipset >= 0xd0:
             wr(0x10f830, r830_lo)
-        nsec(13520)
+        if chipset < 0xd0:
+            nsec(13520)
         wr(0x137370, fbpa_mask)
         wr(0x137380, 1)
         wr(0x137360, r360_lo)
@@ -535,8 +538,8 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
         wr(0x10f830, r830_lo | 0x01000000)
         wr(0x10f830, r830_lo)
         ops.append((FEXEC_OP_UNBLOCK,))
-        nsec(13520)
         if chipset < 0xd0:
+            nsec(13520)
             wr(0x100b0c, 0x00080028)
         wr(disp_reg, disp_unpause)
         wr(0x10f200, cur_200 | 0x800)
@@ -556,15 +559,18 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
     if is_high and not from_high:
         wr(0x10f808, cur_808 | 0x40000000)
     wr(0x10f824, (cur_824 & 0xffff0000) | (0x1867 if from_high else 0x7867))
-    nsec(6760 if from_high else 13520)
     if chipset < 0xd0:
+        nsec(6760 if from_high else 13520)
         wr(0x100b0c, 0x00080012)
-    wr(disp_reg, disp_pause)
+        wr(disp_reg, disp_pause)
     ops.append((FEXEC_OP_BLOCK,))
+    if chipset >= 0xd0:
+        wr(disp_reg, disp_pause)
     wr(0x10f200, cur_200 & ~0x800)
     if is_high and not from_high:
         wr(0x10f808, cur_808 | 0x44000000)
-        nsec(6760)
+        if chipset < 0xd0:
+            nsec(6760)
         if en_c4:
             wr(0x1373ec, (cur_3ec & ~0x00030000) | 0x00020000)
     if cfg["ramcfg_timing"] != 0xff and cfg["timing_10_RFC"] > ((cur_290 >> 8) & 0x1ff):
@@ -602,7 +608,8 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
     if is_high:
         wr(0x10f874, 0x04000000 if target_khz <= 750000 else 0)
         wr(0x10f824, (cur_824 & 0xffff0000) | 0x1867)
-        nsec(13520)
+        if chipset < 0xd0:
+            nsec(13520)
         wr(0x132018, 0x10005000 if target_khz <= 750000 else 0x00005000)
         nsec(20000)
         wr(0x10f910, 0x2000)
@@ -691,7 +698,8 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
     wr(0x10f614, new_614)
     wr(0x10f610, new_610)
     wr(0x10f808, new_808)
-    nsec(27040)
+    if chipset < 0xd0:
+        nsec(27040)
     if not en_c4:
         wr(0x1373ec, cur_3ec & ~0x00030000)
     new_3f8 = (cur_3f8 | f3f8_bits) if cfg["ramcfg_10_02_01"] else (cur_3f8 & ~f3f8_bits)
@@ -700,7 +708,8 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
     wr(0x1373f8, new_3f8)
     if lo_r0d != hi_r0d or tgt_r0d != 0:
         wr(0x10f870, 0x11111111 * tgt_r0d)
-        nsec(6760)
+        if chipset < 0xd0:
+            nsec(6760)
     if lo_b3 != hi_b3:
         wr(0x10f618, 0x11111111 * cfg["ramcfg_10_03_0f"])
     wr(0x100c00, new_c00)
@@ -713,8 +722,8 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
     wr(0x10f830, r830_tgt)
 
     ops.append((FEXEC_OP_UNBLOCK,))
-    nsec(13520)
     if chipset < 0xd0:
+        nsec(13520)
         wr(0x100b0c, 0x00080028)
     wr(disp_reg, disp_unpause)
     wr(0x10f200, new_200 | 0x800)

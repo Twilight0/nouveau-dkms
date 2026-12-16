@@ -69,9 +69,13 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - Restores the selected state and restarts the governor after system and runtime resume, and cancels both works on teardown.
 ---
 
-## [3.1.1] - 2026-12-16 (through v3.1.1-rc5)
+## [3.1.1] - 2026-12-16 (through v3.1.1-rc6)
 
 ### Fixes
+- **GF119 (`NVD0`) Active-Display `FB_BLOCK` Delay Parity, `ramgk104` `0x62c000` Ordering, & `0x625008` Cleanup (`0018`, `rc6`)**:
+  - **Trim 6 `GF106`-only `fexec_nsec` delays (`6760`/`13520`/`27040` ns) on `chipset >= 0xd0`**: NVIDIA `390.157` (`reclock2`/`reclock3` on Sony VAIO `GF119M`) omits all 6 delays (`69.15 µs` total `FB_BLOCK` measured via `PTIMER`), whereas our Falcon loop stretched them to `~250 µs` (`363–456 µs` total, exceeding 60 Hz panel VBlank). Strictly gated on `chipset < 0xd0` so `GF100..GF116` are unchanged.
+  - **Align `0x62c000` ISO pause/unpause with upstream `ramgk104.c`**: on `chipset >= 0xd0`, emit `0x62c000 = 0x03030000` immediately *after* `fexec_block(s)` and `0x62c000 = 0x03030300` immediately *after* `fexec_unblock(s)` (zero post-unblock delay).
+  - **Drop unmatched `0x625008 = 0x2` host write**: disassembly of `_nv023407rm` (`390.157`) confirmed `0x625008[1]` arms per-head DMI registers (`0x62522c`/`0x625230`) for PMU `WAIT_DMI`, so setting it without those registers armed uninitialized DMI state; keeps only the `0x610700[0]` bracket.
 - **Fermi (`GF100`–`GF119`) Active-Display VBlank Preemption & Trigger Fix (`0018`)**:
   - **Tighten VBlank trigger from `vdisplay - 10` to `vdisplay - 4` (`~30 µs` before VBlank at 120 Hz)** and **reject late VBlank wakeups (`if (vpos < 0) break;`)** inside `gf100_ram_wait_vblank()` so a CPU preemption past VBlank onset retries on the next frame instead of firing mid-VBlank (`vpos -54 -> +12`) and spilling into active scanout.
   - Restored `GF119` `0x62c000` write-mask commit bits (`0x03030000 -> 0x03030300`, matching `ramgk104.c` / NVIDIA `390.157`) after confirming `cur_62c000` (`[31:24] = 0x00`) failed to unpause display in `rc5`.
