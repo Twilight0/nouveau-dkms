@@ -2056,7 +2056,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  
  		/* Assert hardware PHY timing commit latch from host inside VBlank */
  		if (host_latch) {
-@@ -605,209 +1330,346 @@
+@@ -605,209 +1330,372 @@
  	return -ETIMEDOUT;
  }
  
@@ -2403,9 +2403,12 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +			nvkm_error(subdev, "DDR3: nvkm_sddr3_calc failed: %d\n", ret);
 +			kfree(in);
 +			kfree(s);
-+			return ret;
+ 			return ret;
 +		}
-+	}
+ 	}
+-	/* Either MPLL-324 form: block 28's first write (0x137310 = 0x81200608)
+-	 * is a no-op on the post-54 form, which is exactly NVIDIA's block 61. */
+-	return gf100_ram_q600_run(ram, 1, 800000, Q600_MPLL800);
 +
 +	ret = gt215_pll_calc(subdev, &ram->mempll, freq, &N1, NULL, &M1, &P);
 +	if (ret <= 0) {
@@ -2553,32 +2556,55 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +		ret = gf100_ram_fexec_run(ram, NULL, 0, 0, 0, false);
 +		if (ret) {
 +			kfree(s);
- 			return ret;
++			return ret;
 +		}
 +	}
 +
-+	/* GF119 (NVD0) active-display hold observed in NVIDIA 390.157
-+	 * mmiotrace (Sony VAIO GF119M): set 0x610700[0] across the PMU
-+	 * MCLK switch, then restore on completion. */
-+	if (nvd0_disp) {
-+		save_610700 = nvkm_rd32(device, 0x610700);
-+		nvkm_wr32(device, 0x610700, save_610700 | 0x00000001U);
- 	}
--	/* Either MPLL-324 form: block 28's first write (0x137310 = 0x81200608)
--	 * is a no-op on the post-54 form, which is exactly NVIDIA's block 61. */
--	return gf100_ram_q600_run(ram, 1, 800000, Q600_MPLL800);
++	{
++		bool diag = nvkm_boolopt(device->cfgopt, "NvFermiDiag", false);
 +
-+	ret = gf100_ram_fexec_run(ram, s->buf, s->nwords, 1, freq,
-+				  has_refpll);
++		if (diag && device->chipset >= 0xd0)
++			nvkm_info(subdev, "DDR3 diag PRE: nvd0=%d 610700=%08x 625008=%08x 62c000=%08x 62c040=%08x 612004=%08x ch0=%08x/%08x ch1=%08x/%08x 10f200=%08x 100c00=%08x 137360=%08x\n",
++				  nvd0_disp,
++				  nvkm_rd32(device, 0x610700), nvkm_rd32(device, 0x625008),
++				  nvkm_rd32(device, 0x62c000), nvkm_rd32(device, 0x62c040),
++				  nvkm_rd32(device, 0x612004),
++				  nvkm_rd32(device, 0x610490), nvkm_rd32(device, 0x640000),
++				  nvkm_rd32(device, 0x6104a0), nvkm_rd32(device, 0x641000),
++				  nvkm_rd32(device, 0x10f200), nvkm_rd32(device, 0x100c00),
++				  nvkm_rd32(device, 0x137360));
 +
-+	if (nvd0_disp)
-+		nvkm_wr32(device, 0x610700, save_610700);
++		/* GF119 (NVD0) active-display hold observed in NVIDIA 390.157
++		 * mmiotrace (Sony VAIO GF119M): set 0x610700[0] across the PMU
++		 * MCLK switch, then restore on completion. */
++		if (nvd0_disp) {
++			save_610700 = nvkm_rd32(device, 0x610700);
++			nvkm_wr32(device, 0x610700, save_610700 | 0x00000001U);
++		}
++
++		ret = gf100_ram_fexec_run(ram, s->buf, s->nwords, 1, freq,
++					  has_refpll);
++
++		if (nvd0_disp)
++			nvkm_wr32(device, 0x610700, save_610700);
++
++		if (diag && device->chipset >= 0xd0)
++			nvkm_info(subdev, "DDR3 diag POST: ret=%d 610700=%08x 625008=%08x 62c000=%08x 62c040=%08x 612004=%08x ch0=%08x/%08x ch1=%08x/%08x 10f200=%08x 100c00=%08x 137360=%08x 10a080=%08x\n",
++				  ret,
++				  nvkm_rd32(device, 0x610700), nvkm_rd32(device, 0x625008),
++				  nvkm_rd32(device, 0x62c000), nvkm_rd32(device, 0x62c040),
++				  nvkm_rd32(device, 0x612004),
++				  nvkm_rd32(device, 0x610490), nvkm_rd32(device, 0x640000),
++				  nvkm_rd32(device, 0x6104a0), nvkm_rd32(device, 0x641000),
++				  nvkm_rd32(device, 0x10f200), nvkm_rd32(device, 0x100c00),
++				  nvkm_rd32(device, 0x137360), nvkm_rd32(device, 0x10a080));
++	}
 +	kfree(s);
 +	return ret;
  }
  
  static int
-@@ -815,62 +1677,78 @@
+@@ -815,62 +1703,78 @@
  {
  	struct nvkm_subdev *subdev = &ram->base.fb->subdev;
  	struct nvkm_device *device = subdev->device;
@@ -2695,7 +2721,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  }
  
  int
-@@ -1437,25 +2315,6 @@
+@@ -1437,25 +2341,6 @@
  		return ret;
  	}
  

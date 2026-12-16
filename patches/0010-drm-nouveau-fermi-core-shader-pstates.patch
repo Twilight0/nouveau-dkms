@@ -12,8 +12,8 @@ diff -ruN -x '*.rej' -x '*.orig' a/include/nvkm/subdev/clk.h b/include/nvkm/subd
  	/*XXX: die, these are here *only* to support the completely
  	 *     bat-shit insane what-was-nouveau_hw.c code
 diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
---- a/nvkm/subdev/clk/base.c	2026-06-12 01:03:26.000000000 +0300
-+++ b/nvkm/subdev/clk/base.c	2026-12-05 00:02:16.216111925 +0200
+--- a/nvkm/subdev/clk/base.c
++++ b/nvkm/subdev/clk/base.c
 @@ -29,6 +29,8 @@
  #include <subdev/bios/perf.h>
  #include <subdev/bios/vpstate.h>
@@ -23,7 +23,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base
  #include <subdev/therm.h>
  #include <subdev/volt.h>
  
-@@ -156,6 +157,223 @@
+@@ -156,6 +158,232 @@
  	return NULL;
  }
  
@@ -211,16 +211,25 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base
 +				mret = nvkm_clk_mem_prog(subdev, ram, khz);
 +			clk->func->tidy(clk);
 +		} else {
++			bool diag = nvkm_boolopt(device->cfgopt, "NvFermiDiag", false);
++			int ret1, ret2 = 0;
++
 +			/* GF100..GF116, GF119: Memory outside XBAR2CLK. */
 +			clk->fermi_prog_mask = up ? ~(u32)BIT(2) : (u32)BIT(2);
-+			ret = clk->func->prog(clk);
++			ret1 = clk->func->prog(clk);
 +			mret = nvkm_clk_mem_prog(subdev, ram, khz);
 +			if (mret >= 0) {
 +				clk->fermi_prog_mask = up ? (u32)BIT(2) : ~(u32)BIT(2);
-+				ret |= clk->func->prog(clk);
++				ret2 = clk->func->prog(clk);
 +			}
++			ret = ret1 | ret2;
 +			clk->fermi_prog_mask = ~0U;
 +			clk->func->tidy(clk);
++			if (diag)
++				nvkm_info(subdev, "fermi_prog: up=%d mem=%d ret1=%d mret=%d ret2=%d e9e0=%08x 137100=%08x\n",
++					  up, khz, ret1, mret, ret2,
++					  nvkm_rd32(device, 0x00e9e0),
++					  nvkm_rd32(device, 0x137100));
 +		}
 +	}
 +
@@ -247,7 +256,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base
  static int
  nvkm_cstate_prog(struct nvkm_clk *clk, struct nvkm_pstate *pstate, int cstatei)
  {
-@@ -278,19 +496,82 @@
+@@ -278,19 +506,82 @@
  	}
  
  	nvkm_debug(subdev, "setting performance state %d\n", pstatei);
@@ -341,13 +350,13 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base
  	}
  
  	return nvkm_cstate_prog(clk, pstate, NVKM_CLK_CSTATE_HIGHEST);
-@@ -301,10 +566,17 @@
+@@ -301,10 +592,17 @@
  {
  	struct nvkm_clk *clk = container_of(work, typeof(*clk), work);
  	struct nvkm_subdev *subdev = &clk->subdev;
+-	int pstate;
 +	struct device *dev = subdev->device->dev;
 +	int prev_pwrsrc = clk->pwrsrc;
--	int pstate;
 +	int pstate, rpm;
  
  	if (!atomic_xchg(&clk->waiting, 0))
@@ -360,7 +369,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base
  	clk->pwrsrc = power_supply_is_system_supplied();
  
  	nvkm_trace(subdev, "P %d PWR %d U(AC) %d U(DC) %d A %d T %d°C D %d\n",
-@@ -316,18 +590,37 @@
+@@ -316,17 +614,36 @@
  		pstate = (pstate < 0) ? clk->astate : pstate;
  		pstate = min(pstate, clk->state_nr - 1);
  		pstate = max(pstate, clk->dstate);
@@ -391,15 +400,14 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base
  		}
 +	} else {
 +		nvkm_clk_vc_poll(clk);
- 	}
++	}
 +	if (rpm > 0) {
 +		pm_runtime_mark_last_busy(dev);
 +		pm_runtime_put_autosuspend(dev);
-+	}
+ 	}
  
  	wake_up_all(&clk->wait);
- }
-@@ -428,6 +708,12 @@
+@@ -428,6 +745,12 @@
  	pstate->pcie_width = perfE.pcie_width;
  	cstate = &pstate->base;
  	cstate->voltage = perfE.voltage;
@@ -412,7 +420,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base
  	cstate->domain[nv_clk_src_core] = perfE.core;
  	cstate->domain[nv_clk_src_shader] = perfE.shader;
  	cstate->domain[nv_clk_src_mem] = perfE.memory;
-@@ -451,6 +737,9 @@
+@@ -451,6 +774,9 @@
  
  		cstate->domain[domain->name] = perfS.v40.freq;
  	}
@@ -422,7 +430,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base
  
  	data = nvbios_cstepEm(bios, pstate->pstate, &ver, &hdr, &cstepE);
  	if (data) {
-@@ -463,6 +752,47 @@
+@@ -463,6 +789,47 @@
  	nvkm_pstate_info(clk, pstate);
  	list_add_tail(&pstate->head, &clk->states);
  	clk->state_nr++;
@@ -470,7 +478,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base
  	return 0;
  }
  
-@@ -524,6 +854,7 @@
+@@ -524,6 +891,7 @@
  	if (ret >= 0) {
  		if (ret -= 2, pwr) clk->ustate_ac = ret;
  		else		   clk->ustate_dc = ret;
@@ -478,7 +486,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base
  		return nvkm_pstate_calc(clk, true);
  	}
  	return ret;
-@@ -555,6 +886,7 @@
+@@ -555,6 +923,7 @@
  	if ( rel) clk->dstate += rel;
  	clk->dstate = min(clk->dstate, clk->state_nr - 1);
  	clk->dstate = max(clk->dstate, 0);
@@ -486,7 +494,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base
  	return nvkm_pstate_calc(clk, true);
  }
  
-@@ -590,6 +922,7 @@
+@@ -590,6 +959,7 @@
  nvkm_clk_init(struct nvkm_subdev *subdev)
  {
  	struct nvkm_clk *clk = nvkm_clk(subdev);
@@ -494,7 +502,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base
  	const struct nvkm_domain *clock = clk->domains;
  	int ret;
  
-@@ -612,11 +945,40 @@
+@@ -612,11 +982,40 @@
  	if (clk->func->init)
  		return clk->func->init(clk);
  
@@ -535,7 +543,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base
  	return 0;
  }
  
-@@ -669,6 +1031,7 @@
+@@ -669,6 +1068,7 @@
  	clk->domains = func->domains;
  	clk->ustate_ac = -1;
  	clk->ustate_dc = -1;

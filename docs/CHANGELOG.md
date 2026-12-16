@@ -69,7 +69,11 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - Restores the selected state and restarts the governor after system and runtime resume, and cancels both works on teardown.
 ---
 
-## [3.1.1] - 2026-12-16 (through v3.1.1-rc6)
+## [3.1.1] - 2026-12-16 (through v3.1.1-rc7)
+
+### Diagnostics (`NvFermiDiag=true`)
+- **Fermi Clock & `GF119` `PDISP` Transition Telemetry (`0010`, `0018`, `rc7`)**:
+  - When `config=NvFermiDiag=true` is enabled, `nvkm_clk_fermi_prog()` logs `fermi_prog: up=... mem=... ret1=... mret=... ret2=... e9e0=... 137100=...`, and `gf100_ram_prog()` on `chipset >= 0xd0` logs `DDR3 diag PRE:` / `POST:` (`0x610700`, `0x625008`, `0x62c000`, `0x62c040`, `0x612004`, `PDISP` DMAC `core` `0x610490`/`0x640000`, `base-0` `0x6104a0`/`0x641000`, `0x10f200`, `0x100c00`, `0x137360`, `0x10a080`) around `gf100_ram_fexec_run()` to isolate active-display `NVD0` channel stalls.
 
 ### Fixes
 - **GF119 (`NVD0`) Active-Display `FB_BLOCK` Delay Parity, `ramgk104` `0x62c000` Ordering, & `0x625008` Cleanup (`0018`, `rc6`)**:
