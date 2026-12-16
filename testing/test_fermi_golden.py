@@ -359,9 +359,10 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
     r660 = ((cfg["ramcfg_10_08"] << 8) | cfg["ramcfg_10_07"]) if (cfg["ramcfg_10_07"] or cfg["ramcfg_10_08"]) else 0x00001010
     f200_12 = is_high if chipset >= 0xd0 else en_cl
     do_f440 = emit_f440 and (chipset < 0xd0)
+    cur_62c000 = live_regs.get(0x62c000, 0)
     disp_reg = 0x62c000 if chipset >= 0xd0 else 0x611200
-    disp_pause = 0x03030000 if chipset >= 0xd0 else 0x00003300
-    disp_unpause = 0x03030300 if chipset >= 0xd0 else 0x00003330
+    disp_pause = ((cur_62c000 & ~0x0000ff00) | 0x03030000) if chipset >= 0xd0 else 0x00003300
+    disp_unpause = cur_62c000 if chipset >= 0xd0 else 0x00003330
     r830_tgt = 0x00000011 if (chipset >= 0xd0 or target_khz > 500000) else 0x00000017
 
     new_200 = (cur_200 & ~0x1800) | (0x1000 if f200_12 else 0)
@@ -827,8 +828,8 @@ class TestFermiGoldenScripts(unittest.TestCase):
         self.assertIn("{ 11, 6 }, { 12, 6 }, { 13, 7 }", added)
         # 10. GF119 NVD0 display ISO pause (0x62c000), vblank timings (0x640414), 0x10f60c[28]
         self.assertIn("0x0062c000U", added)
-        self.assertIn("0x03030000U", added)
-        self.assertIn("0x03030300U", added)
+        self.assertIn("(in->cur_62c000 & ~0x0000ff00U) | 0x03030000U", added)
+        self.assertIn("disp_unpause = (in->chipset >= 0xd0) ? in->cur_62c000", added)
         self.assertIn("0x640414", added)
         self.assertIn("0x612004", added)
         self.assertIn("0x10f60c, new_60c", added)
@@ -1039,7 +1040,7 @@ class TestFermiGoldenScripts(unittest.TestCase):
         self.assertIn(0x0001150f, w1[0x132024])
         self.assertEqual(w1[0x132020][-1], 0x20010005)
         self.assertEqual(w1[0x137360][-1], 0x00000000)
-        self.assertEqual(w1[0x62c000], [0x03030000, 0x03030300])
+        self.assertEqual(w1[0x62c000], [0x03330033, 0x00333333])
         self.assertEqual(w1[0x10f830], [0x00000017, 0x00000011, 0x01000011, 0x00000011])
         self.assertNotIn(0x10f440, w1)
         self.assertTrue(set(w1.keys()).isdisjoint(FORBIDDEN_REGS[0xd9]))
@@ -1057,7 +1058,7 @@ class TestFermiGoldenScripts(unittest.TestCase):
         self.assertNotIn(0x61c140, w2)
         self.assertNotIn(0x10f668, w2)
         self.assertEqual(w2[0x137360], [0x00000001, 0x00000000])
-        self.assertEqual(w2[0x62c000], [0x03030000, 0x03030300])
+        self.assertEqual(w2[0x62c000], [0x03330033, 0x00333333])
         # Matches VAIO 410M 390.157 mmiotrace: 0x10f60c=0x30000040, 0x100c00=0x04000124,
         # 0x10f200[12]=1 (0x02029800), 0x10f808=0x56820000, 0x10f830 0x17->0x11->strobe, 0x10f444=0x04cc883f
         self.assertEqual(w2[0x10f60c][-1], 0x30000040)
