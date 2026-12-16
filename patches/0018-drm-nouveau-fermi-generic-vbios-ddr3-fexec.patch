@@ -1383,8 +1383,8 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +	bool f200_12 = (in->chipset >= 0xd0) ? is_high : en_cl;
 +	bool do_f440 = in->emit_f440 && (in->chipset < 0xd0);
 +	u32 disp_reg = (in->chipset >= 0xd0) ? 0x0062c000U : 0x00611200U;
-+	u32 disp_pause = (in->chipset >= 0xd0) ? ((in->cur_62c000 & ~0x0000ff00U) | 0x03030000U) : 0x00003300U;
-+	u32 disp_unpause = (in->chipset >= 0xd0) ? in->cur_62c000 : 0x00003330U;
++	u32 disp_pause = (in->chipset >= 0xd0) ? 0x03030000U : 0x00003300U;
++	u32 disp_unpause = (in->chipset >= 0xd0) ? 0x03030300U : 0x00003330U;
 +	u32 r830_tgt = (in->chipset >= 0xd0 || in->freq > 500000) ?
 +		       0x00000011U : 0x00000017U;
 +	u32 new_200, new_604, new_60c, new_610, new_614, new_808, new_c00, new_3f8;
@@ -1935,7 +1935,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  		if (out_head)
  			*out_head = head;
  
-@@ -292,22 +1007,17 @@
+@@ -292,26 +1007,22 @@
  			vpos = gf100_ram_calc_vpos(vblanks, vblanke, vtotal, vline,
  						   &vblank_lines, &vdisplay);
  
@@ -1950,19 +1950,25 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 -			 * 324->900 MHz transition + 0x001548 PHY commit latch completes inside
 -			 * 120Hz's 466us VBlank without spilling into active lines 0..7. */
 -			if (vdisplay > 165 && vpos >= vdisplay - 160) {
-+			 * Trigger at vdisplay - 4 (~30us before VBlank at 120Hz) so
-+			 * disp_pause/fexec_block land at VBlank onset instead of draining
-+			 * the display ISO FIFO on bottom active lines. */
++			 * Trigger at vdisplay - 4 (~30us before VBlank); if preempted into VBlank, retry next frame. */
 +			if (vdisplay > 165 && vpos >= vdisplay - 160 && vpos < vdisplay) {
  				for (i = 0; i < 2500; i++) {
  					vline = nvkm_rd32(device, 0x616340 + rgpos_off) & 0xffff;
  					vpos = gf100_ram_calc_vpos(vblanks, vblanke, vtotal, vline,
  								   &vblank_lines, &vdisplay);
 -					if (vpos < 0 || vpos >= vdisplay - 10)
-+					if (vpos >= vdisplay - 4 || vpos < 0)
++					if (vpos >= vdisplay - 4 && vpos < vdisplay)
  						return vpos;
++					if (vpos < 0)
++						break;
  					udelay(1);
  				}
+-				return vpos;
++				if (vpos >= 0)
++					return vpos;
+ 			}
+ 
+ 			usleep_range(80, 150);
 @@ -323,13 +1033,13 @@
  	return 0;
  }

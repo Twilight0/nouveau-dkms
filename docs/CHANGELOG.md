@@ -72,9 +72,9 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 ## [3.1.1] - 2026-12-16 (through v3.1.1-rc5)
 
 ### Fixes
-- **Fermi (`GF100`–`GF119`) Active-Display VBlank & `GF119` `0x62c000` Fixes (`0018`, `rc5`)**:
-  - **Preserve `0x62c000[7:0]` & restore `cur_62c000` on `GF119` (`NVD0`)**: replaced hardcoded `0x03030000 -> 0x03030300` writes with RMW `(cur_62c000 & ~0x0000ff00) | 0x03030000 -> cur_62c000`, matching NVIDIA `_nv022073rm` (`[7:0]` preservation) and fixing `drm: base-0: timeout` / `drm: core notifier timeout` black screens on active-display `GF119` reclocks (where Nouveau initializes `0x62c000 = 0x00333333`).
-  - **Tighten VBlank trigger from `vdisplay - 10` to `vdisplay - 4` (`~30 µs` before VBlank at 120 Hz)**: prevents `disp_pause`/`fexec_block()` from firing ~60 µs before VBlank onset and draining the display ISO FIFO on bottom active scanlines (eliminating intermittent single-frame screen flashes; verified 42/42 consecutive `324 <-> 902 MHz` transitions on `GF106M` 120 Hz with 0 flashes and 0 VBlank spills).
+- **Fermi (`GF100`–`GF119`) Active-Display VBlank Preemption & Trigger Fix (`0018`)**:
+  - **Tighten VBlank trigger from `vdisplay - 10` to `vdisplay - 4` (`~30 µs` before VBlank at 120 Hz)** and **reject late VBlank wakeups (`if (vpos < 0) break;`)** inside `gf100_ram_wait_vblank()` so a CPU preemption past VBlank onset retries on the next frame instead of firing mid-VBlank (`vpos -54 -> +12`) and spilling into active scanout.
+  - Restored `GF119` `0x62c000` write-mask commit bits (`0x03030000 -> 0x03030300`, matching `ramgk104.c` / NVIDIA `390.157`) after confirming `cur_62c000` (`[31:24] = 0x00`) failed to unpause display in `rc5`.
 - **GF119 (`NVD9`) DDR3 Reclocking Aligned 1:1 to NVIDIA `390.157` Hardware `mmiotrace` (`0018`, `rc2`)**:
   - Verified against a live Sony VAIO VPCEH18FA (`GF119M` 410M, `10de:1055`) NVIDIA `390.157` `mmiotrace` covering cold `405 MHz` init, `405 -> 800 MHz`, and `800 -> 405 MHz` PMU sequencer transitions:
     - **Preserve `0x10f668[31]` across `GF119` upclocks**: stop clearing bit 31 (`0x80700002 -> 0x00700002`) on `chipset >= 0xd0`, matching both `GF106` and `GF119` `390.157` traces and resolving post-reclock `PGRAPH`/`BAR3` `PAGE_NOT_PRESENT` & channel/fence kills.
