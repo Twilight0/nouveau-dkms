@@ -178,5 +178,4 @@ Reports can be submitted via the issue tracker for inclusion in hardware verific
 
 ## License
 
-- Nouveau Kernel Module Patches: `GPL-2.0-only`
-- Daemon, CLI/TUI and Diagnostic Tools: `MIT`
+`GPL-2.0-only`
