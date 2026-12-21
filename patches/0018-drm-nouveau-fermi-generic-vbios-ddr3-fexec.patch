@@ -1065,7 +1065,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  	bool ddr3_skip_logged;
  };
  
-@@ -139,37 +131,740 @@
+@@ -139,37 +131,742 @@
  
  
  /******************************************************************************
@@ -1383,7 +1383,10 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +	bool f200_12 = (in->chipset >= 0xd0) ? is_high : en_cl;
 +	bool do_f440 = in->emit_f440 && (in->chipset < 0xd0);
 +	u32 disp_reg = (in->chipset >= 0xd0) ? 0x0062c000U : 0x00611200U;
-+	u32 disp_pause = (in->chipset >= 0xd0) ? 0x03030000U : 0x00003300U;
++	/* GF119 (NVD0) NVIDIA 390.157 active-display trace (reclock3) never
++	 * writes 0x62c000=0x03030000 before FB_BLOCK; it relies on VBlank
++	 * onset + 0x610700[0] hold and only writes 0x03030300 after UNBLOCK. */
++	u32 disp_pause = 0x00003300U;
 +	u32 disp_unpause = (in->chipset >= 0xd0) ? 0x03030300U : 0x00003330U;
 +	u32 r830_tgt = (in->chipset >= 0xd0 || in->freq > 500000) ?
 +		       0x00000011U : 0x00000017U;
@@ -1486,8 +1489,6 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +			fexec_wr32(s, disp_reg, disp_pause);
 +
 +		fexec_block(s);
-+		if (in->chipset >= 0xd0 && in->has_disp && !in->is_muxless)
-+			fexec_wr32(s, disp_reg, disp_pause);
 +		fexec_wr32(s, 0x10f200, in->cur_200 & ~0x00000800U);
 +		fexec_wr32(s, 0x10f314, 0x00000001);
 +		fexec_wr32(s, 0x10f210, 0x00000000);
@@ -1578,8 +1579,6 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +
 +	/* Pause FB & enter DRAM Self-Refresh (host already synced to VBlank) */
 +	fexec_block(s);
-+	if (in->chipset >= 0xd0 && in->has_disp && !in->is_muxless)
-+		fexec_wr32(s, disp_reg, disp_pause);
 +	fexec_wr32(s, 0x10f200, in->cur_200 & ~0x00000800U);
 +	if (is_high && !from_high) {
 +		fexec_wr32(s, 0x10f808, in->cur_808 | 0x44000000U);
@@ -1667,7 +1666,8 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +			}
 +		}
 +		fexec_wr32(s, 0x10f830, r830_tgt);
-+		fexec_nsec(s, 13520);
++		if (in->chipset < 0xd0)
++			fexec_nsec(s, 13520);
 +	} else {
 +		u32 r658 = (in->ramcfg_10_05 || in->ramcfg_10_06) ?
 +			   (((u32)in->ramcfg_10_06 << 16) |
@@ -1676,7 +1676,8 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +
 +		fexec_wr32(s, 0x10f874, 0x04000000);
 +		fexec_wr32(s, 0x10f658, r658);
-+		fexec_nsec(s, 13520);
++		if (in->chipset < 0xd0)
++			fexec_nsec(s, 13520);
 +		fexec_wr32(s, 0x132018, 0x10001000);
 +		fexec_wr32(s, 0x10f660, r660);
 +		if (in->en_668) {
@@ -1692,7 +1693,8 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +		fexec_wr32(s, 0x10f824, (in->cur_824 & 0xffff0000U) | 0x7867U);
 +		if (in->chipset >= 0xd0)
 +			fexec_wr32(s, 0x10f830, r830_tgt);
-+		fexec_nsec(s, 13520);
++		if (in->chipset < 0xd0)
++			fexec_nsec(s, 13520);
 +	}
 +
 +	/* Switch back to MPLL and release Self-Refresh */
@@ -1941,7 +1943,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  			continue;
  
  		if (out_head)
-@@ -292,26 +1019,22 @@
+@@ -292,26 +1021,43 @@
  			vpos = gf100_ram_calc_vpos(vblanks, vblanke, vtotal, vline,
  						   &vblank_lines, &vdisplay);
  
@@ -1956,8 +1958,29 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 -			 * 324->900 MHz transition + 0x001548 PHY commit latch completes inside
 -			 * 120Hz's 466us VBlank without spilling into active lines 0..7. */
 -			if (vdisplay > 165 && vpos >= vdisplay - 160) {
-+			 * Trigger at vdisplay - 4 (~30us before VBlank); if preempted into VBlank, retry next frame. */
-+			if (vdisplay > 165 && vpos >= vdisplay - 160 && vpos < vdisplay) {
++			 * GF119 (NVD0): wait for actual VBlank onset (vpos < 0) so FB_BLOCK
++			 * never overlaps active scanout (matches 390.157 reclock3).
++			 * GF100..GF116: trigger at vdisplay - 4 (~30us before VBlank);
++			 * if preempted into VBlank, retry next frame. */
++			if (device->chipset >= 0xd0) {
++				int min_rem = (vblank_lines > 4) ? (vblank_lines - 4) : vblank_lines;
++
++				if (vpos < 0 && vpos <= -min_rem)
++					return vpos;
++				if (vdisplay > 65 && vpos >= vdisplay - 60 && vpos < vdisplay) {
++					for (i = 0; i < 4000; i++) {
++						vline = nvkm_rd32(device, 0x616340 + rgpos_off) & 0xffff;
++						vpos = gf100_ram_calc_vpos(vblanks, vblanke, vtotal, vline,
++									   &vblank_lines, &vdisplay);
++						if (vpos < 0) {
++							if (vpos <= -min_rem)
++								return vpos;
++							break;
++						}
++						udelay(1);
++					}
++				}
++			} else if (vdisplay > 165 && vpos >= vdisplay - 160 && vpos < vdisplay) {
  				for (i = 0; i < 2500; i++) {
  					vline = nvkm_rd32(device, 0x616340 + rgpos_off) & 0xffff;
  					vpos = gf100_ram_calc_vpos(vblanks, vblanke, vtotal, vline,
@@ -2056,7 +2079,7 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
  
  		/* Assert hardware PHY timing commit latch from host inside VBlank */
  		if (host_latch) {
-@@ -605,209 +1330,372 @@
+@@ -605,209 +1353,360 @@
  	return -ETIMEDOUT;
  }
  
@@ -2181,7 +2204,6 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +	struct fexec_ddr3_input *in;
 +	struct fexec_script *s;
 +	bool nvd0_disp = false;
-+	u32 save_610700 = 0;
 +	u8 ver, cnt, hdr, rver, rhdr, tver = 0, thdr = 0, tcnt = 0, tlen = 0, strap;
 +	u8 lo_ver, lo_hdr, lo_cnt, lo_rver, lo_rhdr;
 +	u8 hi_ver, hi_hdr, hi_cnt, hi_rver, hi_rhdr;
@@ -2574,19 +2596,8 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ra
 +				  nvkm_rd32(device, 0x10f200), nvkm_rd32(device, 0x100c00),
 +				  nvkm_rd32(device, 0x137360));
 +
-+		/* GF119 (NVD0) active-display hold observed in NVIDIA 390.157
-+		 * mmiotrace (Sony VAIO GF119M): set 0x610700[0] across the PMU
-+		 * MCLK switch, then restore on completion. */
-+		if (nvd0_disp) {
-+			save_610700 = nvkm_rd32(device, 0x610700);
-+			nvkm_wr32(device, 0x610700, save_610700 | 0x00000001U);
-+		}
-+
 +		ret = gf100_ram_fexec_run(ram, s->buf, s->nwords, 1, freq,
 +					  has_refpll);
-+
-+		if (nvd0_disp)
-+			nvkm_wr32(device, 0x610700, save_610700);
 +
 +		if (diag && device->chipset >= 0xd0)
 +			nvkm_info(subdev, "DDR3 diag POST: ret=%d 610700=%08x 625008=%08x 62c000=%08x 62c040=%08x 612004=%08x ch0=%08x/%08x ch1=%08x/%08x 10f200=%08x 100c00=%08x 137360=%08x 10a080=%08x\n",

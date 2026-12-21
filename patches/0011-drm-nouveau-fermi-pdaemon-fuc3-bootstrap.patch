@@ -42,7 +42,7 @@ diff -ruN a/nvkm/subdev/pmu/gt215.c b/nvkm/subdev/pmu/gt215.c
  
  	mutex_lock(&pmu->send.mutex);
 +	/* Fermi DIAGNOSTIC: audit every host->PMU message. */
-+	if (device->card_type == NV_C0 &&
++	if (device->card_type == NV_C0 && device->chipset < 0xd0 &&
 +	    nvkm_boolopt(device->cfgopt, "NvFermiDiag", false))
 +		nvkm_info(subdev, "pmu send: proc %08x msg %08x d0 %08x d1 %08x\n",
 +			  process, message, data0, data1);
@@ -202,7 +202,7 @@ diff -ruN a/nvkm/subdev/pmu/gt215.c b/nvkm/subdev/pmu/gt215.c
 +	}
 +
 +	/* Fermi DIAGNOSTIC: log every consumed packet, not just mismatches. */
-+	if (device->card_type == NV_C0 &&
++	if (device->card_type == NV_C0 && device->chipset < 0xd0 &&
 +	    nvkm_boolopt(device->cfgopt, "NvFermiDiag", false))
 +		nvkm_info(subdev, "pmu consumed: proc %08x msg %08x d0 %08x d1 %08x (slot %u)\n",
 +			  process, message, data0, data1, addr & 0x0f);
@@ -268,7 +268,7 @@ diff -ruN a/nvkm/subdev/pmu/gt215.c b/nvkm/subdev/pmu/gt215.c
  		nvkm_wr32(device, 0x10a014, 0x0000ffff);
 +		/* Fermi: the proprietary driver pauses the Falcon
 +		 * (ENG_CONTROL.PAUSE_TRIGGER) before pulling reset. */
-+		if (device->card_type == NV_C0 &&
++		if (device->card_type == NV_C0 && device->chipset < 0xd0 &&
 +		    nvkm_boolopt(device->cfgopt, "NvFermiDiag", false)) {
 +			nvkm_wr32(device, 0x10a0a4, 0x00000002);
 +			nvkm_msec(device, 2000,
@@ -383,7 +383,7 @@ diff -ruN a/nvkm/subdev/pmu/gt215.c b/nvkm/subdev/pmu/gt215.c
 +	 * every data word with explicit per-word indexing (robust against
 +	 * any auto-increment step) and rewrite gaps, bounded.  Then log
 +	 * the true queue slots via seg2 raw reads. */
-+	if (device->card_type == NV_C0 &&
++	if (device->card_type == NV_C0 && device->chipset < 0xd0 &&
 +	    nvkm_boolopt(device->cfgopt, "NvFermiDiag", false)) {
 +		int round, bad = 0;
 +
@@ -534,7 +534,7 @@ diff -ruN a/nvkm/subdev/pmu/gt215.c b/nvkm/subdev/pmu/gt215.c
 +	 * (raw DMEM reads, as the blob uses them).  If seg1 offsets were
 +	 * word (not byte) offsets, every packet/script upload would miss
 +	 * the firmware's queue area.  Slot 7 is zeroed afterwards. */
-+	if (device->card_type == NV_C0 &&
++	if (device->card_type == NV_C0 && device->chipset < 0xd0 &&
 +	    nvkm_boolopt(device->cfgopt, "NvFermiDiag", false)) {
 +		static const u32 magic[4] = { 0xdeadbeef, 0xcafef00d,
 +					      0x8badf00d, 0xfeedface };
@@ -568,7 +568,7 @@ diff -ruN a/nvkm/subdev/pmu/gt215.c b/nvkm/subdev/pmu/gt215.c
 +	 * reached the Falcon; loops-delta proves it ran the idle loop;
 +	 * both zero with a frozen counter proves the bump was lost in
 +	 * I/O gating.  Watchdog re-enabled afterwards. */
-+	if (device->card_type == NV_C0 &&
++	if (device->card_type == NV_C0 && device->chipset < 0xd0 &&
 +	    nvkm_boolopt(device->cfgopt, "NvFermiDiag", false)) {
 +		u32 reply[2] = { 0, 0 };
 +		u32 d0a, d1a, d0b, d1b, d0c, d1c;
@@ -613,7 +613,7 @@ diff -ruN a/nvkm/subdev/pmu/gt215.c b/nvkm/subdev/pmu/gt215.c
 +	 * handler code (so INFO's failure is INFO-specific); static means
 +	 * nothing message-driven can ever work (custom executor, which
 +	 * needs no looper, becomes mandatory). */
-+	if (device->card_type == NV_C0 &&
++	if (device->card_type == NV_C0 && device->chipset < 0xd0 &&
 +	    nvkm_boolopt(device->cfgopt, "NvFermiDiag", false)) {
 +		u32 t0, t1;
 +
