@@ -360,7 +360,7 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
     f200_12 = is_high if chipset >= 0xd0 else en_cl
     do_f440 = emit_f440 and (chipset < 0xd0)
     disp_reg = 0x62c000 if chipset >= 0xd0 else 0x611200
-    disp_pause = 0x00003300
+    disp_pause = 0x03030000 if chipset >= 0xd0 else 0x00003300
     disp_unpause = 0x03030300 if chipset >= 0xd0 else 0x00003330
     r830_tgt = 0x00000011 if (chipset >= 0xd0 or target_khz > 500000) else 0x00000017
 
@@ -465,8 +465,9 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
             wr(0x137320, 0x00000103)
             wr(0x137330, 0x81200606)
 
-    # PRE_PHY (low range)
-    emit_phy(phy_lo, pre=True)
+    # PRE_PHY (low range; host-written on GF119 >= 0xd0)
+    if chipset < 0xd0:
+        emit_phy(phy_lo, pre=True)
 
     if from_cold_bypass and not is_high:
         r2000_base = (cur_2000 & ~7) | 0x18010000
@@ -486,6 +487,8 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
             wr(0x100b0c, 0x00080012)
             wr(disp_reg, disp_pause)
         ops.append((FEXEC_OP_BLOCK,))
+        if chipset >= 0xd0 and has_disp and not is_muxless:
+            wr(disp_reg, disp_pause)
         wr(0x10f200, cur_200 & ~0x800)
         wr(0x10f314, 1)
         wr(0x10f210, 0)
@@ -544,8 +547,9 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
         wr(0x132018, 0x10001000)
         wr(0x10f824, (cur_824 & 0xffff0000) | 0x79e7)
         wr(0x10f808, r808_lo)
-        emit_phy(phy_lo, pre=False)
-        wr(0x10f050, 0xff000440 if chipset >= 0xd0 else 0xff000450)
+        if chipset < 0xd0:
+            emit_phy(phy_lo, pre=False)
+            wr(0x10f050, 0xff000450)
         ops.append((FEXEC_OP_END,))
         return ops, actual
 
@@ -562,6 +566,8 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
         wr(0x100b0c, 0x00080012)
         wr(disp_reg, disp_pause)
     ops.append((FEXEC_OP_BLOCK,))
+    if chipset >= 0xd0 and has_disp and not is_muxless:
+        wr(disp_reg, disp_pause)
     wr(0x10f200, cur_200 & ~0x800)
     if is_high and not from_high:
         wr(0x10f808, cur_808 | 0x44000000)
@@ -729,14 +735,16 @@ def simulate_ddr3_step(chipset, plls, cfg, target_khz, live_regs, from_cold_bypa
 
     if is_high:
         wr(0x10f824, (cur_824 & 0xffff0000) | 0x1e67)
-        emit_phy(phy_tgt, pre=False)
-        wr(0x10f050, 0xff001040 if chipset >= 0xd0 else 0xff001050)
+        if chipset < 0xd0:
+            emit_phy(phy_tgt, pre=False)
+            wr(0x10f050, 0xff001050)
     else:
         wr(0x132018, 0x10001000)
         wr(0x10f824, (cur_824 & 0xffff0000) | 0x79e7)
         wr(0x10f808, new_808 & ~0x40000000)
-        emit_phy(phy_tgt, pre=False)
-        wr(0x10f050, 0xff000440 if chipset >= 0xd0 else 0xff000450)
+        if chipset < 0xd0:
+            emit_phy(phy_tgt, pre=False)
+            wr(0x10f050, 0xff000450)
     ops.append((FEXEC_OP_END,))
     return ops, actual
 
@@ -833,19 +841,21 @@ class TestFermiGoldenScripts(unittest.TestCase):
         # 9. No broken 0x6100c0 head register read, and odd WR (9/11/13) supported in sddr3.c
         self.assertNotIn("0x6100c0", added)
         self.assertIn("{ 11, 6 }, { 12, 6 }, { 13, 7 }", added)
-        # 10. GF119 NVD0 display unpause (0x62c000=0x03030300 only, no abrupt 0x03030000),
-        #     vblank onset wait (vpos < 0), timings (0x640414), 0x10f60c[28], and 0010 0x610700 outer bracket
+        # 10. GF119 NVD0: in-Falcon 0x62c000 pause/unpause, host-side 0x10f4xx/0x10f050
+        #     (no in-Falcon 0x001548 or unconditional 0x10f050), skip host VBlank sleep
+        #     inside split-pass clocks, no 0x610700 hold, and HUB2/SYS2 post-div before mux
         self.assertIn("0x0062c000U", added)
-        self.assertNotIn("0x03030000U", added)
+        self.assertIn("0x03030000U", added)
         self.assertIn("0x03030300U", added)
         self.assertIn("0x640414", added)
         self.assertIn("0x612004", added)
         self.assertIn("0x10f60c, new_60c", added)
-        self.assertIn("int min_rem = (vblank_lines > 4) ? (vblank_lines - 4) : vblank_lines;", added)
+        self.assertIn("gf100_ddr3_host_phy_write(", added)
+        self.assertIn("if (device->chipset >= 0xd0)\n\t\treturn 0;", added)
         with open(os.path.join(REPO_ROOT, "patches/0010-drm-nouveau-fermi-core-shader-pstates.patch")) as f:
             p0010 = f.read()
-        self.assertIn("nvkm_wr32(device, 0x610700, save_610700 | 0x00000001U);", p0010)
-        self.assertIn("nvkm_wr32(device, 0x610700, save_610700);", p0010)
+        self.assertNotIn("0x610700", p0010)
+        self.assertIn("if (chg && (idx == 7 || idx == 8) && !clk->eng[idx].ssel)", p0010)
 
     def test_0011_gt215_pmu_recv_readinc_preserved(self):
         """gt215_pmu_recv must keep 0x02000000 READINC on 0x10a1c0 so Kepler/Tesla MEMX replies auto-increment."""
@@ -1053,7 +1063,10 @@ class TestFermiGoldenScripts(unittest.TestCase):
         self.assertIn(0x0001150f, w1[0x132024])
         self.assertEqual(w1[0x132020][-1], 0x20010005)
         self.assertEqual(w1[0x137360][-1], 0x00000000)
-        self.assertEqual(w1[0x62c000], [0x03030300])
+        self.assertEqual(w1[0x62c000], [0x03030000, 0x03030300])
+        self.assertNotIn(0x001548, w1)
+        self.assertNotIn(0x10f050, w1)
+        self.assertNotIn(0x10f444, w1)
         self.assertNotIn((FEXEC_OP_NSEC, 13520), ops1)
         self.assertEqual(w1[0x10f830], [0x00000017, 0x00000011, 0x01000011, 0x00000011])
         self.assertNotIn(0x10f440, w1)
@@ -1072,19 +1085,21 @@ class TestFermiGoldenScripts(unittest.TestCase):
         self.assertNotIn(0x61c140, w2)
         self.assertNotIn(0x10f668, w2)
         self.assertEqual(w2[0x137360], [0x00000001, 0x00000000])
-        self.assertEqual(w2[0x62c000], [0x03030300])
+        self.assertEqual(w2[0x62c000], [0x03030000, 0x03030300])
         self.assertNotIn((FEXEC_OP_NSEC, 13520), ops2)
-        # Matches VAIO 410M 390.157 mmiotrace: 0x10f60c=0x30000040, 0x100c00=0x04000124,
-        # 0x10f200[12]=1 (0x02029800), 0x10f808=0x56820000, 0x10f830 0x17->0x11->strobe, 0x10f444=0x04cc883f
+        # Matches VAIO 410M 390.157 & nouveau-fix: 0x10f60c=0x30000040, 0x100c00=0x04000124,
+        # 0x10f200[12]=1 (0x02029800), 0x10f808=0x56820000, 0x10f830 0x17->0x11->strobe;
+        # 0x10f4xx & guarded 0x10f050 are host-written (no in-Falcon 0x001548 or 0x10f050).
         self.assertEqual(w2[0x10f60c][-1], 0x30000040)
         self.assertEqual(w2[0x1373f8][-1] & 0x5, 0x4)
         self.assertEqual(w2[0x100c00][-1], 0x04000124)
         self.assertNotIn(0x10f440, w2)
-        self.assertEqual(w2[0x10f444][-1], 0x04cc883f)
+        self.assertNotIn(0x10f444, w2)
+        self.assertNotIn(0x001548, w2)
         self.assertEqual(w2[0x10f200][-1] & 0x1800, 0x1800)
         self.assertEqual(w2[0x10f808][-1], 0x56820000)
         self.assertEqual(w2[0x10f830], [0x00000017, 0x00000011, 0x01000011, 0x00000011])
-        self.assertEqual(w2[0x10f050][-1], 0xff001040)
+        self.assertNotIn(0x10f050, w2)
         # Per-partition 0x110620/0x110630 bit-1 mask cleared above 750 MHz
         self.assertEqual(w2[0x110620][-1], 0x11111111)
         self.assertEqual(w2[0x110630][-1], 0x00000000)
@@ -1108,8 +1123,9 @@ class TestFermiGoldenScripts(unittest.TestCase):
         self.assertEqual(w3[0x10f808][-1], 0x08020024)
         self.assertEqual(w3[0x10f830], [0x00000017, 0x00000011, 0x01000011, 0x00000011])
         self.assertNotIn(0x10f668, w3)
-        self.assertEqual(w3[0x10f050][-1], 0xff000440)
-        self.assertEqual(w3[0x62c000], [0x03030300])
+        self.assertNotIn(0x10f050, w3)
+        self.assertNotIn(0x001548, w3)
+        self.assertEqual(w3[0x62c000], [0x03030000, 0x03030300])
         self.assertNotIn((FEXEC_OP_NSEC, 13520), ops3)
         self.assertTrue(set(w3.keys()).isdisjoint(FORBIDDEN_REGS[0xd9]))
 

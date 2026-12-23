@@ -69,7 +69,14 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - Restores the selected state and restarts the governor after system and runtime resume, and cancels both works on teardown.
 ---
 
-## [3.1.1] - 2026-12-16 (through v3.1.1-rc7)
+## [3.1.1] - 2026-12-23 (through v3.1.1-rc9)
+
+### Fixes
+- **GF119 (`NVD0`) Active-Display Reclock Hang Fix & Fermi Downshift Post-Divider Order (`0010`, `0018`, `rc9`)**:
+  - **Skip host `gf100_ram_wait_vblank()` sleep on `chipset >= 0xd0`**: eliminates the 10–16 ms sleep inside `nvkm_clk_fermi_prog()`'s split-pass clock window (matches upstream `memx.fuc` no-op and `nouveau-fix`), cutting the split window to ~2 ms and relying on in-Falcon `FB_BLOCK` + `0x62c000 = 0x03030000 -> 0x03030300`.
+  - **Drop `0x610700[0]` Core DMA hold on `GF119`** (`0010`): stops pausing `PDISP` channel 0 DMA fetch across the split clock sequence.
+  - **Move `GF119` `0x10f468..444` PHY range writes and guarded `0x10f050` RMW to host PRE/POST (`0018`)**: removes in-Falcon `0x001548` strobes and unconditional `0x10f050` overwrites on `chipset >= 0xd0` (`0x10f050` is left untouched when bits `0x1400` are clear at boot, matching NVIDIA `390.157` and `nouveau-fix`). `GF100..GF116` (`< 0xd0`) are untouched.
+  - **Program `HUB2CLK`/`SYS2CLK` post-dividers (`0x137270`/`0x13726c`) before clearing `0x137100` PLL mux bits on downshift (`0010`)**: prevents transient 1620 MHz spikes on `0f -> 07` across all Fermi GPUs.
 
 ### Diagnostics (`NvFermiDiag=true`)
 - **Fermi Clock & `GF119` `PDISP` Transition Telemetry (`0010`, `0018`, `rc7`)**:
