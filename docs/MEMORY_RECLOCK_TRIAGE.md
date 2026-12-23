@@ -14,7 +14,8 @@ Exhaustive variable, VBIOS field, C symbol, MMIO hex register, and bitmask map f
 | Wrong MCLK readback after transition | `readback X kHz != target Y kHz`, `0` kHz | `0x137360[0]` (mdiv bypass), `0x1373f0[1]` (PLL select), `0x132000` (`IDDQ` bit 1), `0x132004` (`P<<16 \| N<<8 \| M`), `0x132020`/`0x10fe20`, `0x137310` (`GF108` mdiv), `0x137320`/`0x137330` | `clk/gf100.c` (`0018`), `gf100_ram_calc_ddr3_step()` |
 | Instant hang / `0xffffffff` BAR / GNOME crash | Display freeze, `timer stalled`, `g84_bar_flush` | `disp_reg` (`0x62c000` `NVD0`/`>=0xd0` vs `0x611200` `Evo`), `fb_block` (`0x001620`, `0x0026f0`), `0x10f808` & `0x10f830` (`GF119` bits `1-2 = 0`), `0x10f60c[28]`, `0x1373f8[2]`, two-step `from_cold_bypass` (`<=450 -> >450 MHz`), `fermi_prog_mask` XBAR/MCLK order | [`0010`](../patches/0010-drm-nouveau-fermi-core-shader-pstates.patch), [`0018`](../patches/0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch) |
 | VRAM corruption above `750 MHz` | `RT_WIDTH_OVERRUN`, screen artifacts, bad pixels | Per-partition FBPA `0x110000 + i*0x1000 + {0x620,0x628,0x630}` nibble bit-1 (`& ~0x22222222U`), `MR1` (`0x10f304`) `ODT`/`DLLoff`, `sddr3.c` odd `WR` (`9/11/13`), `PRE_PHY` (`0x10f400..468` + `0x001548`) | [`0018`](../patches/0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch), [`NOUVEAU_FIX_AUDIT_AND_FERMI_FINDINGS.md`](research/NOUVEAU_FIX_AUDIT_AND_FERMI_FINDINGS.md) |
-| Screen flash / stutter during MCLK change | Flash on `07 <-> 0f`, bottom scanline tear | `NvFermiVblankSync`, `0x610050` vs `0x612004`, `0x610ae8/f0/f8` vs `0x640414/1c/20/50`, `0x616340`, `vdisplay - 10` threshold, `0x001548` PHY latch (`0x80000101`) | [`0018`](../patches/0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch) (`gf100_ram_wait_vblank`) |
+| Active-display `GF119` (`NVD0`) black screen / `PDISP` freeze after MCLK switch | `drm: base-0: timeout`, `core notifier timeout`, `ch 5/1/core fini` while system stays alive & VRAM intact | **Never sleep in `gf100_ram_wait_vblank()` inside split-pass clocks (`ret1`->`mem`->`ret2`) or hold `0x610700[0]` on `>= 0xd0`**; keep in-Falcon `0x62c000=0x03030000 -> 0x03030300`; move `0x10f468..444` & guarded `0x10f050` RMW to host PRE/POST (no in-Falcon `0x001548` or blind `0x10f050`) | [`0010`](../patches/0010-drm-nouveau-fermi-core-shader-pstates.patch), [`0018`](../patches/0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch) (`v3.1.1`) |
+| Screen flash / stutter during MCLK change | Flash on `07 <-> 0f`, bottom scanline tear | `NvFermiVblankSync` (`< 0xd0` only), `0x610050` vs `0x612004`, `0x610ae8/f0/f8` vs `0x640414/1c/20/50`, `0x616340`, `vdisplay - 4` threshold (`< 0xd0`), `0x001548` PHY latch (`< 0xd0`). On `GF119` (`>= 0xd0`), `v3.1.1` skips VBlank sleep inside `fexec_run` (brief single-frame blink tradeoff); future zero-blink sync must run *before* `nvkm_clk_fermi_prog()` splits clocks. | [`0018`](../patches/0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch) (`gf100_ram_wait_vblank`) |
 | Core / GPC / SYS mux lockup under 3D load | `mux X stuck on PLL (0x137100=...)`, PGRAPH hang | `0x020004` (`ctrl1 & ~0x1ff`), `0x020160/80/a0` (`GPC`), `0x020164/84/a4` (`SYS`), `0x020130[11:8]` & `0x020144[7]` settle delay, `0x137000 + idx*0x20` (`ENB_LCKDET` bit `0x10` must stay 0) | [`0010`](../patches/0010-drm-nouveau-fermi-core-shader-pstates.patch) (`clk/gf100.c`) |
 | Cold-chip crash / undervolt on desktop or mobile | Crash when cold (`0f` or `07` before warm-up) | BIT `'P'` `v0x40` byte `+0x0e` (cold VID) & `+0x10` (`°C` threshold, `+5 °C` hysteresis in `nvkm_clk_vc_hot`), `GF106` (`0xc3`) `0x67` clamp on `0f`, `195 us` VRM settle in `volt/base.c` | [`0010`](../patches/0010-drm-nouveau-fermi-core-shader-pstates.patch), [`0013`](../patches/0013-drm-nouveau-fermi-ddr3-board-gate-and-0f-clamp.patch) |
 
@@ -29,7 +30,7 @@ Note: On Fermi, `0x10f000..0x10ffff` is **write-only broadcast** to active FBPA 
 | Address | Name / Role | Bits / Expected Hex Values | Where Used |
 | :--- | :--- | :--- | :--- |
 | `0x000200` | `PMC_ENABLE` | Bit `13` (`0x00002000`): toggle `0`->`1` resets PDAEMON (refused if `mclk > 450 MHz`). | `0012`/`0018` (`ramgf100.c`) |
-| `0x001548` | DDR3 PHY Commit Latch / Host Flag | `0x00000102` -> `0x80000102` (`PRE_PHY`); `0x00000101` -> `0x80000101` (post-block latch). | `0018` (`fexec_emit_phy`) |
+| `0x001548` | DDR3 PHY Commit Latch / Host Flag (`<0xd0` only) | `0x00000102` -> `0x80000102` (`PRE_PHY`); `0x00000101` -> `0x80000101` (post-block latch). **Omitted on `GF119` (`>=0xd0`)** (`v3.1.1`). | `0018` (`fexec_emit_phy`) |
 | `0x001620` | Engine-to-FB Gate 0 | Block clears `0x0aa2` then `0x0001` (`& ~0xa2` wait / `0xfffff55d`, `0xfffffffe`); unblock sets `0x1` then `0xaa2`. | `tools/build-fexec-interp.py` (`fexec_interp.inc`) |
 | `0x0026f0` | Engine-to-FB Gate 1 | Block clears bit `0` (`& 0xfffffffe`); unblock sets `0x1`. | `tools/build-fexec-interp.py` (`fexec_interp.inc`) |
 | `0x00e114`, `0x00e118` | Fan PWM divs / duty (`+ id*8`) | Mask readback `& 0x7fffffff` (clears pending bit 31 update trigger). | `0009` (`therm/nv50.c`, `gf119.c`) |
@@ -42,7 +43,6 @@ Note: On Fermi, `0x10f000..0x10ffff` is **write-only broadcast** to active FBPA 
 | `0x02241c`, `0x088460`, `0x088088` | PCIe Gen1/Gen2 Cap/Control/Status | `0x02241c`: bit 0 Gen2 cap, bit 7 `5.0 GT/s`; `0x088460`: `[5:4]` `0x10`/`0x20` + bit `0` retrain; `0x088088`: `[19:16]` status. | `0010` / `RECLOCKING_NOTES.md` §8.4 |
 | `0x022438`, `0x022554`, `0x17e8dc` | FBP Count / Disable Mask / L2 Slices | `act = rd(0x022438) - hweight32(rd(0x022554))`; `slices = rd(0x17e8dc) >> 28`. Determines XBAR-vs-MCLK order (`act == 1 && slices >= 2`). | `0010` (`nvkm_clk_fermi_xbar_outer`) |
 | `0x02243c`, `0x022550` | FBPA Count & Disable Floor Mask | `fbpa_mask = ((1U << rd(0x02243c)) - 1) & ~rd(0x022550)`. Selects `fbpa_base` & `0x137370`/`0x1373f8` bits. | `0018` (`ramgf100.c`) |
-| `0x100710`, `0x100750` | `GF119` (`>=0xd0`) FB Range Trigger | On `is_high != from_high`: `wr(0x100750, cur \| 8)`, `wr(0x100710, 0)`, `wait(0x100710, 0x80000000, 0x80000000)`. | `0018` (`gf100_ddr3_build_script`) |
 | `0x100b0c` | FB/Host Timing Control (`<0xd0` only) | `0x00080012` inside FB block; `0x00080028` post-unblock. **FORBIDDEN on `GF119` (`0xd9`)**. | `0018` (`gf100_ddr3_build_script`) |
 | `0x100c00` | FB Config Mirror (`<0xd0` / `>=0xd0`) | Preserves bits; sets `0x00090000` if `<0xd0`; bit `27` (`0x08000000`) mirrors `ramcfg_10_02_01`; `[8:6]` (`0x1c0`) mirrors `timing_10_24 & 7` (`t24 << 6`). | `0018` (`gf100_ddr3_build_script`) |
 | `0x101000` | PEXTDEV Boot Strap | `(rd(0x101000) & 0x3c) >> 2` -> RAMCFG strap index. | `0015` / `nvbios_ramcfg_index` |
@@ -72,7 +72,7 @@ Note on Falcon I/O port shifts in `fexec_interp.inc` (`build-fexec-interp.py`):
 
 | Address | Role | Exact Construction / Values in `0018` | Triage Notes |
 | :--- | :--- | :--- | :--- |
-| `0x10f050` | PFB Broadcast Control | Cold bypass / low target: `0xff000450`; high (`is_high`): `0xff001050`. | Written at script end. |
+| `0x10f050` | PFB Broadcast Control | `<0xd0`: `0xff000450` (low) / `0xff001050` (high) at script end. **`>=0xd0` (`GF119`): host PRE/POST RMW of bits `0x1400` ONLY if already nonzero** (untouched on Sony 410M where boot `cur & 0x1400 == 0`). | Never blindly overwrite on `GF119`. |
 | `0x10f090`, `0x10f210` | Self-Refresh Enter / Exit | Enter: `0x10f210=0`, `0x10f310=1` (x2), `1000 ns`, `0x10f090=0x60` -> `0xc000007e`. Exit: `0x10f090=0x4000007f`, `0x10f210=0x80000000`. | Runs only under `FEXEC_OP_BLOCK`. |
 | `0x10f200` | FBPA Config / Refresh Enable | Bit `11` (`0x0800`) cleared in block (`cur_200 & ~0x800`), restored `new_200` then `\| 0x800` post-unblock. Bit `12` (`0x1000`) = `!ramcfg_10_02_08` (`en_cl`); clears bit `11..12` via `& ~0x1800`. | Tracked by `*out_200`. |
 | `0x10f224` | Arbiter / Misc Timing | `(cur_224 & 0xffe0ffff) \| ((timing_10_18 & 0x1f) << 16)` | `tb[0x12]` |
@@ -85,7 +85,7 @@ Note on Falcon I/O port shifts in `fexec_interp.inc` (`build-fexec-interp.py`):
 | `0x10f304` | DDR3 `MR1` (`ODT` + `DLLoff`) | Set bit `0` pre-block when `ramcfg_DLLoff`; clear bit `0` post-MPLL when `!ramcfg_DLLoff`; write `mr[1]` if `!= cur_mr1`. | `sddr3.c` encodes `ODT` `[9,6,2]` + `DLLoff` `[0]`. |
 | `0x10f310`, `0x10f314` | FB MRS / Refresh Strobes | `0x10f314 = 1`, `0x10f310 = 1` (x2) before entering self-refresh. | Always paired around `0x10f210`. |
 | `0x10f320` | DDR3 `MR2` (`CWL`) | `(mr[2] & 0x38) \| 0x00200080U` | `[5:3]` = `CWL` via `sddr3.c`. |
-| `0x10f400`, `0x10f410`, `0x10f420`, `0x10f430`, `0x10f440`, `0x10f444`, `0x10f468` | DDR3 PHY (`rammap v0x10`) | Unpacked by `gf100_ddr3_phy_unpack_raw()` from `rm_05` (`+0x05` u32) and `rm_09..rm_0b`: `468` (`0x1ff` + `[17:9]<<12`), `420` (`[18]`), `430` (`[19]`), `400` (`[24:20]`), `410` (`[25]<<9`), `440` (`rm_09<<16 \| rm_0b<<8`, written only if changed), `444` (`rm_0a<<8 \| [27]<<7 \| [26]<<5`). | `PRE_PHY` uses `phy_lo` before script + `0x1548=0x80000102`; post-unblock uses `phy_tgt` + `0x80000101`. |
+| `0x10f400`, `0x10f410`, `0x10f420`, `0x10f430`, `0x10f440`, `0x10f444`, `0x10f468` | DDR3 PHY (`rammap v0x10`) | Unpacked by `gf100_ddr3_phy_unpack_raw()` from `rm_05` (`+0x05` u32) and `rm_09..rm_0b`: `468` (`0x1ff` + `[17:9]<<12`), `420` (`[18]`), `430` (`[19]`), `400` (`[24:20]`), `410` (`[25]<<9`), `440` (`rm_09<<16 \| rm_0b<<8`), `444` (`rm_0a<<8 \| [27]<<7 \| [26]<<5`). | `<0xd0`: in-Falcon `PRE_PHY`/`POST_PHY` + `0x001548`; **`>=0xd0` (`GF119`): host PRE/POST `gf100_ddr3_host_phy_write()` (no `0x001548`)**. |
 | `0x10f604` | FBPA Config (`<0xd0` only) | `(cur_604 & ~0xf1000000) \| (ramcfg_10_02_20 ? 0xf0000000:0) \| (en_r9 ? 0x01000000:0)`. **Skipped on `>=0xd0` (`GF119`)**. | `FORBIDDEN` on `0xd9`. |
 | `0x10f60c` | FBPA Config (`>=0xd0` conditional) | `(cur_60c & ~0x10000000) \| (f60c_28 ? 0x10000000 : 0)`. Written on `>=0xd0` if changed; `<0xd0` reads `cur_60c[28]`. | `GF119` sets bit `28` on `is_high`. |
 | `0x10f610`, `0x10f614` | FBPA Config / Drive Timing | `614`: bit `8` = `ramcfg_10_02_01`; `610`: bit `8` = `ramcfg_10_02_02`; both set `[30:28] = timing_10_24 & 7`. | Mirrors `[30:28]` into `0x100c00[8:6]`. |
@@ -111,7 +111,7 @@ Note on Falcon I/O port shifts in `fexec_interp.inc` (`build-fexec-interp.py`):
 | `0x137000 + idx*0x20` | Core Engine PLLs (`+0` ctrl, `+4` coeff) | `gf100_clk_prog_2()`: NEVER set `ENB_LCKDET` (`0x10`) after lock; lock wait bit `0x20000`; sync bit `0x4`. `0x137040` = `XBAR2CLK` PLL. | `0010` (`clk/gf100.c`) |
 | `0x137100` | Engine Clock Mux Select | Clear `(1 << idx)` to bypass (`prog_1`, wrapped in `PTHERM` slowdown + 3 retries), set `info->ssel` for PLL (`prog_3`). Bit `1` = `LTC2CLK` (skip on `GF119`). | `0010` (`clk/gf100.c`) |
 | `0x137180`, `0x137270` | `GF108` `HUB2CLK` Alt Switch | Routes `XBAR2CLK` PLL to `HUB2CLK`: `0x137180` `(src0 & ~0x07000103) \| 0x07000002`, post-div `0x137270` `(post0 & ~0x3f) \| 0x80000000 \| a`. Verified via `0x1373b0` src `1`. | `0010` (`gf100_hub01_alt_apply`) |
-| `0x137250 + idx*4` | Core Post-Dividers (`& 0x3f3f`) | Wrapped in `PTHERM` slowdown when `idx == 0 \|\| idx == 7`. | `0010` (`gf100_clk_prog_4`) |
+| `0x137250 + idx*4` | Core Post-Dividers (`& 0x3f3f`) | Wrapped in `PTHERM` slowdown when `idx == 0 \|\| idx == 7`. On downshift (`!ssel`), `gf100_clk_prog_1()` pre-writes `0x13726c`/`0x137270` (`SYS2CLK`/`HUB2CLK`) before clearing `0x137100` to prevent transient 1620 MHz spikes (`v3.1.1`). | `0010` (`gf100_clk_prog_1`/`prog_4`) |
 | `0x137300`, `0x137310` | MCLK `mdiv` Ctrl & Div | `0x137300 = 0x103`; on `GF108` (`0xc1`) rise from low: `0x137310 = (cur_310 & 0xffff0000) \| 0x0608`. | `0018` |
 | `0x137320`, `0x137330` | MPLL Ref Ctrl & Div (`mpllsrcref`) | `0x137320 = 0x103`; `0x137330 = 0x81200600` (`has_refpll`) else `0x81200606`. | `0018` (`fexec_emit_refpll_core`) |
 | `0x137360` | Memory Clock Mux (`mdiv` vs `MPLL`) | Bit `0`: `1` = on bypass (`on_bypass`). `r360_hi`/`r360_lo`: `1`/`0` if `uses_refpll` (`chipset != 0xc1`, incl. `GF119`), else `3`/`2` (`GF108`). | `0018` |
@@ -126,11 +126,11 @@ Note on Falcon I/O port shifts in `fexec_interp.inc` (`build-fexec-interp.py`):
 
 | Address | Generation | Meaning / Calculation | Where Used |
 | :--- | :--- | :--- | :--- |
-| `0x611200` / `0x62c000` | `<0xd0` (`Evo`) / `>=0xd0` (`NVD0`) | ISO Pause/Unpause inside `fexec`: `0x611200` (`0x3300` -> `0x3330`); `0x62c000` (`0x0f0f0000` -> `0x0f0f0f00`). Skipped if `!has_disp \|\| is_muxless`. | `0018` (`gf100_ddr3_build_script`) |
+| `0x611200` / `0x62c000` | `<0xd0` (`Evo`) / `>=0xd0` (`NVD0`) | ISO Pause/Unpause inside `fexec`: `0x611200` (`0x3300` -> `0x3330`, before `BLOCK`); `0x62c000` (`0x03030000` right after `BLOCK` -> `0x03030300` right after `UNBLOCK`). Skipped if `!has_disp \|\| is_muxless`. | `0018` (`gf100_ddr3_build_script`) |
 | `0x610050` | `<0xd0` (`max_heads = 2`) | Active head mask (`heads & (2 << (head << 3))`). | `0018` (`gf100_ram_read_head_timing`) |
 | `0x610ae8` / `ae0+state` (`+0x540*h`) | `<0xd0` | `>> 16`: `vblanke` (`ae8`), `vblanks` (`af0`), `vtotal` (`af8`). | `0018` (`gf100_ram_read_head_timing`) |
 | `0x612004`, `0x640414/1c/20/50` | `>=0xd0` (`NVD0`, `max_heads = 4`, `+0x300*h`) | Active heads `rd(0x612004) & 0xf` (`BIT(h)`); `640450` active hz; `640414>>16` `vtotal`; `64041c>>16` `vblanke`; `640420>>16` `vblanks`. | `0018` (`gf100_ram_read_head_timing`) |
-| `0x616340 + head*0x800` | `GF100..GF119` | `vline = rd32(...) & 0xffff` (current raster line for `gf100_ram_calc_vpos`). Trigger fires at `vpos >= vdisplay - 10 \|\| vpos < 0`. | `0012`/`0018` |
+| `0x616340 + head*0x800` | `GF100..GF116` (`<0xd0`) | `vline = rd32(...) & 0xffff` (current raster line for `gf100_ram_calc_vpos`). Trigger fires at `vdisplay - 4` (`<0xd0`); skipped on `>=0xd0` inside `gf100_ram_wait_vblank()` so `GF119` never sleeps 10–16 ms inside split-pass clocks. | `0012`/`0018` |
 
 ---
 
@@ -160,7 +160,7 @@ Note on Falcon I/O port shifts in `fexec_interp.inc` (`build-fexec-interp.py`):
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
 | `GF100/104/106/110/114/116` (`<0xd0`, !=`0xc1`) | `true` (`0x10fe20`) | `0x611200` | Written | `0x17`/`0x11` | `ramcfg[2].0` | Written | **Memory outside XBAR** (`fermi_prog_mask`) |
 | `GF108` (`0xc1`) | `false` (`0x137320/30`) | `0x611200` | Written | `0x17`/`0x11` | `ramcfg[2].0` | Written | **XBAR outside Memory** (`act==1 && slices>=2`) |
-| `GF119` (`0xd9`) | `false` (`0x132020/24`) | `0x62c000` | **Omitted** | **Always `0x11`** | **Always `1`** | **Omitted** | **Memory outside XBAR** (+ `0x100750/710`) |
+| `GF119` (`0xd9`) | `false` (`0x132020/24`) | `0x62c000` | **Omitted** | **Always `0x11`** | **Always `1`** | **Omitted** | **Memory outside XBAR** (host `0x10f4xx`/guarded `0x10f050`, no `0x001548`, no mid-split VBlank sleep) |
 | `GF117` (`0xd7`) | `.pmu = NULL` | Headless | Skipped | Skipped | Skipped | Skipped | DDR3 `fexec` skipped (`no PDAEMON PMU`); core-only |
 
 Per-chip `FORBIDDEN_REGS` enforced by [`testing/test_fermi_golden.py`](../testing/test_fermi_golden.py):

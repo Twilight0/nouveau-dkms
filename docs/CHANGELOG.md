@@ -69,7 +69,7 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
   - Restores the selected state and restarts the governor after system and runtime resume, and cancels both works on teardown.
 ---
 
-## [3.1.1] - 2026-12-23 (through v3.1.1-rc9)
+## [3.1.1] - 2026-12-23
 
 ### Fixes
 - **GF119 (`NVD0`) Active-Display Reclock Hang Fix & Fermi Downshift Post-Divider Order (`0010`, `0018`, `rc9`)**:
