@@ -49,3 +49,5 @@
 0052-drm-nouveau-clk-cstate-debugfs.patch
 # Kepler (GK104..GK208): Flicker-free memory reclock (0x62c000) and NVD0 host VBlank sync
 0053-drm-nouveau-kepler-gk104-vblank-reclock.patch
+# Universal: Fix VMAP v20 header bounds, VPSTATE off-by-one, and log cstate rejection (#60)
+0054-drm-nouveau-bios-vmap-vpstate-bounds.patch

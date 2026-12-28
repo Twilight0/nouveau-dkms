@@ -18800,3 +18800,77 @@ diff -ruN a/nvkm/subdev/fb/ramgk104.c b/nvkm/subdev/fb/ramgk104.c
  	ram_exec(fuc, true);
  	gk104_ram_prog_0(ram, next->freq);
  
+diff -ruN a/nvkm/subdev/bios/vmap.c b/nvkm/subdev/bios/vmap.c
+--- a/nvkm/subdev/bios/vmap.c	2026-06-12 01:03:26.000000000 +0300
++++ b/nvkm/subdev/bios/vmap.c	2026-12-28 04:54:14.375883047 +0200
+@@ -66,12 +66,9 @@
+ 		info->max2 = 0xff;
+ 		break;
+ 	case 0x20:
+-		info->max0 = nvbios_rd08(bios, vmap + 0x7);
+-		info->max1 = nvbios_rd08(bios, vmap + 0x8);
+-		if (*len >= 0xc)
+-			info->max2 = nvbios_rd08(bios, vmap + 0xc);
+-		else
+-			info->max2 = 0xff;
++		info->max0 = (*hdr >= 0x08) ? nvbios_rd08(bios, vmap + 0x7) : 0xff;
++		info->max1 = (*hdr >= 0x09) ? nvbios_rd08(bios, vmap + 0x8) : 0xff;
++		info->max2 = (*hdr >= 0x0d) ? nvbios_rd08(bios, vmap + 0xc) : 0xff;
+ 		break;
+ 	}
+ 	return vmap;
+diff -ruN a/nvkm/subdev/bios/vpstate.c b/nvkm/subdev/bios/vpstate.c
+--- a/nvkm/subdev/bios/vpstate.c	2026-06-12 01:03:26.000000000 +0300
++++ b/nvkm/subdev/bios/vpstate.c	2026-12-28 04:54:14.423883264 +0200
+@@ -57,7 +57,7 @@
+ 		h->scount   = nvbios_rd08(b, h->offset + 0x4);
+ 		h->ecount   = nvbios_rd08(b, h->offset + 0x5);
+ 
+-		h->base_id  = nvbios_rd08(b, h->offset + 0x0f);
++		h->base_id  = (h->hlen > 0x0f) ? nvbios_rd08(b, h->offset + 0x0f) : 0xff;
+ 		if (h->hlen > 0x10)
+ 			h->boost_id = nvbios_rd08(b, h->offset + 0x10);
+ 		else
+@@ -78,7 +78,7 @@
+ {
+ 	u32 offset;
+ 
+-	if (!e || !h || idx > h->ecount)
++	if (!e || !h || idx >= h->ecount || !h->scount || h->slen < 2)
+ 		return -EINVAL;
+ 
+ 	offset = h->offset + h->hlen + idx * (h->elen + (h->slen * h->scount));
+diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
+--- a/nvkm/subdev/clk/base.c	2026-12-28 04:53:45.780296667 +0200
++++ b/nvkm/subdev/clk/base.c	2026-12-28 04:54:14.467883463 +0200
+@@ -183,6 +183,30 @@
+ 			return cstate;
+ 	}
+ 
++	if (!list_empty(&pstate->list)) {
++		static bool cstate_reject_logged;
++
++		if (!cstate_reject_logged) {
++			struct nvkm_volt *volt = clk->subdev.device->volt;
++			struct nvkm_cstate *lo =
++				list_first_entry(&pstate->list, typeof(*lo), head);
++			int lo_uv = volt ? nvkm_volt_map(volt, lo->voltage, clk->temp) : 0;
++
++			cstate_reject_logged = true;
++			nvkm_warn(&clk->subdev,
++				  "no valid cstate for pstate %02x (base=%u boost=%u mode=%d temp=%d max_volt=%d volt_max=%u speedo=%d max_ids=%02x/%02x/%02x lo_id=%d lo_gpc=%u lo_vid=%02x lo_uv=%d)\n",
++				  pstate->pstate, clk->base_khz, clk->boost_khz,
++				  clk->boost_mode, clk->temp, max_volt,
++				  volt ? volt->max_uv : 0,
++				  volt ? volt->speedo : 0,
++				  volt ? volt->max0_id : 0xff,
++				  volt ? volt->max1_id : 0xff,
++				  volt ? volt->max2_id : 0xff,
++				  lo->id, lo->domain[nv_clk_src_gpc],
++				  lo->voltage, lo_uv);
++		}
++	}
++
+ 	return NULL;
+ }
+ 
