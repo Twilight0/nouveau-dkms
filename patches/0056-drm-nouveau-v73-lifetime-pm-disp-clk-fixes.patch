@@ -1,0 +1,214 @@
+# Universal: Upstream Linux 7.3 lifetime, runtime PM, HDMI SCDC & clk cursor fixes
+# Backports: 3359a372ef (uvmm UAF), f7eae6d8d7 (RCU-free sched), 5ea72f7b71 (validate_init GEM leak), 6a6870d307 (bo re-pin count), 97077ac87a (nvif_vmm_dtor double-free), 1e04611d37 (connector_detect RPM leak), fefd9480ec (autosuspend teardown), 1717fcc5be (HDMI without SCDC), aff09d9e37 & 7ca7b8b5f2 (pstate list cursor UB)
+diff -ruN a/nouveau_bo.c b/nouveau_bo.c
+--- a/nouveau_bo.c	2026-12-28 09:54:47.392215668 +0200
++++ b/nouveau_bo.c	2026-12-28 09:54:47.624847586 +0200
+@@ -609,8 +609,9 @@
+ 				      "0x%08x vs 0x%08x\n", bo,
+ 				 bo->resource->mem_type, domain);
+ 			ret = -EBUSY;
++		} else {
++			ttm_bo_pin(&nvbo->bo);
+ 		}
+-		ttm_bo_pin(&nvbo->bo);
+ 		goto out;
+ 	}
+ 
+diff -ruN a/nouveau_connector.c b/nouveau_connector.c
+--- a/nouveau_connector.c	2026-12-28 09:54:47.374904413 +0200
++++ b/nouveau_connector.c	2026-12-28 09:54:47.627574661 +0200
+@@ -600,8 +600,11 @@
+ 				new_edid = drm_get_edid(connector, nv_encoder->i2c);
+ 		} else {
+ 			ret = nvif_outp_edid_get(&nv_encoder->outp, (u8 **)&new_edid);
+-			if (ret < 0)
++			if (ret < 0) {
++				pm_runtime_mark_last_busy(dev->dev);
++				pm_runtime_put_autosuspend(dev->dev);
+ 				return connector_status_disconnected;
++			}
+ 		}
+ 
+ 		nouveau_connector_set_edid(nv_connector, new_edid);
+diff -ruN a/nouveau_drm.c b/nouveau_drm.c
+--- a/nouveau_drm.c	2026-12-28 09:54:47.398923484 +0200
++++ b/nouveau_drm.c	2026-12-28 09:54:47.628851184 +0200
+@@ -1476,6 +1476,7 @@
+ 	if (nouveau_pmops_runtime()) {
+ 		pm_runtime_get_sync(dev->dev);
+ 		pm_runtime_forbid(dev->dev);
++		pm_runtime_dont_use_autosuspend(dev->dev);
+ 	}
+ 
+ 	nouveau_led_fini(dev);
+@@ -2144,10 +2145,8 @@
+ 	mutex_unlock(&drm->clients_lock);
+ 
+ done:
+-	if (ret && cli) {
+-		nouveau_cli_fini(cli);
++	if (ret && cli)
+ 		kfree(cli);
+-	}
+ 
+ 	pm_runtime_mark_last_busy(dev->dev);
+ 	pm_runtime_put_autosuspend(dev->dev);
+diff -ruN a/nouveau_gem.c b/nouveau_gem.c
+--- a/nouveau_gem.c	2026-12-28 09:54:47.351483071 +0200
++++ b/nouveau_gem.c	2026-12-28 09:54:47.623613057 +0200
+@@ -517,6 +517,7 @@
+ 			if (unlikely(ret)) {
+ 				if (ret != -ERESTARTSYS)
+ 					NV_PRINTK(err, cli, "fail reserve\n");
++				drm_gem_object_put(gem);
+ 				break;
+ 			}
+ 		}
+@@ -526,6 +527,7 @@
+ 			struct nouveau_vma *vma = nouveau_vma_find(nvbo, vmm);
+ 			if (!vma) {
+ 				NV_PRINTK(err, cli, "vma not found!\n");
++				drm_gem_object_put(gem);
+ 				ret = -EINVAL;
+ 				break;
+ 			}
+diff -ruN a/nouveau_sched.c b/nouveau_sched.c
+--- a/nouveau_sched.c	2026-12-28 09:54:47.394695169 +0200
++++ b/nouveau_sched.c	2026-12-28 09:54:47.622370749 +0200
+@@ -537,7 +537,7 @@
+ 	struct nouveau_sched *sched = *psched;
+ 
+ 	nouveau_sched_fini(sched);
+-	kfree(sched);
++	kfree_rcu(sched, rcu);
+ 
+ 	*psched = NULL;
+ }
+diff -ruN a/nouveau_sched.h b/nouveau_sched.h
+--- a/nouveau_sched.h	2026-12-28 09:54:47.394597939 +0200
++++ b/nouveau_sched.h	2026-12-28 09:54:47.622471048 +0200
+@@ -99,6 +99,7 @@
+ 
+ struct nouveau_sched {
+ 	struct drm_gpu_scheduler base;
++	struct rcu_head rcu;
+ 	struct drm_sched_entity entity;
+ 	struct workqueue_struct *wq;
+ 	struct mutex mutex;
+diff -ruN a/nouveau_uvmm.c b/nouveau_uvmm.c
+--- a/nouveau_uvmm.c	2026-12-28 09:54:47.396041743 +0200
++++ b/nouveau_uvmm.c	2026-12-28 09:54:47.621104696 +0200
+@@ -857,6 +857,9 @@
+ {
+ 	struct nouveau_bo *nvbo = nouveau_gem_object(uvma->va.gem.obj);
+ 
++	if (drm_gpuva_invalidated(&uvma->va))
++		return;
++
+ 	nouveau_uvma_map(uvma, nouveau_mem(nvbo->bo.resource));
+ }
+ 
+@@ -1238,6 +1241,7 @@
+ 
+ 		drm_gpuva_for_each_op(va_op, op->ops) {
+ 			struct drm_gem_object *obj = op_gem_obj(va_op);
++			struct nouveau_bo *nvbo;
+ 
+ 			if (unlikely(!obj))
+ 				continue;
+@@ -1252,8 +1256,13 @@
+ 			if (va_op->op == DRM_GPUVA_OP_UNMAP)
+ 				continue;
+ 
+-			ret = nouveau_bo_validate(nouveau_gem_object(obj),
+-						  true, false);
++			nvbo = nouveau_gem_object(obj);
++			if (!(nvbo->valid_domains &
++			      (NOUVEAU_GEM_DOMAIN_VRAM | NOUVEAU_GEM_DOMAIN_GART)))
++				return -EINVAL;
++
++			nouveau_bo_placement_set(nvbo, nvbo->valid_domains, 0);
++			ret = nouveau_bo_validate(nvbo, true, false);
+ 			if (ret)
+ 				return ret;
+ 		}
+diff -ruN a/nvif/vmm.c b/nvif/vmm.c
+--- a/nvif/vmm.c	2026-06-12 01:03:26.000000000 +0300
++++ b/nvif/vmm.c	2026-12-28 09:54:47.626356790 +0200
+@@ -192,6 +192,7 @@
+ nvif_vmm_dtor(struct nvif_vmm *vmm)
+ {
+ 	kfree(vmm->page);
++	vmm->page = NULL;
+ 	nvif_object_dtor(&vmm->object);
+ }
+ 
+diff -ruN a/nvkm/engine/device/ctrl.c b/nvkm/engine/device/ctrl.c
+--- a/nvkm/engine/device/ctrl.c	2026-06-12 01:03:26.000000000 +0300
++++ b/nvkm/engine/device/ctrl.c	2026-12-28 09:54:47.632373030 +0200
+@@ -74,6 +74,7 @@
+ 	const struct nvkm_domain *domain;
+ 	struct nvkm_pstate *pstate;
+ 	struct nvkm_cstate *cstate;
++	bool found = false;
+ 	int i = 0, j = -1;
+ 	u32 lo, hi;
+ 	int ret = -ENOSYS;
+@@ -104,10 +105,15 @@
+ 
+ 	if (args->v0.state != NVIF_CONTROL_PSTATE_ATTR_V0_STATE_CURRENT) {
+ 		list_for_each_entry(pstate, &clk->states, head) {
+-			if (i++ == args->v0.state)
++			if (i++ == args->v0.state) {
++				found = true;
+ 				break;
++			}
+ 		}
+ 
++		if (!found)
++			return -EINVAL;
++
+ 		lo = pstate->base.domain[domain->name];
+ 		hi = lo;
+ 		list_for_each_entry(cstate, &pstate->list, head) {
+diff -ruN a/nvkm/engine/disp/uoutp.c b/nvkm/engine/disp/uoutp.c
+--- a/nvkm/engine/disp/uoutp.c	2026-06-12 01:03:26.000000000 +0300
++++ b/nvkm/engine/disp/uoutp.c	2026-12-28 09:54:47.630070277 +0200
+@@ -253,8 +253,7 @@
+ 
+ 	if (!ior->func->hdmi ||
+ 	    args->v0.max_ac_packet > 0x1f ||
+-	    args->v0.rekey > 0x7f ||
+-	    (args->v0.scdc && !ior->func->hdmi->scdc))
++	    args->v0.rekey > 0x7f)
+ 		return -EINVAL;
+ 
+ 	if (!args->v0.enable) {
+diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
+--- a/nvkm/subdev/clk/base.c	2026-12-28 09:54:47.413808289 +0200
++++ b/nvkm/subdev/clk/base.c	2026-12-28 09:54:47.631224791 +0200
+@@ -1061,6 +1061,7 @@
+ nvkm_clk_ustate_update(struct nvkm_clk *clk, int req)
+ {
+ 	struct nvkm_pstate *pstate;
++	bool found = false;
+ 	int i = 0;
+ 
+ 	if (!clk->allow_reclock)
+@@ -1068,12 +1069,14 @@
+ 
+ 	if (req != -1 && req != -2) {
+ 		list_for_each_entry(pstate, &clk->states, head) {
+-			if (pstate->pstate == req)
++			if (pstate->pstate == req) {
++				found = true;
+ 				break;
++			}
+ 			i++;
+ 		}
+ 
+-		if (pstate->pstate != req)
++		if (!found)
+ 			return -EINVAL;
+ 		req = i;
+ 	}

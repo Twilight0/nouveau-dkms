@@ -51,3 +51,9 @@
 0053-drm-nouveau-kepler-gk104-vblank-reclock.patch
 # Universal: Fix VMAP v20 header bounds, VPSTATE off-by-one, and log cstate rejection (#60)
 0054-drm-nouveau-bios-vmap-vpstate-bounds.patch
+# Universal: Upstream Linux 7.4 Kepler VP5 decode, legacy FIFO nonstall & subdev init fixes
+0055-drm-nouveau-kepler-vp5-fifo-subdev-fixes.patch
+# Universal: Upstream Linux 7.3 lifetime, runtime PM, HDMI SCDC & clk cursor fixes
+0056-drm-nouveau-v73-lifetime-pm-disp-clk-fixes.patch
+# Universal: Upstream Linux 7.4 fence, VM_BIND, GETPARAM, DP, gf100 devinit & intr fixes
+0057-drm-nouveau-v74-fence-vmbind-disp-devinit-intr-fixes.patch

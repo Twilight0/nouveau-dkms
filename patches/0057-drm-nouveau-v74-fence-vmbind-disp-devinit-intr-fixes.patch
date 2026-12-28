@@ -1,0 +1,131 @@
+# Universal: Upstream Linux 7.4 fence, VM_BIND, GETPARAM, DP, gf100 devinit & intr fixes
+# Backports: 91b0c2dc7d (fence channel clear), b1939b2013 (sync VM_BIND wait), f569473c13 (GETPARAM_GRAPH_UNITS NULL guard), 55a36ac33a (DP SST div64_u64), 449c2357ba (untrained DP div-by-zero), 2139cb633d+bf57105b00 (gf100 double devinit + GM108 guard), d6c1a1ed42 (intr armed guard)
+diff -ruN a/dispnv50/disp.c b/dispnv50/disp.c
+--- a/dispnv50/disp.c	2026-12-28 09:54:47.373658798 +0200
++++ b/dispnv50/disp.c	2026-12-28 09:54:47.666121784 +0200
+@@ -1667,7 +1667,7 @@
+ 	//
+ 	ratioF = div_u64((u64)pixelClockHz * depth * PrecisionFactor, DSC_FACTOR);
+ 
+-	ratioF = div_u64(ratioF, 8 * (u64) minRate * outp->dp.link_nr);
++	ratioF = div64_u64(ratioF, 8 * minRate * outp->dp.link_nr);
+ 
+ 	if (PrecisionFactor < ratioF) // Assert if we will end up with a negative number in below
+ 		return false;
+diff -ruN a/nouveau_abi16.c b/nouveau_abi16.c
+--- a/nouveau_abi16.c	2026-12-28 09:54:47.392065814 +0200
++++ b/nouveau_abi16.c	2026-12-28 09:54:47.664838431 +0200
+@@ -321,7 +321,7 @@
+ 		getparam->value = 1;
+ 		break;
+ 	case NOUVEAU_GETPARAM_GRAPH_UNITS:
+-		getparam->value = nvkm_gr_units(gr);
++		getparam->value = gr ? nvkm_gr_units(gr) : 0;
+ 		break;
+ 	case NOUVEAU_GETPARAM_EXEC_PUSH_MAX: {
+ 		int ib_max = getparam_dma_ib_max(device);
+diff -ruN a/nouveau_fence.c b/nouveau_fence.c
+--- a/nouveau_fence.c	2026-12-28 09:54:47.356268861 +0200
++++ b/nouveau_fence.c	2026-12-28 09:54:47.662547638 +0200
+@@ -491,6 +491,7 @@
+ 	 */
+ 	if (nouveau_fence_is_signaled(f)) {
+ 		list_del(&fence->head);
++		rcu_assign_pointer(fence->channel, NULL);
+ 
+ 		dma_fence_put(&fence->base);
+ 		return false;
+diff -ruN a/nouveau_sched.c b/nouveau_sched.c
+--- a/nouveau_sched.c	2026-12-28 09:54:47.622370749 +0200
++++ b/nouveau_sched.c	2026-12-28 09:54:47.663663626 +0200
+@@ -342,7 +342,11 @@
+ 	mutex_unlock(&sched->mutex);
+ 
+ 	if (done_fence) {
+-		dma_fence_wait(done_fence, true);
++		/* The job is queued and its VA space changes are applied. It
++		 * can neither be restarted nor reported as failed, so wait
++		 * until it has run.
++		 */
++		dma_fence_wait(done_fence, false);
+ 		dma_fence_put(done_fence);
+ 	}
+ 
+diff -ruN a/nvkm/core/intr.c b/nvkm/core/intr.c
+--- a/nvkm/core/intr.c	2026-06-12 01:03:26.000000000 +0300
++++ b/nvkm/core/intr.c	2026-12-28 09:54:47.671047993 +0200
+@@ -91,7 +91,7 @@
+ nvkm_intr_allow_locked(struct nvkm_intr *intr, int leaf, u32 mask)
+ {
+ 	intr->mask[leaf] |= mask;
+-	if (intr->func->allow) {
++	if (intr->subdev->device->intr.armed && intr->func->allow) {
+ 		if (intr->func->reset)
+ 			intr->func->reset(intr, leaf, mask);
+ 		intr->func->allow(intr, leaf, mask);
+@@ -120,7 +120,7 @@
+ nvkm_intr_block_locked(struct nvkm_intr *intr, int leaf, u32 mask)
+ {
+ 	intr->mask[leaf] &= ~mask;
+-	if (intr->func->block)
++	if (intr->subdev->device->intr.armed && intr->func->block)
+ 		intr->func->block(intr, leaf, mask);
+ }
+ 
+diff -ruN a/nvkm/engine/disp/nv50.c b/nvkm/engine/disp/nv50.c
+--- a/nvkm/engine/disp/nv50.c	2026-06-12 01:03:26.000000000 +0300
++++ b/nvkm/engine/disp/nv50.c	2026-12-28 09:54:47.667627453 +0200
+@@ -1166,6 +1166,16 @@
+ 	u32 best_diff = 64 * symbol;
+ 	u64 h, v;
+ 
++	/* Link training failed or was never done (e.g. mode too fast for the
++	 * link, or no sink answering): there is no link to configure, and
++	 * the calculations below would divide by zero.
++	 */
++	if (!ior->dp.nr || !ior->dp.bw) {
++		nvkm_warn(subdev, "head-%d: DP link not trained (nr %d bw %d)\n",
++			  head->id, ior->dp.nr, ior->dp.bw);
++		return;
++	}
++
+ 	/* symbols/hblank - algorithm taken from comments in tegra driver */
+ 	h = head->asy.hblanke + head->asy.htotal - head->asy.hblanks - 7;
+ 	h = h * linkKBps;
+diff -ruN a/nvkm/subdev/devinit/gf100.c b/nvkm/subdev/devinit/gf100.c
+--- a/nvkm/subdev/devinit/gf100.c	2026-06-12 01:03:26.000000000 +0300
++++ b/nvkm/subdev/devinit/gf100.c	2026-12-28 09:55:06.890420075 +0200
+@@ -27,6 +27,7 @@
+ #include <subdev/bios/init.h>
+ #include <subdev/bios/pll.h>
+ #include <subdev/clk/pll.h>
++#include <subdev/vga.h>
+ 
+ int
+ gf100_devinit_pll_set(struct nvkm_devinit *init, u32 type, u32 freq)
+@@ -99,6 +100,25 @@
+ 	 * can use it as a reliable way to know whether we should run devinit.
+ 	 */
+ 	base->post = ((nvkm_rd32(device, 0x2240c) & BIT(1)) == 0);
++
++	/*
++	 * However some VBIOS init sequences miss this bit. So fall back to
++	 * the nv50 method of checking if the bit is not set. Running the
++	 * VBIOS multiple times may have detrimental effects.
++	 */
++	if (base->post) {
++		nvkm_devinit_disable(base);
++		/* magic to detect whether or not x86 vbios code has
++		 * executed the devinit scripts to initialise the
++		 * board. only works if there's a display engine.
++		 */
++		if (device->disp && device->chipset != 0x118) {
++			if (nvkm_rdvgac(device, 0, 0x00) ||
++			    nvkm_rdvgac(device, 0, 0x1a)) {
++				base->post = false;
++			}
++		}
++	}
+ }
+ 
+ static const struct nvkm_devinit_func

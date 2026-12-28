@@ -38,14 +38,21 @@ UPSTREAM_FILES=(
     "nouveau_drm.c"
     "nouveau_drv.h"
     "nouveau_exec.c"
+    "nouveau_fence.c"
     "nouveau_gem.c"
     "nouveau_sched.c"
     "nouveau_sched.h"
     "nouveau_uvmm.c"
     "nouveau_uvmm.h"
+    "nvif/vmm.c"
+    "nvkm/core/intr.c"
+    "nvkm/core/subdev.c"
+    "nvkm/engine/device/ctrl.c"
     "nvkm/engine/device/pci.c"
     "nvkm/engine/disp/base.c"
     "nvkm/engine/disp/gf119.c"
+    "nvkm/engine/disp/nv50.c"
+    "nvkm/engine/disp/uoutp.c"
     "nvkm/engine/fifo/base.c"
     "nvkm/engine/fifo/chan.c"
     "nvkm/engine/fifo/gk104.c"
@@ -69,6 +76,7 @@ UPSTREAM_FILES=(
     "nvkm/subdev/clk/gf100.c"
     "nvkm/subdev/clk/gk104.c"
     "nvkm/subdev/devinit/base.c"
+    "nvkm/subdev/devinit/gf100.c"
     "nvkm/subdev/devinit/nv50.c"
     "nvkm/subdev/fb/gk104.c"
     "nvkm/subdev/fb/gk104.h"
@@ -219,6 +227,16 @@ run_upstream_matrix() {
             # 0044-drm-nouveau-ce-channel-priv.patch was merged upstream in Linux v7.4
             # (a2b7b707 drm/nouveau: Fix CE channel creation on pre-Kepler GPUs).
             if [[ "${line}" == "0044-drm-nouveau-ce-channel-priv.patch" && "${tag}" == "v7.4" ]]; then
+                continue
+            fi
+            # 0055/0057 backport Linux v7.4 fixes; 0056 backports Linux v7.3 fixes.
+            if [[ "${line}" == 0055-* && "${tag}" == "v7.4" ]]; then
+                continue
+            fi
+            if [[ "${line}" == 0056-* && ("${tag}" == "v7.3" || "${tag}" == "v7.4") ]]; then
+                continue
+            fi
+            if [[ "${line}" == 0057-* && "${tag}" == "v7.4" ]]; then
                 continue
             fi
 

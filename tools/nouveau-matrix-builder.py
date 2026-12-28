@@ -5,7 +5,7 @@ nouveau-matrix-builder: Multi-Generation Chip Matrix & Patch Queue Builder
 Manages, validates, and builds nouveau-dkms driver flavors across NVIDIA
 pre-Nova chip generations:
   - Universal (0001..0009, 0016): Common fixes, 256b alignment, TTM telemetry, FIFO recovery, compat shims
-  - Universal ext (0039..0044, 0052..0054): Clock telemetry, dynclk governor, cstate debugfs, Kepler VBlank reclock, VBIOS vmap/vpstate bounds, EXEC/VM_BIND cleanup and Maxwell 1 FECS watchdog
+  - Universal ext (0039..0044, 0052..0057): Clock telemetry, dynclk governor, cstate debugfs, Kepler VBlank reclock, VBIOS vmap/vpstate bounds, upstream 7.3/7.4 pre-Turing backports, EXEC/VM_BIND cleanup and Maxwell 1 FECS watchdog
   - Tesla     (0047..0049): GT215..GT218 PDAEMON / host clk reclocking
   - Fermi     (0010..0015, 0017..0019, 0051): GF100..GF119 core/shader/voltage, resident Falcon DDR3/GDDR5, vblank
   - Kepler    (0020..0029): GK104..GK208 BLCG/SLCG clock gating, pstates, boost curves, mobile RAM timings
@@ -73,23 +73,38 @@ GENERATIONS = {
         "description": "Unprivileged clock telemetry, in-kernel dynclk governor, cstate debugfs, Kepler VBlank reclock and EXEC/VM_BIND submit-path allocation cleanup",
         "chips": "All Pre-Nova Architectures (NV50..NV138)",
         "patch_range": (39, 44),
-        "extra_patch_numbers": [52, 53, 54],
+        "extra_patch_numbers": [52, 53, 54, 55, 56, 57],
         "status": "production",
         "always_include": True,
         "subdev_targets": [
+            "dispnv50/disp.c",
             "include/nvkm/subdev/clk.h",
+            "nouveau_abi16.c",
+            "nouveau_bo.c",
+            "nouveau_connector.c",
             "nouveau_debugfs.c",
             "nouveau_drm.c",
             "nouveau_exec.c",
+            "nouveau_fence.c",
+            "nouveau_gem.c",
             "nouveau_sched.c",
             "nouveau_sched.h",
             "nouveau_uvmm.c",
             "nouveau_uvmm.h",
+            "nvif/vmm.c",
+            "nvkm/core/intr.c",
+            "nvkm/core/subdev.c",
+            "nvkm/engine/device/ctrl.c",
+            "nvkm/engine/disp/nv50.c",
+            "nvkm/engine/disp/uoutp.c",
+            "nvkm/engine/fifo/gk104.c",
+            "nvkm/engine/fifo/uchan.c",
             "include/nvkm/subdev/volt.h",
             "nvkm/subdev/bios/vmap.c",
             "nvkm/subdev/bios/vpstate.c",
             "nvkm/subdev/clk/base.c",
             "nvkm/subdev/clk/gk104.c",
+            "nvkm/subdev/devinit/gf100.c",
             "nvkm/subdev/fb/ramgk104.c",
             "nvkm/subdev/volt/base.c",
         ],

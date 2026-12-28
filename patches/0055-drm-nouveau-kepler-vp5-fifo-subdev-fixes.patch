@@ -1,0 +1,49 @@
+# Universal: Upstream Linux 7.4 Kepler VP5 decode, legacy FIFO nonstall & subdev init fixes
+# Backports: 45eaf328e2 (legacy FIFO nonstall), 0820004c34 (Kepler video non-priv ectx), a1f7f37417 (clear use.enabled on init fail)
+diff -ruN a/nvkm/core/subdev.c b/nvkm/core/subdev.c
+--- a/nvkm/core/subdev.c	2026-06-12 01:03:26.000000000 +0300
++++ b/nvkm/core/subdev.c	2026-12-28 09:54:47.590936643 +0200
+@@ -157,6 +157,7 @@
+ 		ret = subdev->func->init(subdev);
+ 		if (ret) {
+ 			nvkm_error(subdev, "init failed, %d\n", ret);
++			subdev->use.enabled = false;
+ 			return ret;
+ 		}
+ 	}
+diff -ruN a/nvkm/engine/fifo/gk104.c b/nvkm/engine/fifo/gk104.c
+--- a/nvkm/engine/fifo/gk104.c	2026-12-28 09:54:47.380584754 +0200
++++ b/nvkm/engine/fifo/gk104.c	2026-12-28 09:54:47.589765784 +0200
+@@ -182,6 +182,19 @@
+ 	struct gf100_vmm_map_v0 args = { .priv = 1 };
+ 	int ret;
+ 
++	/* The video falcons access their context with non-privileged
++	 * requests, and fault with PRIV_VIOLATION on a privileged mapping.
++	 */
++	switch (engn->engine->subdev.type) {
++	case NVKM_ENGINE_MSVLD:
++	case NVKM_ENGINE_MSPDEC:
++	case NVKM_ENGINE_MSPPP:
++		args.priv = 0;
++		break;
++	default:
++		break;
++	}
++
+ 	ret = nvkm_vmm_get(vctx->vmm, 12, vctx->inst->size, &vctx->vma);
+ 	if (ret)
+ 		return ret;
+diff -ruN a/nvkm/engine/fifo/uchan.c b/nvkm/engine/fifo/uchan.c
+--- a/nvkm/engine/fifo/uchan.c	2026-12-28 09:54:47.373339287 +0200
++++ b/nvkm/engine/fifo/uchan.c	2026-12-28 09:54:47.588598181 +0200
+@@ -52,7 +52,8 @@
+ 
+ 	switch (args->v0.type) {
+ 	case NVIF_CHAN_EVENT_V0_NON_STALL_INTR:
+-		return nvkm_uevent_add(uevent, &runl->fifo->nonstall.event, runl->id,
++		return nvkm_uevent_add(uevent, &runl->fifo->nonstall.event,
++				       runl->fifo->func->nonstall_ctor ? runl->id : 0,
+ 				       NVKM_FIFO_NONSTALL_EVENT, NULL);
+ 	case NVIF_CHAN_EVENT_V0_KILLED:
+ 		return nvkm_uevent_add(uevent, &runl->chid->event, chan->id,

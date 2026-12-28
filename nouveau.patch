@@ -165,6 +165,17 @@ diff -ruN a/dispnv04/crtc.c b/dispnv04/crtc.c
  	.disable = nv_crtc_disable,
  	.get_scanout_position = nouveau_display_scanoutpos,
  };
+diff -ruN a/dispnv50/disp.c b/dispnv50/disp.c
+--- a/dispnv50/disp.c
++++ b/dispnv50/disp.c
+@@ -40,7 +40,6 @@
+ #include <drm/drm_atomic_helper.h>
+ #include <drm/drm_edid.h>
+ #include <drm/drm_eld.h>
+-#include <drm/drm_fb_helper.h>
+ #include <drm/drm_fixed.h>
+ #include <drm/drm_probe_helper.h>
+ #include <drm/drm_vblank.h>
 diff -ruN a/nouveau_bo.h b/nouveau_bo.h
 --- a/nouveau_bo.h	2026-06-12 01:03:26.000000000 +0300
 +++ b/nouveau_bo.h	2026-11-03 22:14:30.837321856 +0200
@@ -18929,3 +18940,391 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  	return NULL;
  }
  
+diff -ruN a/nvkm/core/subdev.c b/nvkm/core/subdev.c
+--- a/nvkm/core/subdev.c	2026-06-12 01:03:26.000000000 +0300
++++ b/nvkm/core/subdev.c	2026-12-28 09:54:47.590936643 +0200
+@@ -157,6 +157,7 @@
+ 		ret = subdev->func->init(subdev);
+ 		if (ret) {
+ 			nvkm_error(subdev, "init failed, %d\n", ret);
++			subdev->use.enabled = false;
+ 			return ret;
+ 		}
+ 	}
+diff -ruN a/nvkm/engine/fifo/gk104.c b/nvkm/engine/fifo/gk104.c
+--- a/nvkm/engine/fifo/gk104.c	2026-12-28 09:54:47.380584754 +0200
++++ b/nvkm/engine/fifo/gk104.c	2026-12-28 09:54:47.589765784 +0200
+@@ -182,6 +182,19 @@
+ 	struct gf100_vmm_map_v0 args = { .priv = 1 };
+ 	int ret;
+ 
++	/* The video falcons access their context with non-privileged
++	 * requests, and fault with PRIV_VIOLATION on a privileged mapping.
++	 */
++	switch (engn->engine->subdev.type) {
++	case NVKM_ENGINE_MSVLD:
++	case NVKM_ENGINE_MSPDEC:
++	case NVKM_ENGINE_MSPPP:
++		args.priv = 0;
++		break;
++	default:
++		break;
++	}
++
+ 	ret = nvkm_vmm_get(vctx->vmm, 12, vctx->inst->size, &vctx->vma);
+ 	if (ret)
+ 		return ret;
+diff -ruN a/nvkm/engine/fifo/uchan.c b/nvkm/engine/fifo/uchan.c
+--- a/nvkm/engine/fifo/uchan.c	2026-12-28 09:54:47.373339287 +0200
++++ b/nvkm/engine/fifo/uchan.c	2026-12-28 09:54:47.588598181 +0200
+@@ -52,7 +52,8 @@
+ 
+ 	switch (args->v0.type) {
+ 	case NVIF_CHAN_EVENT_V0_NON_STALL_INTR:
+-		return nvkm_uevent_add(uevent, &runl->fifo->nonstall.event, runl->id,
++		return nvkm_uevent_add(uevent, &runl->fifo->nonstall.event,
++				       runl->fifo->func->nonstall_ctor ? runl->id : 0,
+ 				       NVKM_FIFO_NONSTALL_EVENT, NULL);
+ 	case NVIF_CHAN_EVENT_V0_KILLED:
+ 		return nvkm_uevent_add(uevent, &runl->chid->event, chan->id,
+diff -ruN a/nouveau_bo.c b/nouveau_bo.c
+--- a/nouveau_bo.c	2026-12-28 09:54:47.392215668 +0200
++++ b/nouveau_bo.c	2026-12-28 09:54:47.624847586 +0200
+@@ -609,8 +609,9 @@
+ 				      "0x%08x vs 0x%08x\n", bo,
+ 				 bo->resource->mem_type, domain);
+ 			ret = -EBUSY;
++		} else {
++			ttm_bo_pin(&nvbo->bo);
+ 		}
+-		ttm_bo_pin(&nvbo->bo);
+ 		goto out;
+ 	}
+ 
+diff -ruN a/nouveau_connector.c b/nouveau_connector.c
+--- a/nouveau_connector.c	2026-12-28 09:54:47.374904413 +0200
++++ b/nouveau_connector.c	2026-12-28 09:54:47.627574661 +0200
+@@ -600,8 +600,11 @@
+ 				new_edid = drm_get_edid(connector, nv_encoder->i2c);
+ 		} else {
+ 			ret = nvif_outp_edid_get(&nv_encoder->outp, (u8 **)&new_edid);
+-			if (ret < 0)
++			if (ret < 0) {
++				pm_runtime_mark_last_busy(dev->dev);
++				pm_runtime_put_autosuspend(dev->dev);
+ 				return connector_status_disconnected;
++			}
+ 		}
+ 
+ 		nouveau_connector_set_edid(nv_connector, new_edid);
+diff -ruN a/nouveau_drm.c b/nouveau_drm.c
+--- a/nouveau_drm.c	2026-12-28 09:54:47.398923484 +0200
++++ b/nouveau_drm.c	2026-12-28 09:54:47.628851184 +0200
+@@ -1476,6 +1476,7 @@
+ 	if (nouveau_pmops_runtime()) {
+ 		pm_runtime_get_sync(dev->dev);
+ 		pm_runtime_forbid(dev->dev);
++		pm_runtime_dont_use_autosuspend(dev->dev);
+ 	}
+ 
+ 	nouveau_led_fini(dev);
+@@ -2144,10 +2145,8 @@
+ 	mutex_unlock(&drm->clients_lock);
+ 
+ done:
+-	if (ret && cli) {
+-		nouveau_cli_fini(cli);
++	if (ret && cli)
+ 		kfree(cli);
+-	}
+ 
+ 	pm_runtime_mark_last_busy(dev->dev);
+ 	pm_runtime_put_autosuspend(dev->dev);
+diff -ruN a/nouveau_gem.c b/nouveau_gem.c
+--- a/nouveau_gem.c	2026-12-28 09:54:47.351483071 +0200
++++ b/nouveau_gem.c	2026-12-28 09:54:47.623613057 +0200
+@@ -517,6 +517,7 @@
+ 			if (unlikely(ret)) {
+ 				if (ret != -ERESTARTSYS)
+ 					NV_PRINTK(err, cli, "fail reserve\n");
++				drm_gem_object_put(gem);
+ 				break;
+ 			}
+ 		}
+@@ -526,6 +527,7 @@
+ 			struct nouveau_vma *vma = nouveau_vma_find(nvbo, vmm);
+ 			if (!vma) {
+ 				NV_PRINTK(err, cli, "vma not found!\n");
++				drm_gem_object_put(gem);
+ 				ret = -EINVAL;
+ 				break;
+ 			}
+diff -ruN a/nouveau_sched.c b/nouveau_sched.c
+--- a/nouveau_sched.c	2026-12-28 09:54:47.394695169 +0200
++++ b/nouveau_sched.c	2026-12-28 09:54:47.622370749 +0200
+@@ -537,7 +537,7 @@
+ 	struct nouveau_sched *sched = *psched;
+ 
+ 	nouveau_sched_fini(sched);
+-	kfree(sched);
++	kfree_rcu(sched, rcu);
+ 
+ 	*psched = NULL;
+ }
+diff -ruN a/nouveau_sched.h b/nouveau_sched.h
+--- a/nouveau_sched.h	2026-12-28 09:54:47.394597939 +0200
++++ b/nouveau_sched.h	2026-12-28 09:54:47.622471048 +0200
+@@ -99,6 +99,7 @@
+ 
+ struct nouveau_sched {
+ 	struct drm_gpu_scheduler base;
++	struct rcu_head rcu;
+ 	struct drm_sched_entity entity;
+ 	struct workqueue_struct *wq;
+ 	struct mutex mutex;
+diff -ruN a/nouveau_uvmm.c b/nouveau_uvmm.c
+--- a/nouveau_uvmm.c	2026-12-28 09:54:47.396041743 +0200
++++ b/nouveau_uvmm.c	2026-12-28 09:54:47.621104696 +0200
+@@ -857,6 +857,9 @@
+ {
+ 	struct nouveau_bo *nvbo = nouveau_gem_object(uvma->va.gem.obj);
+ 
++	if (drm_gpuva_invalidated(&uvma->va))
++		return;
++
+ 	nouveau_uvma_map(uvma, nouveau_mem(nvbo->bo.resource));
+ }
+ 
+@@ -1238,6 +1241,7 @@
+ 
+ 		drm_gpuva_for_each_op(va_op, op->ops) {
+ 			struct drm_gem_object *obj = op_gem_obj(va_op);
++			struct nouveau_bo *nvbo;
+ 
+ 			if (unlikely(!obj))
+ 				continue;
+@@ -1252,8 +1256,13 @@
+ 			if (va_op->op == DRM_GPUVA_OP_UNMAP)
+ 				continue;
+ 
+-			ret = nouveau_bo_validate(nouveau_gem_object(obj),
+-						  true, false);
++			nvbo = nouveau_gem_object(obj);
++			if (!(nvbo->valid_domains &
++			      (NOUVEAU_GEM_DOMAIN_VRAM | NOUVEAU_GEM_DOMAIN_GART)))
++				return -EINVAL;
++
++			nouveau_bo_placement_set(nvbo, nvbo->valid_domains, 0);
++			ret = nouveau_bo_validate(nvbo, true, false);
+ 			if (ret)
+ 				return ret;
+ 		}
+diff -ruN a/nvif/vmm.c b/nvif/vmm.c
+--- a/nvif/vmm.c	2026-06-12 01:03:26.000000000 +0300
++++ b/nvif/vmm.c	2026-12-28 09:54:47.626356790 +0200
+@@ -192,6 +192,7 @@
+ nvif_vmm_dtor(struct nvif_vmm *vmm)
+ {
+ 	kfree(vmm->page);
++	vmm->page = NULL;
+ 	nvif_object_dtor(&vmm->object);
+ }
+ 
+diff -ruN a/nvkm/engine/device/ctrl.c b/nvkm/engine/device/ctrl.c
+--- a/nvkm/engine/device/ctrl.c	2026-06-12 01:03:26.000000000 +0300
++++ b/nvkm/engine/device/ctrl.c	2026-12-28 09:54:47.632373030 +0200
+@@ -74,6 +74,7 @@
+ 	const struct nvkm_domain *domain;
+ 	struct nvkm_pstate *pstate;
+ 	struct nvkm_cstate *cstate;
++	bool found = false;
+ 	int i = 0, j = -1;
+ 	u32 lo, hi;
+ 	int ret = -ENOSYS;
+@@ -104,10 +105,15 @@
+ 
+ 	if (args->v0.state != NVIF_CONTROL_PSTATE_ATTR_V0_STATE_CURRENT) {
+ 		list_for_each_entry(pstate, &clk->states, head) {
+-			if (i++ == args->v0.state)
++			if (i++ == args->v0.state) {
++				found = true;
+ 				break;
++			}
+ 		}
+ 
++		if (!found)
++			return -EINVAL;
++
+ 		lo = pstate->base.domain[domain->name];
+ 		hi = lo;
+ 		list_for_each_entry(cstate, &pstate->list, head) {
+diff -ruN a/nvkm/engine/disp/uoutp.c b/nvkm/engine/disp/uoutp.c
+--- a/nvkm/engine/disp/uoutp.c	2026-06-12 01:03:26.000000000 +0300
++++ b/nvkm/engine/disp/uoutp.c	2026-12-28 09:54:47.630070277 +0200
+@@ -253,8 +253,7 @@
+ 
+ 	if (!ior->func->hdmi ||
+ 	    args->v0.max_ac_packet > 0x1f ||
+-	    args->v0.rekey > 0x7f ||
+-	    (args->v0.scdc && !ior->func->hdmi->scdc))
++	    args->v0.rekey > 0x7f)
+ 		return -EINVAL;
+ 
+ 	if (!args->v0.enable) {
+diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
+--- a/nvkm/subdev/clk/base.c	2026-12-28 09:54:47.413808289 +0200
++++ b/nvkm/subdev/clk/base.c	2026-12-28 09:54:47.631224791 +0200
+@@ -1061,6 +1061,7 @@
+ nvkm_clk_ustate_update(struct nvkm_clk *clk, int req)
+ {
+ 	struct nvkm_pstate *pstate;
++	bool found = false;
+ 	int i = 0;
+ 
+ 	if (!clk->allow_reclock)
+@@ -1068,12 +1069,14 @@
+ 
+ 	if (req != -1 && req != -2) {
+ 		list_for_each_entry(pstate, &clk->states, head) {
+-			if (pstate->pstate == req)
++			if (pstate->pstate == req) {
++				found = true;
+ 				break;
++			}
+ 			i++;
+ 		}
+ 
+-		if (pstate->pstate != req)
++		if (!found)
+ 			return -EINVAL;
+ 		req = i;
+ 	}
+diff -ruN a/dispnv50/disp.c b/dispnv50/disp.c
+--- a/dispnv50/disp.c	2026-12-28 09:54:47.373658798 +0200
++++ b/dispnv50/disp.c	2026-12-28 09:54:47.666121784 +0200
+@@ -1667,7 +1667,7 @@
+ 	//
+ 	ratioF = div_u64((u64)pixelClockHz * depth * PrecisionFactor, DSC_FACTOR);
+ 
+-	ratioF = div_u64(ratioF, 8 * (u64) minRate * outp->dp.link_nr);
++	ratioF = div64_u64(ratioF, 8 * minRate * outp->dp.link_nr);
+ 
+ 	if (PrecisionFactor < ratioF) // Assert if we will end up with a negative number in below
+ 		return false;
+diff -ruN a/nouveau_abi16.c b/nouveau_abi16.c
+--- a/nouveau_abi16.c	2026-12-28 09:54:47.392065814 +0200
++++ b/nouveau_abi16.c	2026-12-28 09:54:47.664838431 +0200
+@@ -321,7 +321,7 @@
+ 		getparam->value = 1;
+ 		break;
+ 	case NOUVEAU_GETPARAM_GRAPH_UNITS:
+-		getparam->value = nvkm_gr_units(gr);
++		getparam->value = gr ? nvkm_gr_units(gr) : 0;
+ 		break;
+ 	case NOUVEAU_GETPARAM_EXEC_PUSH_MAX: {
+ 		int ib_max = getparam_dma_ib_max(device);
+diff -ruN a/nouveau_fence.c b/nouveau_fence.c
+--- a/nouveau_fence.c	2026-12-28 09:54:47.356268861 +0200
++++ b/nouveau_fence.c	2026-12-28 09:54:47.662547638 +0200
+@@ -491,6 +491,7 @@
+ 	 */
+ 	if (nouveau_fence_is_signaled(f)) {
+ 		list_del(&fence->head);
++		rcu_assign_pointer(fence->channel, NULL);
+ 
+ 		dma_fence_put(&fence->base);
+ 		return false;
+diff -ruN a/nouveau_sched.c b/nouveau_sched.c
+--- a/nouveau_sched.c	2026-12-28 09:54:47.622370749 +0200
++++ b/nouveau_sched.c	2026-12-28 09:54:47.663663626 +0200
+@@ -342,7 +342,11 @@
+ 	mutex_unlock(&sched->mutex);
+ 
+ 	if (done_fence) {
+-		dma_fence_wait(done_fence, true);
++		/* The job is queued and its VA space changes are applied. It
++		 * can neither be restarted nor reported as failed, so wait
++		 * until it has run.
++		 */
++		dma_fence_wait(done_fence, false);
+ 		dma_fence_put(done_fence);
+ 	}
+ 
+diff -ruN a/nvkm/core/intr.c b/nvkm/core/intr.c
+--- a/nvkm/core/intr.c	2026-06-12 01:03:26.000000000 +0300
++++ b/nvkm/core/intr.c	2026-12-28 09:54:47.671047993 +0200
+@@ -91,7 +91,7 @@
+ nvkm_intr_allow_locked(struct nvkm_intr *intr, int leaf, u32 mask)
+ {
+ 	intr->mask[leaf] |= mask;
+-	if (intr->func->allow) {
++	if (intr->subdev->device->intr.armed && intr->func->allow) {
+ 		if (intr->func->reset)
+ 			intr->func->reset(intr, leaf, mask);
+ 		intr->func->allow(intr, leaf, mask);
+@@ -120,7 +120,7 @@
+ nvkm_intr_block_locked(struct nvkm_intr *intr, int leaf, u32 mask)
+ {
+ 	intr->mask[leaf] &= ~mask;
+-	if (intr->func->block)
++	if (intr->subdev->device->intr.armed && intr->func->block)
+ 		intr->func->block(intr, leaf, mask);
+ }
+ 
+diff -ruN a/nvkm/engine/disp/nv50.c b/nvkm/engine/disp/nv50.c
+--- a/nvkm/engine/disp/nv50.c	2026-06-12 01:03:26.000000000 +0300
++++ b/nvkm/engine/disp/nv50.c	2026-12-28 09:54:47.667627453 +0200
+@@ -1166,6 +1166,16 @@
+ 	u32 best_diff = 64 * symbol;
+ 	u64 h, v;
+ 
++	/* Link training failed or was never done (e.g. mode too fast for the
++	 * link, or no sink answering): there is no link to configure, and
++	 * the calculations below would divide by zero.
++	 */
++	if (!ior->dp.nr || !ior->dp.bw) {
++		nvkm_warn(subdev, "head-%d: DP link not trained (nr %d bw %d)\n",
++			  head->id, ior->dp.nr, ior->dp.bw);
++		return;
++	}
++
+ 	/* symbols/hblank - algorithm taken from comments in tegra driver */
+ 	h = head->asy.hblanke + head->asy.htotal - head->asy.hblanks - 7;
+ 	h = h * linkKBps;
+diff -ruN a/nvkm/subdev/devinit/gf100.c b/nvkm/subdev/devinit/gf100.c
+--- a/nvkm/subdev/devinit/gf100.c	2026-06-12 01:03:26.000000000 +0300
++++ b/nvkm/subdev/devinit/gf100.c	2026-12-28 09:55:06.890420075 +0200
+@@ -27,6 +27,7 @@
+ #include <subdev/bios/init.h>
+ #include <subdev/bios/pll.h>
+ #include <subdev/clk/pll.h>
++#include <subdev/vga.h>
+ 
+ int
+ gf100_devinit_pll_set(struct nvkm_devinit *init, u32 type, u32 freq)
+@@ -99,6 +100,25 @@
+ 	 * can use it as a reliable way to know whether we should run devinit.
+ 	 */
+ 	base->post = ((nvkm_rd32(device, 0x2240c) & BIT(1)) == 0);
++
++	/*
++	 * However some VBIOS init sequences miss this bit. So fall back to
++	 * the nv50 method of checking if the bit is not set. Running the
++	 * VBIOS multiple times may have detrimental effects.
++	 */
++	if (base->post) {
++		nvkm_devinit_disable(base);
++		/* magic to detect whether or not x86 vbios code has
++		 * executed the devinit scripts to initialise the
++		 * board. only works if there's a display engine.
++		 */
++		if (device->disp && device->chipset != 0x118) {
++			if (nvkm_rdvgac(device, 0, 0x00) ||
++			    nvkm_rdvgac(device, 0, 0x1a)) {
++				base->post = false;
++			}
++		}
++	}
+ }
+ 
+ static const struct nvkm_devinit_func

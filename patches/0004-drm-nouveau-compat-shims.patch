@@ -28,6 +28,17 @@ diff -ruN a/dispnv04/crtc.c b/dispnv04/crtc.c
  	.disable = nv_crtc_disable,
  	.get_scanout_position = nouveau_display_scanoutpos,
  };
+diff -ruN a/dispnv50/disp.c b/dispnv50/disp.c
+--- a/dispnv50/disp.c
++++ b/dispnv50/disp.c
+@@ -40,7 +40,6 @@
+ #include <drm/drm_atomic_helper.h>
+ #include <drm/drm_edid.h>
+ #include <drm/drm_eld.h>
+-#include <drm/drm_fb_helper.h>
+ #include <drm/drm_fixed.h>
+ #include <drm/drm_probe_helper.h>
+ #include <drm/drm_vblank.h>
 diff -ruN a/nouveau_bo.h b/nouveau_bo.h
 --- a/nouveau_bo.h	2026-06-12 01:03:26.000000000 +0300
 +++ b/nouveau_bo.h	2026-11-03 22:14:30.837321856 +0200
