@@ -1309,7 +1309,9 @@ class TestFermiGoldenScripts(unittest.TestCase):
             perf_ptr, rammap_ptr, timing_ptr = struct.unpack_from("<HxxHxxH", data, p_off)
             pll_ptr = struct.unpack_from("<H", data, c_off + 8)[0]
             rm_ver, _, _, scnt, rm_entries = parse_rammap(data, rammap_ptr)
-            self.assertEqual(rm_ver, 0x10, f"Unexpected rammap ver in {meta['rom_filename']}")
+            chipset = dev_to_chipset(dev)
+            expected_rm = (0x11,) if chipset == 0xd7 else (0x10,)
+            self.assertIn(rm_ver, expected_rm, f"Unexpected rammap ver in {meta['rom_filename']}")
             self.assertGreater(len(rm_entries), 0, meta["rom_filename"])
             pll_ver, plls = parse_pll_limits(data, pll_ptr)
             if pll_ver == 0x40 and 0x04 in plls:

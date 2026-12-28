@@ -1,3 +1,23 @@
+nouveau-dkms (3.2.0-1) unstable; urgency=medium
+
+  * Release v3.2.0-rc3:
+    - Fix GF117M/VMAP v20 header bounds check (max0/max1/max2) and VPSTATE
+      off-by-one in nvbios_vmap_parse()/nvbios_vpstate_entry() (0054, #60),
+      plus one-shot cstate rejection diagnostics in nvkm_cstate_find_best().
+    - Backport 21 upstream Linux 7.3/7.4 pre-Turing fixes across Kepler VP5
+      decode, legacy FIFO nonstall, subdev init, uvmm/sched/fence lifetimes,
+      runtime PM, HDMI SCDC, DP SST/untrained guards, gf100 devinit, and intr
+      arming (0055-0057).
+    - Full Linux 7.4 compatibility (0004): vga_client_register data callback,
+      vga_switcheroo pre_switch/post_switch, unused drm_fb_helper.h removal,
+      and dispnv50 head/wndw .atomic_create_state conversion.
+    - Includes v3.2.0-rc1 Fermi GDDR5 VBIOS-driven reclocking (0051, #57)
+      and v3.2.0-rc2 Kepler GK104 BLCG/SLCG, VBlank reclock, and safe cstate
+      debugfs (0020, 0052, 0053, Discussion #51).
+    - Bump Debian and RPM package versions to 3.2.0 (matching Arch/Makefile).
+
+ -- Twilight0 <twilight0@vivaldi.net>  Mon, 28 Dec 2026 13:24:00 +0200
+
 nouveau-dkms (3.1.1-1) unstable; urgency=medium
 
   * Release v3.1.1-rc1:
