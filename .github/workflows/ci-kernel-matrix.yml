@@ -16,13 +16,13 @@ permissions:
 
 jobs:
   patch-portability:
-    name: Patch Queue & Upstream Matrix (v6.18 – v7.3)
+    name: Patch Queue & Upstream Matrix (v6.18 – v7.4)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify modular patch series (--fuzz=0) & upstream v6.18..v7.3 portability
+      - name: Verify modular patch series (--fuzz=0) & upstream v6.18..v7.4 portability
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -44,7 +44,7 @@ jobs:
           - label: "Arch linux (7.2+ Mainline / GCC)"
             image: "archlinux:base-devel"
             cmd: "pacman -Syu --noconfirm linux-headers kmod pahole bc python"
-          - label: "CachyOS linux-cachyos (7.3+ / Clang LLVM=1)"
+          - label: "CachyOS linux-cachyos (7.4+ / Clang LLVM=1)"
             image: "archlinux:base-devel"
             cmd: |
               pacman -Syu --noconfirm clang llvm lld kmod pahole bc python zstd curl
@@ -193,7 +193,7 @@ jobs:
           cd packages-bundle
           sha256sum * > SHA256SUMS.txt
           {
-            echo "## Install-Ready \`nouveau-dkms\` Test Packages (Linux 6.18 – 7.3)"
+            echo "## Install-Ready \`nouveau-dkms\` Test Packages (Linux 6.18 – 7.4)"
             echo ""
             echo "All kernel matrix builds passed. Download the package for your distribution from the **Artifacts** section below:"
             echo ""

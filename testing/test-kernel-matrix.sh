@@ -6,7 +6,7 @@
 #   1. --check-series      : Modular patches/series applies with --fuzz=0 onto
 #                            nouveau-source.tar.gz and matches nouveau.patch.
 #   2. --upstream-matrix   : Feature patches apply cleanly across upstream Linux
-#                            tags v6.18 -> v7.3.
+#                            tags v6.18 -> v7.4.
 #   3. --compile <kdir>    : Full out-of-tree compilation of nouveau.ko against
 #                            target kernel headers (GCC or Clang/LLVM=1).
 #   4. --compile-installed : Compiles against all installed /usr/lib/modules/*/build.
@@ -19,7 +19,7 @@ CACHE_DIR="${NOUVEAU_TEST_CACHE_DIR:-${WORK_DIR}/upstream-cache}"
 
 trap 'rm -rf "${WORK_DIR}"' EXIT
 
-UPSTREAM_TAGS=("v6.18" "v6.19" "v7.0" "v7.1" "v7.2" "v7.3")
+UPSTREAM_TAGS=("v6.18" "v6.19" "v7.0" "v7.1" "v7.2" "v7.3" "v7.4")
 UPSTREAM_FILES=(
     "dispnv50/disp.c"
     "dispnv50/wndw.c"
@@ -46,7 +46,10 @@ UPSTREAM_FILES=(
     "nvkm/engine/device/pci.c"
     "nvkm/engine/disp/base.c"
     "nvkm/engine/disp/gf119.c"
+    "nvkm/engine/fifo/base.c"
     "nvkm/engine/fifo/chan.c"
+    "nvkm/engine/fifo/gk104.c"
+    "nvkm/engine/fifo/priv.h"
     "nvkm/engine/fifo/runl.c"
     "nvkm/engine/fifo/runl.h"
     "nvkm/engine/fifo/uchan.c"
@@ -56,13 +59,19 @@ UPSTREAM_FILES=(
     "nvkm/engine/gr/fuc/macros.fuc"
     "nvkm/engine/gr/gf100.c"
     "nvkm/engine/gr/gf100.h"
+    "nvkm/engine/gr/gk104.c"
+    "nvkm/engine/gr/gk104.h"
     "nvkm/engine/gr/ctxgm107.c"
     "nvkm/engine/gr/gm107.c"
+    "nvkm/subdev/bios/vmap.c"
+    "nvkm/subdev/bios/vpstate.c"
     "nvkm/subdev/clk/base.c"
     "nvkm/subdev/clk/gf100.c"
     "nvkm/subdev/clk/gk104.c"
     "nvkm/subdev/devinit/base.c"
     "nvkm/subdev/devinit/nv50.c"
+    "nvkm/subdev/fb/gk104.c"
+    "nvkm/subdev/fb/gk104.h"
     "nvkm/subdev/fb/gm107.c"
     "nvkm/subdev/fb/ramfuc.h"
     "nvkm/subdev/fb/ramgf100.c"
@@ -76,6 +85,8 @@ UPSTREAM_FILES=(
     "nvkm/subdev/pmu/gt215.c"
     "nvkm/subdev/pmu/memx.c"
     "nvkm/subdev/therm/gf119.c"
+    "nvkm/subdev/therm/gk104.c"
+    "nvkm/subdev/therm/gk104.h"
     "nvkm/subdev/therm/gm107.c"
     "nvkm/subdev/therm/nv50.c"
     "nvkm/subdev/volt/base.c"
@@ -134,7 +145,7 @@ run_check_series() {
 }
 
 # ------------------------------------------------------------------------------
-# 2. Fetch upstream kernel files & test feature patches across v6.18..v7.3
+# 2. Fetch upstream kernel files & test feature patches across v6.18..v7.4
 # ------------------------------------------------------------------------------
 fetch_upstream_file() {
     local tag="$1"
@@ -184,6 +195,11 @@ run_upstream_matrix() {
             [[ -z "${line}" ]] && continue
             # 0004-drm-nouveau-compat-shims.patch targets the out-of-tree DKMS baseline tarball
             [[ "${line}" == 0004-* ]] && continue
+            # 0007-drm-nouveau-drm-show-fdinfo.patch wires .show_fdinfo into driver_stub,
+            # which Linux v7.4 refactored into the NOUVEAU_DRIVER_OPS macro.
+            if [[ "${line}" == 0007-* && "${tag}" == "v7.4" ]]; then
+                continue
+            fi
             # 0034-drm-nouveau-uvmm-page-shift.patch backports upstream v6.19 select_page_shift()
             if [[ "${line}" == 0034-* && "${tag}" != "v6.18" ]]; then
                 continue
@@ -198,6 +214,11 @@ run_upstream_matrix() {
             # 0042-drm-nouveau-bind-op-array.patch deletes kzalloc(sizeof(*op), GFP_KERNEL)
             # which Linux v7.0+ refactored treewide to kzalloc_obj(*op)
             if [[ "${line}" == 0042-* && "${tag}" != "v6.18" && "${tag}" != "v6.19" ]]; then
+                continue
+            fi
+            # 0044-drm-nouveau-ce-channel-priv.patch was merged upstream in Linux v7.4
+            # (a2b7b707 drm/nouveau: Fix CE channel creation on pre-Kepler GPUs).
+            if [[ "${line}" == "0044-drm-nouveau-ce-channel-priv.patch" && "${tag}" == "v7.4" ]]; then
                 continue
             fi
 

@@ -8,7 +8,7 @@ all:
 	@echo "Available targets:"
 	@echo "  make src-prep     - Extract and patch nouveau-source into build/nouveau-source"
 	@echo "  make regen-patch  - Regenerate monolithic nouveau.patch from patches/series"
-	@echo "  make check        - Verify patch queue (--fuzz=0) and upstream v6.18..v7.3 portability"
+	@echo "  make check        - Verify patch queue (--fuzz=0) and upstream v6.18..v7.4 portability"
 	@echo "  make test-compile - Compile nouveau.ko against installed kernel headers"
 	@echo "  make install      - Install module sources, binaries, and configs to DESTDIR"
 	@echo "  make clean        - Clean build artifacts"

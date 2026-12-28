@@ -1,4 +1,4 @@
-# Universal: Multi-kernel compatibility layer (Linux 6.18 through 7.3)
+# Universal: Multi-kernel compatibility layer (Linux 6.18 through 7.4)
 diff -ruN a/dispnv04/crtc.c b/dispnv04/crtc.c
 --- a/dispnv04/crtc.c	2026-06-12 01:03:26.000000000 +0300
 +++ b/dispnv04/crtc.c	2026-11-03 22:14:30.837703189 +0200
@@ -230,3 +230,81 @@ diff -ruN a/nouveau_sched.c b/nouveau_sched.c
  				     current->pid);
  		if (!wq)
  			return -ENOMEM;
+diff -ruN a/nouveau_vga.c b/nouveau_vga.c
+--- a/nouveau_vga.c
++++ b/nouveau_vga.c
+@@ -8,10 +8,17 @@
+ #include "nouveau_acpi.h"
+ #include "nouveau_vga.h"
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++static unsigned int
++nouveau_vga_set_decode(void *data, bool state)
++{
++	struct nouveau_drm *drm = data;
++#else
+ static unsigned int
+ nouveau_vga_set_decode(struct pci_dev *pdev, bool state)
+ {
+ 	struct nouveau_drm *drm = pci_get_drvdata(pdev);
++#endif
+ 	struct nvif_object *device = &drm->client.device.object;
+ 
+ 	if (drm->client.device.info.family == NV_DEVICE_INFO_V0_CURIE &&
+@@ -54,6 +61,23 @@
+ 	}
+ }
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++static void
++nouveau_switcheroo_pre_switch(struct pci_dev *pdev)
++{
++	struct nouveau_drm *drm = pci_get_drvdata(pdev);
++
++	drm_client_dev_acquire_outputs(drm->dev);
++}
++
++static void
++nouveau_switcheroo_post_switch(struct pci_dev *pdev)
++{
++	struct nouveau_drm *drm = pci_get_drvdata(pdev);
++
++	drm_client_dev_hotplug(drm->dev);
++}
++#else
+ static void
+ nouveau_switcheroo_reprobe(struct pci_dev *pdev)
+ {
+@@ -62,6 +86,7 @@
+ 
+ 	drm_client_dev_hotplug(dev);
+ }
++#endif
+ 
+ static bool
+ nouveau_switcheroo_can_switch(struct pci_dev *pdev)
+@@ -79,7 +104,12 @@
+ static const struct vga_switcheroo_client_ops
+ nouveau_switcheroo_ops = {
+ 	.set_gpu_state = nouveau_switcheroo_set_state,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++	.pre_switch = nouveau_switcheroo_pre_switch,
++	.post_switch = nouveau_switcheroo_post_switch,
++#else
+ 	.reprobe = nouveau_switcheroo_reprobe,
++#endif
+ 	.can_switch = nouveau_switcheroo_can_switch,
+ };
+ 
+@@ -95,7 +125,11 @@
+ 		return;
+ 	pdev = to_pci_dev(dev->dev);
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++	vga_client_register(pdev, nouveau_vga_set_decode, drm);
++#else
+ 	vga_client_register(pdev, nouveau_vga_set_decode);
++#endif
+ 
+ 	/* don't register Thunderbolt eGPU with vga_switcheroo */
+ 	if (pci_is_thunderbolt_attached(pdev))

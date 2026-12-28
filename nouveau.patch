@@ -367,6 +367,84 @@ diff -ruN a/nouveau_sched.c b/nouveau_sched.c
  				     current->pid);
  		if (!wq)
  			return -ENOMEM;
+diff -ruN a/nouveau_vga.c b/nouveau_vga.c
+--- a/nouveau_vga.c
++++ b/nouveau_vga.c
+@@ -8,10 +8,17 @@
+ #include "nouveau_acpi.h"
+ #include "nouveau_vga.h"
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++static unsigned int
++nouveau_vga_set_decode(void *data, bool state)
++{
++	struct nouveau_drm *drm = data;
++#else
+ static unsigned int
+ nouveau_vga_set_decode(struct pci_dev *pdev, bool state)
+ {
+ 	struct nouveau_drm *drm = pci_get_drvdata(pdev);
++#endif
+ 	struct nvif_object *device = &drm->client.device.object;
+ 
+ 	if (drm->client.device.info.family == NV_DEVICE_INFO_V0_CURIE &&
+@@ -54,6 +61,23 @@
+ 	}
+ }
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++static void
++nouveau_switcheroo_pre_switch(struct pci_dev *pdev)
++{
++	struct nouveau_drm *drm = pci_get_drvdata(pdev);
++
++	drm_client_dev_acquire_outputs(drm->dev);
++}
++
++static void
++nouveau_switcheroo_post_switch(struct pci_dev *pdev)
++{
++	struct nouveau_drm *drm = pci_get_drvdata(pdev);
++
++	drm_client_dev_hotplug(drm->dev);
++}
++#else
+ static void
+ nouveau_switcheroo_reprobe(struct pci_dev *pdev)
+ {
+@@ -62,6 +86,7 @@
+ 
+ 	drm_client_dev_hotplug(dev);
+ }
++#endif
+ 
+ static bool
+ nouveau_switcheroo_can_switch(struct pci_dev *pdev)
+@@ -79,7 +104,12 @@
+ static const struct vga_switcheroo_client_ops
+ nouveau_switcheroo_ops = {
+ 	.set_gpu_state = nouveau_switcheroo_set_state,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++	.pre_switch = nouveau_switcheroo_pre_switch,
++	.post_switch = nouveau_switcheroo_post_switch,
++#else
+ 	.reprobe = nouveau_switcheroo_reprobe,
++#endif
+ 	.can_switch = nouveau_switcheroo_can_switch,
+ };
+ 
+@@ -95,7 +125,11 @@
+ 		return;
+ 	pdev = to_pci_dev(dev->dev);
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++	vga_client_register(pdev, nouveau_vga_set_decode, drm);
++#else
+ 	vga_client_register(pdev, nouveau_vga_set_decode);
++#endif
+ 
+ 	/* don't register Thunderbolt eGPU with vga_switcheroo */
+ 	if (pci_is_thunderbolt_attached(pdev))
 diff -ruN a/include/nvkm/core/device.h b/include/nvkm/core/device.h
 --- a/include/nvkm/core/device.h	2026-06-12 01:03:26.000000000 +0300
 +++ b/include/nvkm/core/device.h	2026-11-29 10:42:45.553429048 +0200
@@ -17999,8 +18077,8 @@ diff -ruN a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ramgf100.c
  }
  
 diff -ruN a/include/nvkm/subdev/clk.h b/include/nvkm/subdev/clk.h
---- a/include/nvkm/subdev/clk.h	2026-12-28 04:08:01.083328738 +0200
-+++ b/include/nvkm/subdev/clk.h	2026-12-28 04:14:35.234922591 +0200
+--- a/include/nvkm/subdev/clk.h	2026-12-28 05:06:49.268764424 +0200
++++ b/include/nvkm/subdev/clk.h	2026-12-28 05:06:49.444909984 +0200
 @@ -9,6 +9,7 @@
  #define NVKM_CLK_CSTATE_DEFAULT -1 /* POSTed default */
  #define NVKM_CLK_CSTATE_BASE    -2 /* pstate base */
@@ -18030,8 +18108,8 @@ diff -ruN a/include/nvkm/subdev/clk.h b/include/nvkm/subdev/clk.h
  int nvkm_clk_dstate(struct nvkm_clk *, int req, int rel);
  int nvkm_clk_tstate(struct nvkm_clk *, u8 temperature);
 diff -ruN a/nouveau_debugfs.c b/nouveau_debugfs.c
---- a/nouveau_debugfs.c	2026-12-28 04:08:00.873350242 +0200
-+++ b/nouveau_debugfs.c	2026-12-28 04:09:54.569401728 +0200
+--- a/nouveau_debugfs.c	2026-12-28 05:06:48.927879931 +0200
++++ b/nouveau_debugfs.c	2026-12-28 05:06:49.445166058 +0200
 @@ -33,6 +33,7 @@
  #include <drm/ttm/ttm_resource.h>
  #include <nvif/class.h>
@@ -18234,8 +18312,8 @@ diff -ruN a/nouveau_debugfs.c b/nouveau_debugfs.c
  
  void
 diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
---- a/nvkm/subdev/clk/base.c	2026-12-28 04:08:01.158629536 +0200
-+++ b/nvkm/subdev/clk/base.c	2026-12-28 04:16:21.847518440 +0200
+--- a/nvkm/subdev/clk/base.c	2026-12-28 05:06:49.369862195 +0200
++++ b/nvkm/subdev/clk/base.c	2026-12-28 05:07:22.212325424 +0200
 @@ -79,7 +79,7 @@
   *****************************************************************************/
  static bool
@@ -18340,49 +18418,26 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  
  	list_for_each_entry_from_reverse(cstate, &pstate->list, head) {
  		if (nvkm_cstate_valid(clk, cstate, max_volt, clk->temp))
-@@ -404,7 +435,8 @@
- 	struct nvkm_therm *therm = device->therm;
- 	struct nvkm_volt *volt = device->volt;
- 	struct nvkm_cstate *cstate;
--	int ret;
-+	unsigned long flags;
-+	int ret, err;
- 
- 	if (!list_empty(&pstate->list)) {
- 		cstate = nvkm_cstate_get(clk, pstate, cstatei);
-@@ -436,21 +468,134 @@
+@@ -436,8 +467,14 @@
  	if (ret == 0) {
  		ret = clk->func->prog(clk);
  		clk->func->tidy(clk);
 -		if (ret == 0)
 +		if (ret == 0) {
++			unsigned long flags;
++
 +			spin_lock_irqsave(&clk->cstate_lock, flags);
  			clk->cstate = cstate;
 +			clk->cstate_temp = clk->temp;
 +			spin_unlock_irqrestore(&clk->cstate_lock, flags);
 +		}
-+	}
-+
-+	/* Keep voltage raised if clock calculation or programming failed. */
-+	if (ret)
-+		volt = NULL;
-+
-+	if (volt) {
-+		err = nvkm_volt_set_id(volt, cstate->voltage,
-+				       pstate->base.voltage, clk->temp, -1);
-+		if (err && err != -ENODEV)
-+			nvkm_error(subdev, "failed to lower voltage: %d\n", err);
-+	}
-+
-+	if (therm) {
-+		err = nvkm_therm_cstate(therm, pstate->fanspeed, -1);
-+		if (err && err != -ENODEV)
-+			nvkm_error(subdev, "failed to lower fan speed: %d\n", err);
-+	}
-+
-+	return ret;
-+}
-+
+ 	}
+ 
+ 	if (volt) {
+@@ -456,6 +493,111 @@
+ 	return ret;
+ }
+ 
 +static struct nvkm_cstate *
 +nvkm_cstate_select(struct nvkm_clk *clk, struct nvkm_pstate *pstate,
 +		   int cstatei, bool strict, int *ret)
@@ -18445,10 +18500,10 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
 +			nvkm_error(subdev, "failed to raise fan speed: %d\n", ret);
 +			return ret;
 +		}
- 	}
- 
- 	if (volt) {
- 		ret = nvkm_volt_set_id(volt, cstate->voltage,
++	}
++
++	if (volt) {
++		ret = nvkm_volt_set_id(volt, cstate->voltage,
 +				       pstate->base.voltage, clk->temp, +1);
 +		if (ret && ret != -ENODEV) {
 +			nvkm_error(subdev, "failed to raise voltage: %d\n", ret);
@@ -18474,24 +18529,24 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
 +
 +	if (volt) {
 +		err = nvkm_volt_set_id(volt, cstate->voltage,
- 				       pstate->base.voltage, clk->temp, -1);
--		if (ret && ret != -ENODEV)
--			nvkm_error(subdev, "failed to lower voltage: %d\n", ret);
++				       pstate->base.voltage, clk->temp, -1);
 +		if (err && err != -ENODEV)
 +			nvkm_error(subdev, "failed to lower voltage: %d\n", err);
- 	}
- 
- 	if (therm) {
--		ret = nvkm_therm_cstate(therm, pstate->fanspeed, -1);
--		if (ret && ret != -ENODEV)
--			nvkm_error(subdev, "failed to lower fan speed: %d\n", ret);
++	}
++
++	if (therm) {
 +		err = nvkm_therm_cstate(therm, pstate->fanspeed, -1);
 +		if (err && err != -ENODEV)
 +			nvkm_error(subdev, "failed to lower fan speed: %d\n", err);
- 	}
- 
- 	return ret;
-@@ -505,8 +650,25 @@
++	}
++
++	return ret;
++}
++
+ static void
+ nvkm_cstate_del(struct nvkm_cstate *cstate)
+ {
+@@ -505,8 +647,25 @@
  /******************************************************************************
   * P-States
   *****************************************************************************/
@@ -18518,7 +18573,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  {
  	struct nvkm_subdev *subdev = &clk->subdev;
  	struct nvkm_fb *fb = subdev->device->fb;
-@@ -604,6 +766,23 @@
+@@ -604,6 +763,23 @@
  	return nvkm_cstate_prog(clk, pstate, NVKM_CLK_CSTATE_HIGHEST);
  }
  
@@ -18542,7 +18597,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  static void
  nvkm_pstate_work(struct work_struct *work)
  {
-@@ -919,6 +1098,59 @@
+@@ -919,6 +1095,59 @@
  }
  
  int
@@ -18602,7 +18657,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  nvkm_clk_astate(struct nvkm_clk *clk, int req, int rel, bool wait)
  {
  	if (!rel) clk->astate  = req;
-@@ -970,8 +1202,14 @@
+@@ -970,8 +1199,14 @@
  nvkm_clk_fini(struct nvkm_subdev *subdev, enum nvkm_suspend_state suspend)
  {
  	struct nvkm_clk *clk = nvkm_clk(subdev);
@@ -18617,7 +18672,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  	if (clk->func->fini)
  		clk->func->fini(clk);
  	return 0;
-@@ -988,7 +1226,15 @@
+@@ -988,7 +1223,15 @@
  	memset(&clk->bstate, 0x00, sizeof(clk->bstate));
  	INIT_LIST_HEAD(&clk->bstate.list);
  	clk->bstate.pstate = 0xff;
@@ -18634,7 +18689,7 @@ diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
  
  	while (clock->name != nv_clk_src_max) {
  		ret = nvkm_clk_read(clk, clock->name);
-@@ -1097,6 +1343,10 @@
+@@ -1097,6 +1340,10 @@
  	INIT_WORK(&clk->work, nvkm_pstate_work);
  	init_waitqueue_head(&clk->wait);
  	atomic_set(&clk->waiting, 0);

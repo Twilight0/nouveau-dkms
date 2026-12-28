@@ -60,6 +60,7 @@ GENERATIONS = {
             "dispnv50/disp.c",
             "nouveau_backlight.c",
             "nouveau_compat.h",
+            "nouveau_vga.c",
             "include/nvkm/core/quirks.h",
             "include/nvkm/core/device.h",
             "nvkm/engine/device/pci.c",
