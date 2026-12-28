@@ -5,10 +5,10 @@ nouveau-matrix-builder: Multi-Generation Chip Matrix & Patch Queue Builder
 Manages, validates, and builds nouveau-dkms driver flavors across NVIDIA
 pre-Nova chip generations:
   - Universal (0001..0009, 0016): Common fixes, 256b alignment, TTM telemetry, FIFO recovery, compat shims
-  - Universal ext (0039..0044): Clock telemetry, dynclk governor, EXEC/VM_BIND cleanup and Maxwell 1 FECS watchdog
+  - Universal ext (0039..0044, 0052, 0053): Clock telemetry, dynclk governor, cstate debugfs, Kepler VBlank reclock, EXEC/VM_BIND cleanup and Maxwell 1 FECS watchdog
   - Tesla     (0047..0049): GT215..GT218 PDAEMON / host clk reclocking
   - Fermi     (0010..0015, 0017..0019, 0051): GF100..GF119 core/shader/voltage, resident Falcon DDR3/GDDR5, vblank
-  - Kepler    (0020..0029): GK104..GK208 pstates, boost curves, mobile RAM timings
+  - Kepler    (0020..0029): GK104..GK208 BLCG/SLCG clock gating, pstates, boost curves, mobile RAM timings
   - Maxwell 1 (0030..0038, 0045, 0046, 0050): GM107..GM108 PTherm fuse fallback, BLCG/SLCG, NVK compression, RM580 GR tuning & FECS halt, GM108 PRIVRING read faults
   - All / Unified: Consolidated multi-architecture production driver
 
@@ -69,13 +69,15 @@ GENERATIONS = {
     },
     "universal_ext": {
         "name": "Universal Extensions",
-        "description": "Unprivileged clock telemetry, in-kernel dynclk governor and EXEC/VM_BIND submit-path allocation cleanup",
+        "description": "Unprivileged clock telemetry, in-kernel dynclk governor, cstate debugfs, Kepler VBlank reclock and EXEC/VM_BIND submit-path allocation cleanup",
         "chips": "All Pre-Nova Architectures (NV50..NV138)",
         "patch_range": (39, 44),
+        "extra_patch_numbers": [52, 53],
         "status": "production",
         "always_include": True,
         "subdev_targets": [
             "include/nvkm/subdev/clk.h",
+            "nouveau_debugfs.c",
             "nouveau_drm.c",
             "nouveau_exec.c",
             "nouveau_sched.c",
@@ -85,6 +87,7 @@ GENERATIONS = {
             "include/nvkm/subdev/volt.h",
             "nvkm/subdev/clk/base.c",
             "nvkm/subdev/clk/gk104.c",
+            "nvkm/subdev/fb/ramgk104.c",
             "nvkm/subdev/volt/base.c",
         ],
     },
@@ -114,15 +117,24 @@ GENERATIONS = {
     },
     "kepler": {
         "name": "Kepler (NVE0 / NV108)",
-        "description": "Kepler pstate ladder, GPU Boost 1.0/2.0 scaling & mobile GK107M/GK208M memory timings",
+        "description": "Kepler GK104 BLCG/SLCG/PSPOON clock gating, pstate ladder, GPU Boost 1.0/2.0 scaling & mobile RAM timings",
         "chips": "GeForce 600 / 700 / 800M (GK104, GK106, GK107, GK110, GK208)",
         "patch_range": (20, 29),
-        "status": "staged",
+        "status": "active",
         "always_include": False,
         "subdev_targets": [
+            "nvkm/engine/fifo/base.c",
+            "nvkm/engine/fifo/gk104.c",
+            "nvkm/engine/fifo/priv.h",
+            "nvkm/engine/gr/gk104.c",
+            "nvkm/engine/gr/gk104.h",
             "nvkm/subdev/clk/gk104.c",
             "nvkm/subdev/clk/gk20a.c",
+            "nvkm/subdev/fb/gk104.c",
+            "nvkm/subdev/fb/gk104.h",
             "nvkm/subdev/fb/ramgk104.c",
+            "nvkm/subdev/therm/gk104.c",
+            "nvkm/subdev/therm/gk104.h",
         ],
     },
     "maxwell1": {

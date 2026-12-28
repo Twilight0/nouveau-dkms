@@ -18,6 +18,8 @@
 0017-drm-nouveau-disp-detect-edid-override-fallback.patch
 0018-drm-nouveau-fermi-generic-vbios-ddr3-fexec.patch
 0019-drm-nouveau-gf119-optimus-head-fix.patch
+# Kepler (GK104): BLCG/SLCG/PSPOON clock gating behind NvPmEnableGating=1
+0020-drm-nouveau-kepler-gk104-blcg-slcg.patch
 # Maxwell 1 (GM107/GM108) & UVMM compression support
 0030-drm-nouveau-maxwell1-therm-fuse-fallback.patch
 0031-drm-nouveau-maxwell1-blcg-slcg.patch
@@ -43,3 +45,7 @@
 0050-drm-nouveau-maxwell1-gm108-privring-read-faults.patch
 # Fermi (GF100-GF116): VBIOS-driven GDDR5 memory reclocking via resident Falcon interpreter
 0051-drm-nouveau-fermi-gddr5-fexec.patch
+# Universal: DebugFS cstate inspection and safe core clock/voltage stepping
+0052-drm-nouveau-clk-cstate-debugfs.patch
+# Kepler (GK104..GK208): Flicker-free memory reclock (0x62c000) and NVD0 host VBlank sync
+0053-drm-nouveau-kepler-gk104-vblank-reclock.patch

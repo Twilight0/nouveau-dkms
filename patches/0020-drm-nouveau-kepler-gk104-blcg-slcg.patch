@@ -1,0 +1,531 @@
+# Kepler (GK104): BLCG, SLCG and PSPOON clock gating tables behind NvPmEnableGating=1
+# Based on 0006_blcg_slcg_gk104.patch by Youssef3mk (NV390 mmiotrace / RM tables)
+diff --git a/nvkm/engine/gr/gk104.c b/nvkm/engine/gr/gk104.c
+--- a/nvkm/engine/gr/gk104.c
++++ b/nvkm/engine/gr/gk104.c
+@@ -353,6 +353,125 @@
+ 	{}
+ };
+ 
++/*
++ * SLCG tables from NV390 group 13 (DAT_00d0c9c0, _nv018993rm).
++ * Consecutive register pairs are listed as separate entries because
++ * gf100_clkgate_init() advances by 8 bytes per counted register.
++ */
++static const struct nvkm_therm_clkgate_init
++gk104_clkgate_slcg_init_gr_0[] = {
++	{ 0x4041f8, 1, 0x10a40000 },
++	{ 0x4041fc, 1, 0xff053977 },
++	{ 0x409898, 1, 0x10140000 },
++	{ 0x40989c, 1, 0xff00000a },
++	{ 0x4078c8, 1, 0x10a40000 },
++	{ 0x4078cc, 1, 0xff053977 },
++	{ 0x406008, 1, 0x10a48800 },
++	{ 0x40600c, 1, 0xff053977 },
++	{ 0x405868, 1, 0x10a40000 },
++	{ 0x40586c, 1, 0xff053977 },
++	{ 0x405914, 1, 0x10a40000 },
++	{ 0x405924, 1, 0xff053977 },
++	{ 0x408048, 1, 0x10a48800 },
++	{ 0x40804c, 1, 0xff053977 },
++	{ 0x407008, 1, 0x10140000 },
++	{ 0x40700c, 1, 0xff00000a },
++	{ 0x405bf8, 1, 0x10a40000 },
++	{ 0x405bfc, 1, 0xff053977 },
++	{ 0x41a898, 1, 0x10140000 },
++	{ 0x41a89c, 1, 0xff00000a },
++	{ 0x418510, 1, 0x10a40000 },
++	{ 0x418514, 1, 0xff053977 },
++	{ 0x418610, 1, 0x10a40000 },
++	{ 0x418614, 1, 0xff053977 },
++	{ 0x418690, 1, 0x10a40000 },
++	{ 0x418694, 1, 0xff053977 },
++	{ 0x418720, 1, 0x10a40000 },
++	{ 0x418724, 1, 0xff053977 },
++	{ 0x418840, 1, 0x10a4a000 },
++	{ 0x418844, 1, 0xff053977 },
++	{ 0x418bc4, 1, 0x10a40000 },
++	{ 0x418bc8, 1, 0xff053977 },
++	{ 0x418978, 1, 0x10a49800 },
++	{ 0x41897c, 1, 0xff053977 },
++	{ 0x418c78, 1, 0x10a48800 },
++	{ 0x418c7c, 1, 0xff053977 },
++	{ 0x418cf8, 1, 0x10a40000 },
++	{ 0x418cfc, 1, 0xff053977 },
++	{ 0x418d78, 1, 0x10a40000 },
++	{ 0x418d7c, 1, 0xff053977 },
++	{ 0x418f14, 1, 0x10a40000 },
++	{ 0x418f18, 1, 0xff053977 },
++	{ 0x418e14, 1, 0x10a40000 },
++	{ 0x418e18, 1, 0xff053977 },
++	{ 0x419030, 1, 0x10a4a800 },
++	{ 0x419050, 1, 0xff053977 },
++	{ 0x4188a0, 1, 0x10a09000 },
++	{ 0x4188bc, 1, 0xff053977 },
++	{ 0x419a88, 1, 0x10a40000 },
++	{ 0x419a8c, 1, 0xff053977 },
++	{ 0x419a90, 1, 0x10a40000 },
++	{ 0x419a94, 1, 0xff053977 },
++	{ 0x419a98, 1, 0x10a40000 },
++	{ 0x419a9c, 1, 0xff053977 },
++	{ 0x419aa0, 1, 0x10a40000 },
++	{ 0x419aa4, 1, 0xff053977 },
++	{ 0x419ad4, 1, 0x10a40000 },
++	{ 0x419ad8, 1, 0xff053977 },
++	{ 0x419870, 1, 0x10a4d000 },
++	{ 0x419874, 1, 0xff053977 },
++	{ 0x419ce4, 1, 0x10a40000 },
++	{ 0x419cf0, 1, 0xff053977 },
++	{ 0x419c78, 1, 0x10a40000 },
++	{ 0x419c7c, 1, 0xff053977 },
++	{ 0x419fa0, 1, 0x10a40000 },
++	{ 0x419fa4, 1, 0xff053977 },
++	{ 0x419fa8, 1, 0x10a40000 },
++	{ 0x419fac, 1, 0xff053977 },
++	{ 0x419fb0, 1, 0x10a40000 },
++	{ 0x419fb4, 1, 0xff053977 },
++	{ 0x419fb8, 1, 0x10a40000 },
++	{ 0x419fbc, 1, 0xff053977 },
++	{ 0x41be30, 1, 0x10a4b000 },
++	{ 0x41be34, 1, 0xff053977 },
++	{ 0x41bff0, 1, 0x10747c00 },
++	{ 0x41bff4, 1, 0xff00000a },
++	{ 0x41bed8, 1, 0x1024b000 },
++	{ 0x41bee0, 1, 0xff00000a },
++	{ 0x408820, 1, 0x10a40000 },
++	{ 0x408824, 1, 0xff053977 },
++	{ 0x408828, 1, 0x10a40000 },
++	{ 0x40882c, 1, 0xff053977 },
++	{ 0x408ac0, 1, 0x10a4e800 },
++	{ 0x408ac4, 1, 0xff053977 },
++	{ 0x408ac8, 1, 0x10a4e800 },
++	{ 0x408acc, 1, 0xff053977 },
++	{ 0x408ad0, 1, 0x10a4e800 },
++	{ 0x408ad4, 1, 0xff053977 },
++	{ 0x408ad8, 1, 0x10a4e800 },
++	{ 0x408adc, 1, 0xff053977 },
++	{ 0x408ae0, 1, 0x10a4e800 },
++	{ 0x408ae4, 1, 0xff053977 },
++	{ 0x408ae8, 1, 0x10a4e800 },
++	{ 0x408aec, 1, 0xff053977 },
++	{ 0x4089c0, 1, 0x10a4f000 },
++	{ 0x4089c4, 1, 0xff053977 },
++	{ 0x4089c8, 1, 0x10a4f000 },
++	{ 0x4089cc, 1, 0xff053977 },
++	{ 0x4089d0, 1, 0x10a4f000 },
++	{ 0x4089d4, 1, 0xff053977 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gk104_clkgate_slcg_init_pxbar_0[] = {
++	{ 0x13c810, 1, 0x10a40000 },
++	{ 0x13c814, 1, 0xff053977 },
++	{ 0x13cbe8, 1, 0x10a40000 },
++	{ 0x13cbec, 1, 0xff053977 },
++	{}
++};
++
+ static const struct nvkm_therm_clkgate_pack
+ gk104_clkgate_pack[] = {
+ 	{ gk104_clkgate_blcg_init_main_0 },
+@@ -383,6 +502,38 @@
+ 	{}
+ };
+ 
++const struct nvkm_therm_clkgate_pack
++gk104_clkgate_pack_full[] = {
++	{ gk104_clkgate_blcg_init_main_0 },
++	{ gk104_clkgate_blcg_init_rstr2d_0 },
++	{ gk104_clkgate_blcg_init_unk_0 },
++	{ gk104_clkgate_blcg_init_gcc_0 },
++	{ gk104_clkgate_blcg_init_sked_0 },
++	{ gk104_clkgate_blcg_init_unk_1 },
++	{ gk104_clkgate_blcg_init_gpc_ctxctl_0 },
++	{ gk104_clkgate_blcg_init_gpc_unk_0 },
++	{ gk104_clkgate_blcg_init_gpc_esetup_0 },
++	{ gk104_clkgate_blcg_init_gpc_tpbus_0 },
++	{ gk104_clkgate_blcg_init_gpc_zcull_0 },
++	{ gk104_clkgate_blcg_init_gpc_tpconf_0 },
++	{ gk104_clkgate_blcg_init_gpc_unk_1 },
++	{ gk104_clkgate_blcg_init_gpc_gcc_0 },
++	{ gk104_clkgate_blcg_init_gpc_ffb_0 },
++	{ gk104_clkgate_blcg_init_gpc_tex_0 },
++	{ gk104_clkgate_blcg_init_gpc_poly_0 },
++	{ gk104_clkgate_blcg_init_gpc_l1c_0 },
++	{ gk104_clkgate_blcg_init_gpc_unk_2 },
++	{ gk104_clkgate_blcg_init_gpc_mp_0 },
++	{ gk104_clkgate_blcg_init_gpc_ppc_0 },
++	{ gk104_clkgate_blcg_init_rop_zrop_0 },
++	{ gk104_clkgate_blcg_init_rop_0 },
++	{ gk104_clkgate_blcg_init_rop_crop_0 },
++	{ gk104_clkgate_blcg_init_pxbar_0 },
++	{ gk104_clkgate_slcg_init_gr_0 },
++	{ gk104_clkgate_slcg_init_pxbar_0 },
++	{}
++};
++
+ /*******************************************************************************
+  * PGRAPH engine/subdev functions
+  ******************************************************************************/
+@@ -492,6 +643,45 @@
+ 	}
+ };
+ 
++static const struct gf100_gr_func
++gk104_gr_full = {
++	.oneinit_tiles = gf100_gr_oneinit_tiles,
++	.oneinit_sm_id = gf100_gr_oneinit_sm_id,
++	.init = gf100_gr_init,
++	.init_gpc_mmu = gf100_gr_init_gpc_mmu,
++	.init_vsc_stream_master = gk104_gr_init_vsc_stream_master,
++	.init_zcull = gf117_gr_init_zcull,
++	.init_num_active_ltcs = gf100_gr_init_num_active_ltcs,
++	.init_rop_active_fbps = gk104_gr_init_rop_active_fbps,
++	.init_fecs_exceptions = gk104_gr_init_fecs_exceptions,
++	.init_sked_hww_esr = gk104_gr_init_sked_hww_esr,
++	.init_419cc0 = gf100_gr_init_419cc0,
++	.init_419eb4 = gf100_gr_init_419eb4,
++	.init_ppc_exceptions = gk104_gr_init_ppc_exceptions,
++	.init_tex_hww_esr = gf100_gr_init_tex_hww_esr,
++	.init_shader_exceptions = gf100_gr_init_shader_exceptions,
++	.init_rop_exceptions = gf100_gr_init_rop_exceptions,
++	.init_exception2 = gf100_gr_init_exception2,
++	.init_400054 = gf100_gr_init_400054,
++	.trap_mp = gf100_gr_trap_mp,
++	.mmio = gk104_gr_pack_mmio,
++	.fecs.ucode = &gk104_gr_fecs_ucode,
++	.fecs.reset = gf100_gr_fecs_reset,
++	.gpccs.ucode = &gk104_gr_gpccs_ucode,
++	.rops = gf100_gr_rops,
++	.ppc_nr = 1,
++	.grctx = &gk104_grctx,
++	.clkgate_pack = gk104_clkgate_pack_full,
++	.zbc = &gf100_gr_zbc,
++	.sclass = {
++		{ -1, -1, FERMI_TWOD_A },
++		{ -1, -1, KEPLER_INLINE_TO_MEMORY_A },
++		{ -1, -1, KEPLER_A, &gf100_fermi },
++		{ -1, -1, KEPLER_COMPUTE_A },
++		{}
++	}
++};
++
+ static const struct gf100_gr_fwif
+ gk104_gr_fwif[] = {
+ 	{ -1, gf100_gr_load, &gk104_gr },
+@@ -499,8 +689,17 @@
+ 	{}
+ };
+ 
++static const struct gf100_gr_fwif
++gk104_gr_full_fwif[] = {
++	{ -1, gf100_gr_load, &gk104_gr_full },
++	{ -1, gf100_gr_nofw, &gk104_gr_full },
++	{}
++};
++
+ int
+ gk104_gr_new(struct nvkm_device *device, enum nvkm_subdev_type type, int inst, struct nvkm_gr **pgr)
+ {
++	if (device->chipset == 0xe4)
++		return gf100_gr_new_(gk104_gr_full_fwif, device, type, inst, pgr);
+ 	return gf100_gr_new_(gk104_gr_fwif, device, type, inst, pgr);
+ }
+diff --git a/nvkm/engine/gr/gk104.h b/nvkm/engine/gr/gk104.h
+--- a/nvkm/engine/gr/gk104.h
++++ b/nvkm/engine/gr/gk104.h
+@@ -51,5 +51,6 @@
+ extern const struct nvkm_therm_clkgate_init gk104_clkgate_blcg_init_rop_0[];
+ extern const struct nvkm_therm_clkgate_init gk104_clkgate_blcg_init_rop_crop_0[];
+ extern const struct nvkm_therm_clkgate_init gk104_clkgate_blcg_init_pxbar_0[];
++extern const struct nvkm_therm_clkgate_pack gk104_clkgate_pack_full[];
+ 
+ #endif
+diff --git a/nvkm/subdev/fb/gk104.c b/nvkm/subdev/fb/gk104.c
+--- a/nvkm/subdev/fb/gk104.c
++++ b/nvkm/subdev/fb/gk104.c
+@@ -61,7 +61,7 @@
+ 	{}
+ };
+ 
+-static const struct nvkm_therm_clkgate_pack
++const struct nvkm_therm_clkgate_pack
+ gk104_fb_clkgate_pack[] = {
+ 	{ gk104_fb_clkgate_blcg_init_unk_0 },
+ 	{ gk104_fb_clkgate_blcg_init_vm_0 },
+diff --git a/nvkm/subdev/fb/gk104.h b/nvkm/subdev/fb/gk104.h
+--- a/nvkm/subdev/fb/gk104.h
++++ b/nvkm/subdev/fb/gk104.h
+@@ -31,5 +31,6 @@
+ extern const struct nvkm_therm_clkgate_init gk104_fb_clkgate_blcg_init_vm_0[];
+ extern const struct nvkm_therm_clkgate_init gk104_fb_clkgate_blcg_init_main_0[];
+ extern const struct nvkm_therm_clkgate_init gk104_fb_clkgate_blcg_init_bcast_0[];
++extern const struct nvkm_therm_clkgate_pack gk104_fb_clkgate_pack[];
+ 
+ #endif
+diff --git a/nvkm/subdev/therm/gk104.c b/nvkm/subdev/therm/gk104.c
+--- a/nvkm/subdev/therm/gk104.c
++++ b/nvkm/subdev/therm/gk104.c
+@@ -25,6 +25,125 @@
+ 
+ #include "priv.h"
+ #include "gk104.h"
++#include "../fb/gk104.h"
++#include "../../engine/gr/gk104.h"
++
++/*
++ * NV390 BLCG group 10 (DAT_00d0bfa0, _nv018843rm, descriptors 0x000000 PMC,
++ * 0x001000 PBUS, 0x002000 PFIFO, 0x08b000 UNK08B000) tables for blocks not
++ * owned by GR or FB. Order follows the GK104 mmiotrace.
++ *
++ * The 0x040000 PSPOON descriptor is programmed separately from FIFO init,
++ * because its registers can only be accessed once the PBDMAs are enabled
++ * through 0x000204.
++ */
++static const struct nvkm_therm_clkgate_init
++gk104_therm_clkgate_blcg_init_pmc_0[] = {
++	{ 0x0884e8, 1, 0x00000044 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gk104_therm_clkgate_blcg_init_unk08b000_0[] = {
++	{ 0x08e000, 1, 0x00004142 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gk104_therm_clkgate_blcg_init_pbus_0[] = {
++	{ 0x001c00, 1, 0x00000042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gk104_therm_clkgate_blcg_init_pfifo_0[] = {
++	{ 0x0026a0, 1, 0x0000c242 },
++	{ 0x0026a4, 1, 0x0000c242 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_pack
++gk104_therm_clkgate_pack[] = {
++	{ gk104_therm_clkgate_blcg_init_pmc_0 },
++	{ gk104_therm_clkgate_blcg_init_unk08b000_0 },
++	{ gk104_therm_clkgate_blcg_init_pbus_0 },
++	{ gk104_therm_clkgate_blcg_init_pfifo_0 },
++	{}
++};
++
++static bool
++gk104_clkgate_engine_present(struct nvkm_device *dev,
++			     const struct gk104_clkgate_engine_info *info)
++{
++	int type = info->type;
++
++	/* GK104 with NVENC support exposes NVENC where the table says MSENC. */
++	if (dev->chipset == 0xe4 && type == NVKM_ENGINE_MSENC)
++		type = NVKM_ENGINE_NVENC;
++	return nvkm_device_subdev(dev, type, info->inst) != NULL;
++}
++
++static void
++gk104_clkgate_clear_pack(struct nvkm_device *dev,
++			 const struct nvkm_therm_clkgate_pack *pack)
++{
++	const struct nvkm_therm_clkgate_init *init;
++	u32 addr, next;
++
++	for (; pack && pack->init; pack++) {
++		for (init = pack->init; init && init->count; init++) {
++			next = init->addr + init->count * 8;
++			for (addr = init->addr; addr < next; addr += 8)
++				nvkm_wr32(dev, addr, 0);
++		}
++	}
++}
++
++void
++gk104_clkgate_pspoon_enable(struct nvkm_therm *base, u32 mask)
++{
++	struct gk104_therm *therm;
++	struct nvkm_device *dev;
++	u32 bits = mask & 0x7;
++	int i;
++
++	if (!base || base->subdev.device->chipset != 0xe4 ||
++	    !base->clkgating_enabled || !bits)
++		return;
++
++	therm = gk104_therm(base);
++	dev = base->subdev.device;
++
++	for (i = 0; i < 3; i++) {
++		if (bits & BIT(i))
++			nvkm_wr32(dev, 0x040130 + i * 0x2000, 0x0000c242);
++	}
++	therm->pspoon_mask |= bits;
++}
++
++void
++gk104_clkgate_pspoon_disable(struct nvkm_therm *base)
++{
++	struct gk104_therm *therm;
++	struct nvkm_device *dev;
++	u32 bits;
++	int i;
++
++	if (!base || base->subdev.device->chipset != 0xe4)
++		return;
++
++	therm = gk104_therm(base);
++	dev = base->subdev.device;
++	bits = therm->pspoon_mask;
++	if (!bits)
++		return;
++
++	for (i = 0; i < 3; i++) {
++		if (bits & BIT(i))
++			nvkm_wr32(dev, 0x040130 + i * 0x2000, 0);
++	}
++	therm->pspoon_mask = 0;
++}
+ 
+ void
+ gk104_clkgate_enable(struct nvkm_therm *base)
+@@ -34,9 +153,13 @@
+ 	const struct gk104_clkgate_engine_info *order = therm->clkgate_order;
+ 	int i;
+ 
++	/* Program remaining GK104 BLCG tables before enabling clockgating. */
++	if (dev->chipset == 0xe4)
++		nvkm_therm_clkgate_init(&therm->base, gk104_therm_clkgate_pack);
++
+ 	/* Program ENG_MANT, ENG_FILTER */
+ 	for (i = 0; order[i].type != NVKM_SUBDEV_NR; i++) {
+-		if (!nvkm_device_subdev(dev, order[i].type, order[i].inst))
++		if (!gk104_clkgate_engine_present(dev, &order[i]))
+ 			continue;
+ 
+ 		nvkm_mask(dev, 0x20200 + order[i].offset, 0xff00, 0x4500);
+@@ -48,11 +171,13 @@
+ 
+ 	/* Enable clockgating (ENG_CLK = RUN->AUTO) */
+ 	for (i = 0; order[i].type != NVKM_SUBDEV_NR; i++) {
+-		if (!nvkm_device_subdev(dev, order[i].type, order[i].inst))
++		if (!gk104_clkgate_engine_present(dev, &order[i]))
+ 			continue;
+ 
+ 		nvkm_mask(dev, 0x20200 + order[i].offset, 0x00ff, 0x0045);
+ 	}
++
++	therm->clkgate_active = true;
+ }
+ 
+ void
+@@ -65,11 +190,23 @@
+ 
+ 	/* ENG_CLK = AUTO->RUN, ENG_PWR = RUN->AUTO */
+ 	for (i = 0; order[i].type != NVKM_SUBDEV_NR; i++) {
+-		if (!nvkm_device_subdev(dev, order[i].type, order[i].inst))
++		if (!gk104_clkgate_engine_present(dev, &order[i]))
+ 			continue;
+ 
+ 		nvkm_mask(dev, 0x20200 + order[i].offset, 0xff, 0x54);
+ 	}
++
++	/*
++	 * Clear programmed BLCG and SLCG register tables. BLCG clearing matches
++	 * NV390 _nv018797rm(); SLCG zero writes match the disabled path of
++	 * NV390 _nv019140rm().
++	 */
++	if (dev->chipset == 0xe4 && therm->clkgate_active) {
++		gk104_clkgate_clear_pack(dev, gk104_therm_clkgate_pack);
++		gk104_clkgate_clear_pack(dev, gk104_fb_clkgate_pack);
++		gk104_clkgate_clear_pack(dev, gk104_clkgate_pack_full);
++		therm->clkgate_active = false;
++	}
+ }
+ 
+ const struct gk104_clkgate_engine_info gk104_clkgate_engine_info[] = {
+diff --git a/nvkm/subdev/therm/gk104.h b/nvkm/subdev/therm/gk104.h
+--- a/nvkm/subdev/therm/gk104.h
++++ b/nvkm/subdev/therm/gk104.h
+@@ -41,9 +41,14 @@
+ 
+ 	const struct gk104_clkgate_engine_info *clkgate_order;
+ 	const struct gf100_idle_filter *idle_filter;
++	bool clkgate_active;
++	u32 pspoon_mask;
+ };
+ 
+ extern const struct gk104_clkgate_engine_info gk104_clkgate_engine_info[];
+ extern const struct gf100_idle_filter gk104_idle_filter;
+ 
++void gk104_clkgate_pspoon_enable(struct nvkm_therm *, u32 mask);
++void gk104_clkgate_pspoon_disable(struct nvkm_therm *);
++
+ #endif
+diff --git a/nvkm/engine/fifo/priv.h b/nvkm/engine/fifo/priv.h
+--- a/nvkm/engine/fifo/priv.h
++++ b/nvkm/engine/fifo/priv.h
+@@ -22,6 +22,7 @@
+ 	int (*runl_ctor)(struct nvkm_fifo *);
+ 
+ 	void (*init)(struct nvkm_fifo *);
++	void (*fini)(struct nvkm_fifo *);
+ 	void (*init_pbdmas)(struct nvkm_fifo *, u32 mask);
+ 
+ 	irqreturn_t (*intr)(struct nvkm_inth *);
+diff --git a/nvkm/engine/fifo/base.c b/nvkm/engine/fifo/base.c
+--- a/nvkm/engine/fifo/base.c
++++ b/nvkm/engine/fifo/base.c
+@@ -132,6 +132,9 @@
+ 	nvkm_runl_foreach(runl, fifo)
+ 		nvkm_runl_fini(runl);
+ 
++	if (fifo->func->fini)
++		fifo->func->fini(fifo);
++
+ 	return 0;
+ }
+ 
+diff --git a/nvkm/engine/fifo/gk104.c b/nvkm/engine/fifo/gk104.c
+--- a/nvkm/engine/fifo/gk104.c
++++ b/nvkm/engine/fifo/gk104.c
+@@ -33,6 +33,8 @@
+ #include <subdev/mmu.h>
+ #include <subdev/top.h>
+ 
++#include "../../subdev/therm/gk104.h"
++
+ #include <nvif/class.h>
+ #include <nvif/if900d.h>
+ 
+@@ -752,9 +754,18 @@
+ 	struct nvkm_device *device = fifo->engine.subdev.device;
+ 
+ 	nvkm_wr32(device, 0x000204, mask);
++	gk104_clkgate_pspoon_enable(device->therm, mask);
+ 	nvkm_mask(device, 0x002a04, 0xbfffffff, 0xbfffffff);
+ }
+ 
++static void
++gk104_fifo_fini(struct nvkm_fifo *fifo)
++{
++	struct nvkm_device *device = fifo->engine.subdev.device;
++
++	gk104_clkgate_pspoon_disable(device->therm);
++}
++
+ void
+ gk104_fifo_init(struct nvkm_fifo *fifo)
+ {
+@@ -826,6 +837,7 @@
+ 	.runq_nr = gf100_fifo_runq_nr,
+ 	.runl_ctor = gk104_fifo_runl_ctor,
+ 	.init = gk104_fifo_init,
++	.fini = gk104_fifo_fini,
+ 	.init_pbdmas = gk104_fifo_init_pbdmas,
+ 	.intr = gk104_fifo_intr,
+ 	.intr_mmu_fault_unit = gf100_fifo_intr_mmu_fault_unit,

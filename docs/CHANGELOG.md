@@ -4,6 +4,21 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 
 ---
 
+## [3.2.0-rc2] - 2026-12-28
+
+### Kepler (GK104) Clock Gating, VBlank Memory Reclocking & DebugFS C-State Scaling (`0020`, `0052`, `0053`)
+*Credits: Based on Kepler patches and K3100M mmiotrace/power measurements contributed by `@Youssef3mk` in [Discussion #51](https://github.com/Twilight0/nouveau-dkms/discussions/51).*
+- **GK104 BLCG, SLCG & PSPOON clock gating (`0020-drm-nouveau-kepler-gk104-blcg-slcg.patch`)**:
+  - Adds NV390-derived GR/PXBAR SLCG, PMC/PBUS/PFIFO/UNK08B000 BLCG, and FIFO PSPOON clock-gating tables strictly scoped to `GK104` (`chipset == 0xe4`) behind upstream's opt-in `NvPmEnableGating=1`, with clean table teardown on disable/fini.
+- **Kepler flicker-free memory reclock + NVD0 host VBlank onset sync (`0053-drm-nouveau-kepler-gk104-vblank-reclock.patch`)**:
+  - Programs `0x62c000 = 0x0f0f0f00` on Kepler (`NV_E0`) during `gk104_ram_calc_sddr3/gddr5()` and adds host-side NVD0 VBlank onset alignment (`gk104_ram_wait_vblank()`) right before `ram_exec(fuc, true)` in `gk104_ram_prog()`, skipping muxless Optimus boards (`NOUVEAU_QUIRK_OPTIMUS_MUXLESS`) and using a tight 20-line approach window.
+- **Universal DebugFS `cstate` interface (`0052-drm-nouveau-clk-cstate-debugfs.patch`)**:
+  - Adds `/sys/kernel/debug/dri/*/cstate` (read/write `auto` or decimal cstate ID) for fine-grained core clock/voltage stepping within the active P-state on Kepler/Maxwell (`!list_empty(&pstate->list)`), paired with `nouveau-utils` `v2.9.0` (`CSTATE_AUTO`).
+  - Reworked for safety on top of `0010`/`0039`/`0043`: enforces `clk->allow_reclock` and rejects Fermi (`NV_C0`), serializes `nvkm_pstate_prog()` and `nvkm_clk_cstate()` via `cstate_mutex` + `cstate_lock`, avoids waking D3cold Optimus GPUs on reads (`pm_runtime_get_if_in_use()`), filters and enforces `NvBoost`/voltage limits, preserves raised voltage if `clk->func->prog()` fails, and resets to `auto` on P-state changes and suspend/resume.
+- **Verification**: All 41 modular patches apply with `--fuzz=0`, `nouveau.patch` matches `patches/series` byte-for-byte, `check-isolation` passes across `universal`/`fermi`/`kepler`/`maxwell1`, 12/12 `testing/test_fermi_golden.py` tests pass, and all 8 modified kernel objects compile with zero warnings (`LLVM=1`, Linux `6.18.68-x64v2-xanmod1`).
+
+---
+
 ## [3.2.0-rc1] - 2026-12-28
 
 ### Fermi GDDR5 VBIOS-Driven Memory Reclocking (`0051`)

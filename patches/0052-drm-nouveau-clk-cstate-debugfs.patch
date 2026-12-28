@@ -1,0 +1,650 @@
+# Universal: DebugFS cstate inspection and safe load-based core clock/voltage selection
+# Based on 0007_cstate_debugfs.patch by Youssef3mk; reworked with allow_reclock/Fermi gating,
+# cstate_mutex+cstate_lock serialization, runtime-PM read safety, boost filtering, and failed-prog voltage preservation.
+diff -ruN a/include/nvkm/subdev/clk.h b/include/nvkm/subdev/clk.h
+--- a/include/nvkm/subdev/clk.h	2026-12-28 04:08:01.083328738 +0200
++++ b/include/nvkm/subdev/clk.h	2026-12-28 04:14:35.234922591 +0200
+@@ -9,6 +9,7 @@
+ #define NVKM_CLK_CSTATE_DEFAULT -1 /* POSTed default */
+ #define NVKM_CLK_CSTATE_BASE    -2 /* pstate base */
+ #define NVKM_CLK_CSTATE_HIGHEST -3 /* highest possible */
++#define NVKM_CLK_CSTATE_AUTO    -4 /* automatic (highest allowed) */
+ 
+ enum nv_clk_src {
+ 	nv_clk_src_crystal,
+@@ -96,6 +97,10 @@
+ 	int pwrsrc;
+ 	int pstate; /* current */
+ 	struct nvkm_cstate *cstate; /* cstate applied for pstate */
++	int cstate_req; /* requested cstate id, or NVKM_CLK_CSTATE_AUTO */
++	u8  cstate_temp; /* temperature used when cstate was programmed */
++	struct mutex cstate_mutex; /* serializes pstate_prog & nvkm_clk_cstate */
++	spinlock_t cstate_lock; /* protects cstate snapshot for debugfs reads */
+ 	int ustate_ac; /* user-requested (-1 disabled, -2 perfmon) */
+ 	int ustate_dc; /* user-requested (-1 disabled, -2 perfmon) */
+ 	int astate; /* perfmon adjustment (base) */
+@@ -122,6 +127,8 @@
+ 
+ int nvkm_clk_read(struct nvkm_clk *, enum nv_clk_src);
+ int nvkm_clk_ustate(struct nvkm_clk *, int req, int pwr);
++int nvkm_clk_cstate(struct nvkm_clk *, int req);
++bool nvkm_clk_cstate_allowed(struct nvkm_clk *, struct nvkm_cstate *);
+ int nvkm_clk_astate(struct nvkm_clk *, int req, int rel, bool wait);
+ int nvkm_clk_dstate(struct nvkm_clk *, int req, int rel);
+ int nvkm_clk_tstate(struct nvkm_clk *, u8 temperature);
+diff -ruN a/nouveau_debugfs.c b/nouveau_debugfs.c
+--- a/nouveau_debugfs.c	2026-12-28 04:08:00.873350242 +0200
++++ b/nouveau_debugfs.c	2026-12-28 04:09:54.569401728 +0200
+@@ -33,6 +33,7 @@
+ #include <drm/ttm/ttm_resource.h>
+ #include <nvif/class.h>
+ #include <nvif/if0001.h>
++#include <subdev/volt.h>
+ #include "nouveau_debugfs.h"
+ #include "nouveau_drv.h"
+ 
+@@ -222,6 +223,169 @@
+ 	return single_open(file, nouveau_debugfs_pstate_get, inode->i_private);
+ }
+ 
++static struct nvkm_pstate *
++nouveau_debugfs_cstate_pstate(struct nvkm_clk *clk, int pstatei)
++{
++	struct nvkm_pstate *pstate;
++	int idx = 0;
++
++	if (!clk || pstatei < 0)
++		return NULL;
++
++	list_for_each_entry(pstate, &clk->states, head) {
++		if (idx++ == pstatei)
++			return pstate;
++	}
++
++	return NULL;
++}
++
++static u32
++nouveau_debugfs_cstate_core(struct nvkm_clk *clk, struct nvkm_cstate *cstate)
++{
++	const struct nvkm_domain *domain;
++
++	for (domain = clk->domains; domain->name != nv_clk_src_max; domain++) {
++		if (domain->mname && !strcmp(domain->mname, "core")) {
++			u32 freq = cstate->domain[domain->name];
++
++			return freq / (domain->mdiv ? domain->mdiv : 1000);
++		}
++	}
++
++	return cstate->domain[nv_clk_src_core] / 1000;
++}
++
++static int
++nouveau_debugfs_cstate_get(struct seq_file *m, void *data)
++{
++	struct drm_device *drm = m->private;
++	struct nouveau_drm *nouveau = nouveau_drm(drm);
++	struct nvkm_clk *clk = nvxx_clk(nouveau);
++	struct nvkm_pstate *pstate;
++	struct nvkm_cstate *cstate, *active_cstate;
++	struct nvkm_volt *volt;
++	unsigned long flags;
++	int rpm, pstatei, cstate_req;
++	u8 temp;
++
++	if (!clk)
++		return -ENODEV;
++
++	/* Never wake a runtime-suspended Optimus dGPU just to read cstate. */
++	rpm = pm_runtime_get_if_in_use(drm->dev);
++	if (rpm == 0) {
++		seq_puts(m, "mode: auto\npstate: none\n");
++		return 0;
++	}
++	if (rpm < 0 && rpm != -EINVAL && rpm != -EACCES)
++		return rpm;
++
++	spin_lock_irqsave(&clk->cstate_lock, flags);
++	pstatei = clk->pstate;
++	cstate_req = clk->cstate_req;
++	active_cstate = clk->cstate;
++	temp = clk->temp;
++	spin_unlock_irqrestore(&clk->cstate_lock, flags);
++
++	seq_printf(m, "mode: %s\n",
++		   cstate_req == NVKM_CLK_CSTATE_AUTO ? "auto" : "manual");
++	if (cstate_req != NVKM_CLK_CSTATE_AUTO)
++		seq_printf(m, "requested: %d\n", cstate_req);
++
++	pstate = nouveau_debugfs_cstate_pstate(clk, pstatei);
++	if (!pstate) {
++		seq_puts(m, "pstate: none\n");
++		goto out;
++	}
++
++	seq_printf(m, "pstate: %02x\n", pstate->pstate);
++	volt = nvxx_volt(nouveau);
++	list_for_each_entry(cstate, &pstate->list, head) {
++		int uv;
++
++		if (!nvkm_clk_cstate_allowed(clk, cstate))
++			continue;
++
++		uv = volt ? nvkm_volt_map(volt, cstate->voltage, temp) : -ENODEV;
++		seq_printf(m, "%s cstate %u: core %u MHz voltage ",
++			   cstate == active_cstate ? "*" : " ",
++			   cstate->id,
++			   nouveau_debugfs_cstate_core(clk, cstate));
++		if (uv >= 0)
++			seq_printf(m, "%d.%03d mV\n", uv / 1000, uv % 1000);
++		else
++			seq_puts(m, "unknown\n");
++	}
++
++out:
++	if (rpm > 0) {
++		pm_runtime_mark_last_busy(drm->dev);
++		pm_runtime_put_autosuspend(drm->dev);
++	}
++	return 0;
++}
++
++static ssize_t
++nouveau_debugfs_cstate_set(struct file *file, const char __user *ubuf,
++			   size_t len, loff_t *offp)
++{
++	struct seq_file *m = file->private_data;
++	struct drm_device *drm = m->private;
++	struct nouveau_drm *nouveau = nouveau_drm(drm);
++	struct nvkm_clk *clk = nvxx_clk(nouveau);
++	char buf[32] = {}, *cur;
++	long value;
++	int req, ret;
++
++	if (!clk)
++		return -ENODEV;
++
++	if (!clk->allow_reclock || clk->subdev.device->card_type == NV_C0)
++		return -EOPNOTSUPP;
++
++	if (!len || len >= sizeof(buf))
++		return -EINVAL;
++
++	if (copy_from_user(buf, ubuf, len))
++		return -EFAULT;
++
++	cur = strstrip(buf);
++	if (!*cur)
++		return -EINVAL;
++
++	if (!strcasecmp(cur, "auto")) {
++		req = NVKM_CLK_CSTATE_AUTO;
++	} else {
++		ret = kstrtol(cur, 10, &value);
++		if (ret)
++			return ret;
++		if (value < 0 || value > 255)
++			return -EINVAL;
++		req = value;
++	}
++
++	ret = pm_runtime_get_sync(drm->dev);
++	if (ret < 0 && ret != -EACCES) {
++		pm_runtime_put_autosuspend(drm->dev);
++		return ret;
++	}
++
++	ret = nvkm_clk_cstate(clk, req);
++	pm_runtime_mark_last_busy(drm->dev);
++	pm_runtime_put_autosuspend(drm->dev);
++	if (ret < 0)
++		return ret;
++
++	return len;
++}
++
++static int
++nouveau_debugfs_cstate_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, nouveau_debugfs_cstate_get, inode->i_private);
++}
++
+ static void
+ nouveau_debugfs_gpuva_regions(struct seq_file *m, struct nouveau_uvmm *uvmm)
+ {
+@@ -268,6 +432,14 @@
+ 	.release = single_release,
+ };
+ 
++static const struct file_operations nouveau_cstate_fops = {
++	.owner = THIS_MODULE,
++	.open = nouveau_debugfs_cstate_open,
++	.read = seq_read,
++	.write = nouveau_debugfs_cstate_set,
++	.release = single_release,
++};
++
+ static struct drm_info_list nouveau_debugfs_list[] = {
+ 	{ "vbios.rom",  nouveau_debugfs_vbios_image, 0, NULL },
+ 	{ "strap_peek", nouveau_debugfs_strap_peek, 0, NULL },
+@@ -280,6 +452,7 @@
+ 	const struct file_operations *fops;
+ } nouveau_debugfs_files[] = {
+ 	{"pstate", &nouveau_pstate_fops},
++	{"cstate", &nouveau_cstate_fops},
+ };
+ 
+ void
+diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
+--- a/nvkm/subdev/clk/base.c	2026-12-28 04:08:01.158629536 +0200
++++ b/nvkm/subdev/clk/base.c	2026-12-28 04:16:21.847518440 +0200
+@@ -79,7 +79,7 @@
+  *****************************************************************************/
+ static bool
+ nvkm_cstate_valid(struct nvkm_clk *clk, struct nvkm_cstate *cstate,
+-		  u32 max_volt, int temp)
++		  int max_volt, int temp)
+ {
+ 	const struct nvkm_domain *domain = clk->domains;
+ 	struct nvkm_volt *volt = clk->subdev.device->volt;
+@@ -104,6 +104,9 @@
+ 	if (!volt)
+ 		return true;
+ 
++	if (max_volt < 0)
++		return false;
++
+ 	if (nvkm_volt_host_pstate_scope(clk->subdev.device)) {
+ 		/* The governor can pick a boost cstate whose warm vmap value
+ 		 * sits above the fused limit while its minimum still fits.
+@@ -113,39 +116,67 @@
+ 		voltage = nvkm_volt_map_min(volt, cstate->voltage);
+ 		if (voltage < 0)
+ 			return false;
+-		return voltage <= min(max_volt, volt->max_uv);
++		return voltage <= min(max_volt, (int)volt->max_uv);
+ 	}
+ 
+ 	voltage = nvkm_volt_map(volt, cstate->voltage, temp);
+ 	if (voltage < 0)
+ 		return false;
+-	return voltage <= min(max_volt, volt->max_uv);
++	return voltage <= min(max_volt, (int)volt->max_uv);
++}
++
++static int
++nvkm_cstate_max_volt(struct nvkm_clk *clk, int temp)
++{
++	struct nvkm_volt *volt = clk->subdev.device->volt;
++	int max_volt, map;
++
++	if (!volt)
++		return 0;
++
++	max_volt = (int)volt->max_uv;
++	if (volt->max0_id != 0xff) {
++		map = nvkm_volt_map(volt, volt->max0_id, temp);
++		if (map < 0)
++			return map;
++		max_volt = min(max_volt, map);
++	}
++	if (volt->max1_id != 0xff) {
++		map = nvkm_volt_map(volt, volt->max1_id, temp);
++		if (map < 0)
++			return map;
++		max_volt = min(max_volt, map);
++	}
++	if (volt->max2_id != 0xff) {
++		map = nvkm_volt_map(volt, volt->max2_id, temp);
++		if (map < 0)
++			return map;
++		max_volt = min(max_volt, map);
++	}
++	return max_volt;
++}
++
++bool
++nvkm_clk_cstate_allowed(struct nvkm_clk *clk, struct nvkm_cstate *cstate)
++{
++	int max_volt;
++
++	if (!clk || !cstate)
++		return false;
++	max_volt = nvkm_cstate_max_volt(clk, clk->temp);
++	return nvkm_cstate_valid(clk, cstate, max_volt, clk->temp);
+ }
+ 
+ static struct nvkm_cstate *
+ nvkm_cstate_find_best(struct nvkm_clk *clk, struct nvkm_pstate *pstate,
+ 		      struct nvkm_cstate *cstate)
+ {
+-	struct nvkm_device *device = clk->subdev.device;
+-	struct nvkm_volt *volt = device->volt;
+ 	int max_volt;
+ 
+ 	if (!pstate || !cstate)
+ 		return NULL;
+ 
+-	if (!volt)
+-		return cstate;
+-
+-	max_volt = volt->max_uv;
+-	if (volt->max0_id != 0xff)
+-		max_volt = min(max_volt,
+-			       nvkm_volt_map(volt, volt->max0_id, clk->temp));
+-	if (volt->max1_id != 0xff)
+-		max_volt = min(max_volt,
+-			       nvkm_volt_map(volt, volt->max1_id, clk->temp));
+-	if (volt->max2_id != 0xff)
+-		max_volt = min(max_volt,
+-			       nvkm_volt_map(volt, volt->max2_id, clk->temp));
++	max_volt = nvkm_cstate_max_volt(clk, clk->temp);
+ 
+ 	list_for_each_entry_from_reverse(cstate, &pstate->list, head) {
+ 		if (nvkm_cstate_valid(clk, cstate, max_volt, clk->temp))
+@@ -404,7 +435,8 @@
+ 	struct nvkm_therm *therm = device->therm;
+ 	struct nvkm_volt *volt = device->volt;
+ 	struct nvkm_cstate *cstate;
+-	int ret;
++	unsigned long flags;
++	int ret, err;
+ 
+ 	if (!list_empty(&pstate->list)) {
+ 		cstate = nvkm_cstate_get(clk, pstate, cstatei);
+@@ -436,21 +468,134 @@
+ 	if (ret == 0) {
+ 		ret = clk->func->prog(clk);
+ 		clk->func->tidy(clk);
+-		if (ret == 0)
++		if (ret == 0) {
++			spin_lock_irqsave(&clk->cstate_lock, flags);
+ 			clk->cstate = cstate;
++			clk->cstate_temp = clk->temp;
++			spin_unlock_irqrestore(&clk->cstate_lock, flags);
++		}
++	}
++
++	/* Keep voltage raised if clock calculation or programming failed. */
++	if (ret)
++		volt = NULL;
++
++	if (volt) {
++		err = nvkm_volt_set_id(volt, cstate->voltage,
++				       pstate->base.voltage, clk->temp, -1);
++		if (err && err != -ENODEV)
++			nvkm_error(subdev, "failed to lower voltage: %d\n", err);
++	}
++
++	if (therm) {
++		err = nvkm_therm_cstate(therm, pstate->fanspeed, -1);
++		if (err && err != -ENODEV)
++			nvkm_error(subdev, "failed to lower fan speed: %d\n", err);
++	}
++
++	return ret;
++}
++
++static struct nvkm_cstate *
++nvkm_cstate_select(struct nvkm_clk *clk, struct nvkm_pstate *pstate,
++		   int cstatei, bool strict, int *ret)
++{
++	struct nvkm_cstate *cstate;
++	int max_volt;
++
++	*ret = 0;
++	if (!pstate) {
++		*ret = -EINVAL;
++		return NULL;
++	}
++
++	if (list_empty(&pstate->list)) {
++		if (strict) {
++			*ret = -EINVAL;
++			return NULL;
++		}
++		return &pstate->base;
++	}
++
++	cstate = nvkm_cstate_get(clk, pstate, cstatei);
++	if (!cstate) {
++		*ret = -EINVAL;
++		return NULL;
++	}
++
++	max_volt = nvkm_cstate_max_volt(clk, clk->temp);
++	if (strict) {
++		if (!nvkm_cstate_valid(clk, cstate, max_volt, clk->temp)) {
++			*ret = -EINVAL;
++			return NULL;
++		}
++		return cstate;
++	}
++
++	cstate = nvkm_cstate_find_best(clk, pstate, cstate);
++	if (!cstate)
++		*ret = -EINVAL;
++	return cstate;
++}
++
++static int
++nvkm_cstate_prog_selected(struct nvkm_clk *clk, struct nvkm_pstate *pstate,
++			  struct nvkm_cstate *cstate)
++{
++	struct nvkm_subdev *subdev = &clk->subdev;
++	struct nvkm_device *device = subdev->device;
++	struct nvkm_therm *therm = device->therm;
++	struct nvkm_volt *volt = device->volt;
++	unsigned long flags;
++	int ret, err;
++
++	if (!cstate)
++		return -EINVAL;
++
++	if (therm) {
++		ret = nvkm_therm_cstate(therm, pstate->fanspeed, +1);
++		if (ret && ret != -ENODEV) {
++			nvkm_error(subdev, "failed to raise fan speed: %d\n", ret);
++			return ret;
++		}
+ 	}
+ 
+ 	if (volt) {
+ 		ret = nvkm_volt_set_id(volt, cstate->voltage,
++				       pstate->base.voltage, clk->temp, +1);
++		if (ret && ret != -ENODEV) {
++			nvkm_error(subdev, "failed to raise voltage: %d\n", ret);
++			return ret;
++		}
++	}
++
++	ret = clk->func->calc(clk, cstate);
++	if (ret == 0) {
++		ret = clk->func->prog(clk);
++		clk->func->tidy(clk);
++		if (ret == 0) {
++			spin_lock_irqsave(&clk->cstate_lock, flags);
++			clk->cstate = cstate;
++			clk->cstate_temp = clk->temp;
++			spin_unlock_irqrestore(&clk->cstate_lock, flags);
++		}
++	}
++
++	/* Keep voltage raised if clock calculation or programming failed. */
++	if (ret)
++		volt = NULL;
++
++	if (volt) {
++		err = nvkm_volt_set_id(volt, cstate->voltage,
+ 				       pstate->base.voltage, clk->temp, -1);
+-		if (ret && ret != -ENODEV)
+-			nvkm_error(subdev, "failed to lower voltage: %d\n", ret);
++		if (err && err != -ENODEV)
++			nvkm_error(subdev, "failed to lower voltage: %d\n", err);
+ 	}
+ 
+ 	if (therm) {
+-		ret = nvkm_therm_cstate(therm, pstate->fanspeed, -1);
+-		if (ret && ret != -ENODEV)
+-			nvkm_error(subdev, "failed to lower fan speed: %d\n", ret);
++		err = nvkm_therm_cstate(therm, pstate->fanspeed, -1);
++		if (err && err != -ENODEV)
++			nvkm_error(subdev, "failed to lower fan speed: %d\n", err);
+ 	}
+ 
+ 	return ret;
+@@ -505,8 +650,25 @@
+ /******************************************************************************
+  * P-States
+  *****************************************************************************/
++static struct nvkm_pstate *
++nvkm_pstate_get(struct nvkm_clk *clk, int pstatei)
++{
++	struct nvkm_pstate *pstate;
++	int idx = 0;
++
++	if (pstatei < 0)
++		return NULL;
++
++	list_for_each_entry(pstate, &clk->states, head) {
++		if (idx++ == pstatei)
++			return pstate;
++	}
++
++	return NULL;
++}
++
+ static int
+-nvkm_pstate_prog(struct nvkm_clk *clk, int pstatei)
++nvkm_pstate_prog_locked(struct nvkm_clk *clk, int pstatei)
+ {
+ 	struct nvkm_subdev *subdev = &clk->subdev;
+ 	struct nvkm_fb *fb = subdev->device->fb;
+@@ -604,6 +766,23 @@
+ 	return nvkm_cstate_prog(clk, pstate, NVKM_CLK_CSTATE_HIGHEST);
+ }
+ 
++static int
++nvkm_pstate_prog(struct nvkm_clk *clk, int pstatei)
++{
++	unsigned long flags;
++	int ret;
++
++	mutex_lock(&clk->cstate_mutex);
++	spin_lock_irqsave(&clk->cstate_lock, flags);
++	clk->cstate_req = NVKM_CLK_CSTATE_AUTO;
++	clk->cstate = NULL;
++	clk->cstate_temp = 0xff;
++	spin_unlock_irqrestore(&clk->cstate_lock, flags);
++	ret = nvkm_pstate_prog_locked(clk, pstatei);
++	mutex_unlock(&clk->cstate_mutex);
++	return ret;
++}
++
+ static void
+ nvkm_pstate_work(struct work_struct *work)
+ {
+@@ -919,6 +1098,59 @@
+ }
+ 
+ int
++nvkm_clk_cstate(struct nvkm_clk *clk, int req)
++{
++	struct nvkm_pstate *pstate;
++	struct nvkm_cstate *cstate;
++	unsigned long flags;
++	int ret = 0;
++
++	if (!clk->allow_reclock || clk->subdev.device->card_type == NV_C0)
++		return -EOPNOTSUPP;
++
++	/* Finish any pending pstate work before serializing cstate programming. */
++	flush_work(&clk->work);
++
++	mutex_lock(&clk->cstate_mutex);
++
++	pstate = nvkm_pstate_get(clk, clk->pstate);
++	if (!pstate) {
++		ret = -ENODEV;
++		goto out;
++	}
++	if (list_empty(&pstate->list)) {
++		ret = -EOPNOTSUPP;
++		goto out;
++	}
++
++	if (req == NVKM_CLK_CSTATE_AUTO) {
++		cstate = nvkm_cstate_select(clk, pstate, NVKM_CLK_CSTATE_HIGHEST,
++					    false, &ret);
++	} else {
++		cstate = nvkm_cstate_select(clk, pstate, req, true, &ret);
++	}
++	if (!cstate) {
++		ret = ret ? ret : -EINVAL;
++		goto out;
++	}
++
++	spin_lock_irqsave(&clk->cstate_lock, flags);
++	clk->cstate_req = req;
++	spin_unlock_irqrestore(&clk->cstate_lock, flags);
++
++	if (cstate != clk->cstate || clk->cstate_temp != clk->temp) {
++		ret = nvkm_cstate_prog_selected(clk, pstate, cstate);
++		if (ret)
++			nvkm_error(&clk->subdev, "error setting cstate %d: %d\n",
++				   cstate->id, ret);
++	}
++
++out:
++	mutex_unlock(&clk->cstate_mutex);
++	return ret;
++}
++
++int
+ nvkm_clk_astate(struct nvkm_clk *clk, int req, int rel, bool wait)
+ {
+ 	if (!rel) clk->astate  = req;
+@@ -970,8 +1202,14 @@
+ nvkm_clk_fini(struct nvkm_subdev *subdev, enum nvkm_suspend_state suspend)
+ {
+ 	struct nvkm_clk *clk = nvkm_clk(subdev);
++	unsigned long flags;
++
+ 	flush_work(&clk->work);
++	spin_lock_irqsave(&clk->cstate_lock, flags);
++	clk->cstate_req = NVKM_CLK_CSTATE_AUTO;
+ 	clk->cstate = NULL;
++	clk->cstate_temp = 0xff;
++	spin_unlock_irqrestore(&clk->cstate_lock, flags);
+ 	if (clk->func->fini)
+ 		clk->func->fini(clk);
+ 	return 0;
+@@ -988,7 +1226,15 @@
+ 	memset(&clk->bstate, 0x00, sizeof(clk->bstate));
+ 	INIT_LIST_HEAD(&clk->bstate.list);
+ 	clk->bstate.pstate = 0xff;
+-	clk->cstate = NULL;
++	{
++		unsigned long flags;
++
++		spin_lock_irqsave(&clk->cstate_lock, flags);
++		clk->cstate_req = NVKM_CLK_CSTATE_AUTO;
++		clk->cstate = NULL;
++		clk->cstate_temp = 0xff;
++		spin_unlock_irqrestore(&clk->cstate_lock, flags);
++	}
+ 
+ 	while (clock->name != nv_clk_src_max) {
+ 		ret = nvkm_clk_read(clk, clock->name);
+@@ -1097,6 +1343,10 @@
+ 	INIT_WORK(&clk->work, nvkm_pstate_work);
+ 	init_waitqueue_head(&clk->wait);
+ 	atomic_set(&clk->waiting, 0);
++	clk->cstate_req = NVKM_CLK_CSTATE_AUTO;
++	clk->cstate_temp = 0xff;
++	mutex_init(&clk->cstate_mutex);
++	spin_lock_init(&clk->cstate_lock);
+ 
+ 	/* If no pstates are provided, try and fetch them from the BIOS */
+ 	if (!func->pstates) {

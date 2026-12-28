@@ -8824,6 +8824,535 @@ diff -ruN -x '*.rej' -x '*.orig' a/nvkm/subdev/fb/sddr3.c b/nvkm/subdev/fb/sddr3
  	for (i = 0; i < ARRAY_SIZE(tags); i++, vid >>= 1) {
  		if (volt->vid_mask & (1 << i)) {
  			int ret = nvkm_gpio_set(gpio, 0, tags[i], 0xff, vid & 1);
+diff --git a/nvkm/engine/gr/gk104.c b/nvkm/engine/gr/gk104.c
+--- a/nvkm/engine/gr/gk104.c
++++ b/nvkm/engine/gr/gk104.c
+@@ -353,6 +353,125 @@
+ 	{}
+ };
+ 
++/*
++ * SLCG tables from NV390 group 13 (DAT_00d0c9c0, _nv018993rm).
++ * Consecutive register pairs are listed as separate entries because
++ * gf100_clkgate_init() advances by 8 bytes per counted register.
++ */
++static const struct nvkm_therm_clkgate_init
++gk104_clkgate_slcg_init_gr_0[] = {
++	{ 0x4041f8, 1, 0x10a40000 },
++	{ 0x4041fc, 1, 0xff053977 },
++	{ 0x409898, 1, 0x10140000 },
++	{ 0x40989c, 1, 0xff00000a },
++	{ 0x4078c8, 1, 0x10a40000 },
++	{ 0x4078cc, 1, 0xff053977 },
++	{ 0x406008, 1, 0x10a48800 },
++	{ 0x40600c, 1, 0xff053977 },
++	{ 0x405868, 1, 0x10a40000 },
++	{ 0x40586c, 1, 0xff053977 },
++	{ 0x405914, 1, 0x10a40000 },
++	{ 0x405924, 1, 0xff053977 },
++	{ 0x408048, 1, 0x10a48800 },
++	{ 0x40804c, 1, 0xff053977 },
++	{ 0x407008, 1, 0x10140000 },
++	{ 0x40700c, 1, 0xff00000a },
++	{ 0x405bf8, 1, 0x10a40000 },
++	{ 0x405bfc, 1, 0xff053977 },
++	{ 0x41a898, 1, 0x10140000 },
++	{ 0x41a89c, 1, 0xff00000a },
++	{ 0x418510, 1, 0x10a40000 },
++	{ 0x418514, 1, 0xff053977 },
++	{ 0x418610, 1, 0x10a40000 },
++	{ 0x418614, 1, 0xff053977 },
++	{ 0x418690, 1, 0x10a40000 },
++	{ 0x418694, 1, 0xff053977 },
++	{ 0x418720, 1, 0x10a40000 },
++	{ 0x418724, 1, 0xff053977 },
++	{ 0x418840, 1, 0x10a4a000 },
++	{ 0x418844, 1, 0xff053977 },
++	{ 0x418bc4, 1, 0x10a40000 },
++	{ 0x418bc8, 1, 0xff053977 },
++	{ 0x418978, 1, 0x10a49800 },
++	{ 0x41897c, 1, 0xff053977 },
++	{ 0x418c78, 1, 0x10a48800 },
++	{ 0x418c7c, 1, 0xff053977 },
++	{ 0x418cf8, 1, 0x10a40000 },
++	{ 0x418cfc, 1, 0xff053977 },
++	{ 0x418d78, 1, 0x10a40000 },
++	{ 0x418d7c, 1, 0xff053977 },
++	{ 0x418f14, 1, 0x10a40000 },
++	{ 0x418f18, 1, 0xff053977 },
++	{ 0x418e14, 1, 0x10a40000 },
++	{ 0x418e18, 1, 0xff053977 },
++	{ 0x419030, 1, 0x10a4a800 },
++	{ 0x419050, 1, 0xff053977 },
++	{ 0x4188a0, 1, 0x10a09000 },
++	{ 0x4188bc, 1, 0xff053977 },
++	{ 0x419a88, 1, 0x10a40000 },
++	{ 0x419a8c, 1, 0xff053977 },
++	{ 0x419a90, 1, 0x10a40000 },
++	{ 0x419a94, 1, 0xff053977 },
++	{ 0x419a98, 1, 0x10a40000 },
++	{ 0x419a9c, 1, 0xff053977 },
++	{ 0x419aa0, 1, 0x10a40000 },
++	{ 0x419aa4, 1, 0xff053977 },
++	{ 0x419ad4, 1, 0x10a40000 },
++	{ 0x419ad8, 1, 0xff053977 },
++	{ 0x419870, 1, 0x10a4d000 },
++	{ 0x419874, 1, 0xff053977 },
++	{ 0x419ce4, 1, 0x10a40000 },
++	{ 0x419cf0, 1, 0xff053977 },
++	{ 0x419c78, 1, 0x10a40000 },
++	{ 0x419c7c, 1, 0xff053977 },
++	{ 0x419fa0, 1, 0x10a40000 },
++	{ 0x419fa4, 1, 0xff053977 },
++	{ 0x419fa8, 1, 0x10a40000 },
++	{ 0x419fac, 1, 0xff053977 },
++	{ 0x419fb0, 1, 0x10a40000 },
++	{ 0x419fb4, 1, 0xff053977 },
++	{ 0x419fb8, 1, 0x10a40000 },
++	{ 0x419fbc, 1, 0xff053977 },
++	{ 0x41be30, 1, 0x10a4b000 },
++	{ 0x41be34, 1, 0xff053977 },
++	{ 0x41bff0, 1, 0x10747c00 },
++	{ 0x41bff4, 1, 0xff00000a },
++	{ 0x41bed8, 1, 0x1024b000 },
++	{ 0x41bee0, 1, 0xff00000a },
++	{ 0x408820, 1, 0x10a40000 },
++	{ 0x408824, 1, 0xff053977 },
++	{ 0x408828, 1, 0x10a40000 },
++	{ 0x40882c, 1, 0xff053977 },
++	{ 0x408ac0, 1, 0x10a4e800 },
++	{ 0x408ac4, 1, 0xff053977 },
++	{ 0x408ac8, 1, 0x10a4e800 },
++	{ 0x408acc, 1, 0xff053977 },
++	{ 0x408ad0, 1, 0x10a4e800 },
++	{ 0x408ad4, 1, 0xff053977 },
++	{ 0x408ad8, 1, 0x10a4e800 },
++	{ 0x408adc, 1, 0xff053977 },
++	{ 0x408ae0, 1, 0x10a4e800 },
++	{ 0x408ae4, 1, 0xff053977 },
++	{ 0x408ae8, 1, 0x10a4e800 },
++	{ 0x408aec, 1, 0xff053977 },
++	{ 0x4089c0, 1, 0x10a4f000 },
++	{ 0x4089c4, 1, 0xff053977 },
++	{ 0x4089c8, 1, 0x10a4f000 },
++	{ 0x4089cc, 1, 0xff053977 },
++	{ 0x4089d0, 1, 0x10a4f000 },
++	{ 0x4089d4, 1, 0xff053977 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gk104_clkgate_slcg_init_pxbar_0[] = {
++	{ 0x13c810, 1, 0x10a40000 },
++	{ 0x13c814, 1, 0xff053977 },
++	{ 0x13cbe8, 1, 0x10a40000 },
++	{ 0x13cbec, 1, 0xff053977 },
++	{}
++};
++
+ static const struct nvkm_therm_clkgate_pack
+ gk104_clkgate_pack[] = {
+ 	{ gk104_clkgate_blcg_init_main_0 },
+@@ -383,6 +502,38 @@
+ 	{}
+ };
+ 
++const struct nvkm_therm_clkgate_pack
++gk104_clkgate_pack_full[] = {
++	{ gk104_clkgate_blcg_init_main_0 },
++	{ gk104_clkgate_blcg_init_rstr2d_0 },
++	{ gk104_clkgate_blcg_init_unk_0 },
++	{ gk104_clkgate_blcg_init_gcc_0 },
++	{ gk104_clkgate_blcg_init_sked_0 },
++	{ gk104_clkgate_blcg_init_unk_1 },
++	{ gk104_clkgate_blcg_init_gpc_ctxctl_0 },
++	{ gk104_clkgate_blcg_init_gpc_unk_0 },
++	{ gk104_clkgate_blcg_init_gpc_esetup_0 },
++	{ gk104_clkgate_blcg_init_gpc_tpbus_0 },
++	{ gk104_clkgate_blcg_init_gpc_zcull_0 },
++	{ gk104_clkgate_blcg_init_gpc_tpconf_0 },
++	{ gk104_clkgate_blcg_init_gpc_unk_1 },
++	{ gk104_clkgate_blcg_init_gpc_gcc_0 },
++	{ gk104_clkgate_blcg_init_gpc_ffb_0 },
++	{ gk104_clkgate_blcg_init_gpc_tex_0 },
++	{ gk104_clkgate_blcg_init_gpc_poly_0 },
++	{ gk104_clkgate_blcg_init_gpc_l1c_0 },
++	{ gk104_clkgate_blcg_init_gpc_unk_2 },
++	{ gk104_clkgate_blcg_init_gpc_mp_0 },
++	{ gk104_clkgate_blcg_init_gpc_ppc_0 },
++	{ gk104_clkgate_blcg_init_rop_zrop_0 },
++	{ gk104_clkgate_blcg_init_rop_0 },
++	{ gk104_clkgate_blcg_init_rop_crop_0 },
++	{ gk104_clkgate_blcg_init_pxbar_0 },
++	{ gk104_clkgate_slcg_init_gr_0 },
++	{ gk104_clkgate_slcg_init_pxbar_0 },
++	{}
++};
++
+ /*******************************************************************************
+  * PGRAPH engine/subdev functions
+  ******************************************************************************/
+@@ -492,6 +643,45 @@
+ 	}
+ };
+ 
++static const struct gf100_gr_func
++gk104_gr_full = {
++	.oneinit_tiles = gf100_gr_oneinit_tiles,
++	.oneinit_sm_id = gf100_gr_oneinit_sm_id,
++	.init = gf100_gr_init,
++	.init_gpc_mmu = gf100_gr_init_gpc_mmu,
++	.init_vsc_stream_master = gk104_gr_init_vsc_stream_master,
++	.init_zcull = gf117_gr_init_zcull,
++	.init_num_active_ltcs = gf100_gr_init_num_active_ltcs,
++	.init_rop_active_fbps = gk104_gr_init_rop_active_fbps,
++	.init_fecs_exceptions = gk104_gr_init_fecs_exceptions,
++	.init_sked_hww_esr = gk104_gr_init_sked_hww_esr,
++	.init_419cc0 = gf100_gr_init_419cc0,
++	.init_419eb4 = gf100_gr_init_419eb4,
++	.init_ppc_exceptions = gk104_gr_init_ppc_exceptions,
++	.init_tex_hww_esr = gf100_gr_init_tex_hww_esr,
++	.init_shader_exceptions = gf100_gr_init_shader_exceptions,
++	.init_rop_exceptions = gf100_gr_init_rop_exceptions,
++	.init_exception2 = gf100_gr_init_exception2,
++	.init_400054 = gf100_gr_init_400054,
++	.trap_mp = gf100_gr_trap_mp,
++	.mmio = gk104_gr_pack_mmio,
++	.fecs.ucode = &gk104_gr_fecs_ucode,
++	.fecs.reset = gf100_gr_fecs_reset,
++	.gpccs.ucode = &gk104_gr_gpccs_ucode,
++	.rops = gf100_gr_rops,
++	.ppc_nr = 1,
++	.grctx = &gk104_grctx,
++	.clkgate_pack = gk104_clkgate_pack_full,
++	.zbc = &gf100_gr_zbc,
++	.sclass = {
++		{ -1, -1, FERMI_TWOD_A },
++		{ -1, -1, KEPLER_INLINE_TO_MEMORY_A },
++		{ -1, -1, KEPLER_A, &gf100_fermi },
++		{ -1, -1, KEPLER_COMPUTE_A },
++		{}
++	}
++};
++
+ static const struct gf100_gr_fwif
+ gk104_gr_fwif[] = {
+ 	{ -1, gf100_gr_load, &gk104_gr },
+@@ -499,8 +689,17 @@
+ 	{}
+ };
+ 
++static const struct gf100_gr_fwif
++gk104_gr_full_fwif[] = {
++	{ -1, gf100_gr_load, &gk104_gr_full },
++	{ -1, gf100_gr_nofw, &gk104_gr_full },
++	{}
++};
++
+ int
+ gk104_gr_new(struct nvkm_device *device, enum nvkm_subdev_type type, int inst, struct nvkm_gr **pgr)
+ {
++	if (device->chipset == 0xe4)
++		return gf100_gr_new_(gk104_gr_full_fwif, device, type, inst, pgr);
+ 	return gf100_gr_new_(gk104_gr_fwif, device, type, inst, pgr);
+ }
+diff --git a/nvkm/engine/gr/gk104.h b/nvkm/engine/gr/gk104.h
+--- a/nvkm/engine/gr/gk104.h
++++ b/nvkm/engine/gr/gk104.h
+@@ -51,5 +51,6 @@
+ extern const struct nvkm_therm_clkgate_init gk104_clkgate_blcg_init_rop_0[];
+ extern const struct nvkm_therm_clkgate_init gk104_clkgate_blcg_init_rop_crop_0[];
+ extern const struct nvkm_therm_clkgate_init gk104_clkgate_blcg_init_pxbar_0[];
++extern const struct nvkm_therm_clkgate_pack gk104_clkgate_pack_full[];
+ 
+ #endif
+diff --git a/nvkm/subdev/fb/gk104.c b/nvkm/subdev/fb/gk104.c
+--- a/nvkm/subdev/fb/gk104.c
++++ b/nvkm/subdev/fb/gk104.c
+@@ -61,7 +61,7 @@
+ 	{}
+ };
+ 
+-static const struct nvkm_therm_clkgate_pack
++const struct nvkm_therm_clkgate_pack
+ gk104_fb_clkgate_pack[] = {
+ 	{ gk104_fb_clkgate_blcg_init_unk_0 },
+ 	{ gk104_fb_clkgate_blcg_init_vm_0 },
+diff --git a/nvkm/subdev/fb/gk104.h b/nvkm/subdev/fb/gk104.h
+--- a/nvkm/subdev/fb/gk104.h
++++ b/nvkm/subdev/fb/gk104.h
+@@ -31,5 +31,6 @@
+ extern const struct nvkm_therm_clkgate_init gk104_fb_clkgate_blcg_init_vm_0[];
+ extern const struct nvkm_therm_clkgate_init gk104_fb_clkgate_blcg_init_main_0[];
+ extern const struct nvkm_therm_clkgate_init gk104_fb_clkgate_blcg_init_bcast_0[];
++extern const struct nvkm_therm_clkgate_pack gk104_fb_clkgate_pack[];
+ 
+ #endif
+diff --git a/nvkm/subdev/therm/gk104.c b/nvkm/subdev/therm/gk104.c
+--- a/nvkm/subdev/therm/gk104.c
++++ b/nvkm/subdev/therm/gk104.c
+@@ -25,6 +25,125 @@
+ 
+ #include "priv.h"
+ #include "gk104.h"
++#include "../fb/gk104.h"
++#include "../../engine/gr/gk104.h"
++
++/*
++ * NV390 BLCG group 10 (DAT_00d0bfa0, _nv018843rm, descriptors 0x000000 PMC,
++ * 0x001000 PBUS, 0x002000 PFIFO, 0x08b000 UNK08B000) tables for blocks not
++ * owned by GR or FB. Order follows the GK104 mmiotrace.
++ *
++ * The 0x040000 PSPOON descriptor is programmed separately from FIFO init,
++ * because its registers can only be accessed once the PBDMAs are enabled
++ * through 0x000204.
++ */
++static const struct nvkm_therm_clkgate_init
++gk104_therm_clkgate_blcg_init_pmc_0[] = {
++	{ 0x0884e8, 1, 0x00000044 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gk104_therm_clkgate_blcg_init_unk08b000_0[] = {
++	{ 0x08e000, 1, 0x00004142 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gk104_therm_clkgate_blcg_init_pbus_0[] = {
++	{ 0x001c00, 1, 0x00000042 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_init
++gk104_therm_clkgate_blcg_init_pfifo_0[] = {
++	{ 0x0026a0, 1, 0x0000c242 },
++	{ 0x0026a4, 1, 0x0000c242 },
++	{}
++};
++
++static const struct nvkm_therm_clkgate_pack
++gk104_therm_clkgate_pack[] = {
++	{ gk104_therm_clkgate_blcg_init_pmc_0 },
++	{ gk104_therm_clkgate_blcg_init_unk08b000_0 },
++	{ gk104_therm_clkgate_blcg_init_pbus_0 },
++	{ gk104_therm_clkgate_blcg_init_pfifo_0 },
++	{}
++};
++
++static bool
++gk104_clkgate_engine_present(struct nvkm_device *dev,
++			     const struct gk104_clkgate_engine_info *info)
++{
++	int type = info->type;
++
++	/* GK104 with NVENC support exposes NVENC where the table says MSENC. */
++	if (dev->chipset == 0xe4 && type == NVKM_ENGINE_MSENC)
++		type = NVKM_ENGINE_NVENC;
++	return nvkm_device_subdev(dev, type, info->inst) != NULL;
++}
++
++static void
++gk104_clkgate_clear_pack(struct nvkm_device *dev,
++			 const struct nvkm_therm_clkgate_pack *pack)
++{
++	const struct nvkm_therm_clkgate_init *init;
++	u32 addr, next;
++
++	for (; pack && pack->init; pack++) {
++		for (init = pack->init; init && init->count; init++) {
++			next = init->addr + init->count * 8;
++			for (addr = init->addr; addr < next; addr += 8)
++				nvkm_wr32(dev, addr, 0);
++		}
++	}
++}
++
++void
++gk104_clkgate_pspoon_enable(struct nvkm_therm *base, u32 mask)
++{
++	struct gk104_therm *therm;
++	struct nvkm_device *dev;
++	u32 bits = mask & 0x7;
++	int i;
++
++	if (!base || base->subdev.device->chipset != 0xe4 ||
++	    !base->clkgating_enabled || !bits)
++		return;
++
++	therm = gk104_therm(base);
++	dev = base->subdev.device;
++
++	for (i = 0; i < 3; i++) {
++		if (bits & BIT(i))
++			nvkm_wr32(dev, 0x040130 + i * 0x2000, 0x0000c242);
++	}
++	therm->pspoon_mask |= bits;
++}
++
++void
++gk104_clkgate_pspoon_disable(struct nvkm_therm *base)
++{
++	struct gk104_therm *therm;
++	struct nvkm_device *dev;
++	u32 bits;
++	int i;
++
++	if (!base || base->subdev.device->chipset != 0xe4)
++		return;
++
++	therm = gk104_therm(base);
++	dev = base->subdev.device;
++	bits = therm->pspoon_mask;
++	if (!bits)
++		return;
++
++	for (i = 0; i < 3; i++) {
++		if (bits & BIT(i))
++			nvkm_wr32(dev, 0x040130 + i * 0x2000, 0);
++	}
++	therm->pspoon_mask = 0;
++}
+ 
+ void
+ gk104_clkgate_enable(struct nvkm_therm *base)
+@@ -34,9 +153,13 @@
+ 	const struct gk104_clkgate_engine_info *order = therm->clkgate_order;
+ 	int i;
+ 
++	/* Program remaining GK104 BLCG tables before enabling clockgating. */
++	if (dev->chipset == 0xe4)
++		nvkm_therm_clkgate_init(&therm->base, gk104_therm_clkgate_pack);
++
+ 	/* Program ENG_MANT, ENG_FILTER */
+ 	for (i = 0; order[i].type != NVKM_SUBDEV_NR; i++) {
+-		if (!nvkm_device_subdev(dev, order[i].type, order[i].inst))
++		if (!gk104_clkgate_engine_present(dev, &order[i]))
+ 			continue;
+ 
+ 		nvkm_mask(dev, 0x20200 + order[i].offset, 0xff00, 0x4500);
+@@ -48,11 +171,13 @@
+ 
+ 	/* Enable clockgating (ENG_CLK = RUN->AUTO) */
+ 	for (i = 0; order[i].type != NVKM_SUBDEV_NR; i++) {
+-		if (!nvkm_device_subdev(dev, order[i].type, order[i].inst))
++		if (!gk104_clkgate_engine_present(dev, &order[i]))
+ 			continue;
+ 
+ 		nvkm_mask(dev, 0x20200 + order[i].offset, 0x00ff, 0x0045);
+ 	}
++
++	therm->clkgate_active = true;
+ }
+ 
+ void
+@@ -65,11 +190,23 @@
+ 
+ 	/* ENG_CLK = AUTO->RUN, ENG_PWR = RUN->AUTO */
+ 	for (i = 0; order[i].type != NVKM_SUBDEV_NR; i++) {
+-		if (!nvkm_device_subdev(dev, order[i].type, order[i].inst))
++		if (!gk104_clkgate_engine_present(dev, &order[i]))
+ 			continue;
+ 
+ 		nvkm_mask(dev, 0x20200 + order[i].offset, 0xff, 0x54);
+ 	}
++
++	/*
++	 * Clear programmed BLCG and SLCG register tables. BLCG clearing matches
++	 * NV390 _nv018797rm(); SLCG zero writes match the disabled path of
++	 * NV390 _nv019140rm().
++	 */
++	if (dev->chipset == 0xe4 && therm->clkgate_active) {
++		gk104_clkgate_clear_pack(dev, gk104_therm_clkgate_pack);
++		gk104_clkgate_clear_pack(dev, gk104_fb_clkgate_pack);
++		gk104_clkgate_clear_pack(dev, gk104_clkgate_pack_full);
++		therm->clkgate_active = false;
++	}
+ }
+ 
+ const struct gk104_clkgate_engine_info gk104_clkgate_engine_info[] = {
+diff --git a/nvkm/subdev/therm/gk104.h b/nvkm/subdev/therm/gk104.h
+--- a/nvkm/subdev/therm/gk104.h
++++ b/nvkm/subdev/therm/gk104.h
+@@ -41,9 +41,14 @@
+ 
+ 	const struct gk104_clkgate_engine_info *clkgate_order;
+ 	const struct gf100_idle_filter *idle_filter;
++	bool clkgate_active;
++	u32 pspoon_mask;
+ };
+ 
+ extern const struct gk104_clkgate_engine_info gk104_clkgate_engine_info[];
+ extern const struct gf100_idle_filter gk104_idle_filter;
+ 
++void gk104_clkgate_pspoon_enable(struct nvkm_therm *, u32 mask);
++void gk104_clkgate_pspoon_disable(struct nvkm_therm *);
++
+ #endif
+diff --git a/nvkm/engine/fifo/priv.h b/nvkm/engine/fifo/priv.h
+--- a/nvkm/engine/fifo/priv.h
++++ b/nvkm/engine/fifo/priv.h
+@@ -22,6 +22,7 @@
+ 	int (*runl_ctor)(struct nvkm_fifo *);
+ 
+ 	void (*init)(struct nvkm_fifo *);
++	void (*fini)(struct nvkm_fifo *);
+ 	void (*init_pbdmas)(struct nvkm_fifo *, u32 mask);
+ 
+ 	irqreturn_t (*intr)(struct nvkm_inth *);
+diff --git a/nvkm/engine/fifo/base.c b/nvkm/engine/fifo/base.c
+--- a/nvkm/engine/fifo/base.c
++++ b/nvkm/engine/fifo/base.c
+@@ -132,6 +132,9 @@
+ 	nvkm_runl_foreach(runl, fifo)
+ 		nvkm_runl_fini(runl);
+ 
++	if (fifo->func->fini)
++		fifo->func->fini(fifo);
++
+ 	return 0;
+ }
+ 
+diff --git a/nvkm/engine/fifo/gk104.c b/nvkm/engine/fifo/gk104.c
+--- a/nvkm/engine/fifo/gk104.c
++++ b/nvkm/engine/fifo/gk104.c
+@@ -33,6 +33,8 @@
+ #include <subdev/mmu.h>
+ #include <subdev/top.h>
+ 
++#include "../../subdev/therm/gk104.h"
++
+ #include <nvif/class.h>
+ #include <nvif/if900d.h>
+ 
+@@ -752,9 +754,18 @@
+ 	struct nvkm_device *device = fifo->engine.subdev.device;
+ 
+ 	nvkm_wr32(device, 0x000204, mask);
++	gk104_clkgate_pspoon_enable(device->therm, mask);
+ 	nvkm_mask(device, 0x002a04, 0xbfffffff, 0xbfffffff);
+ }
+ 
++static void
++gk104_fifo_fini(struct nvkm_fifo *fifo)
++{
++	struct nvkm_device *device = fifo->engine.subdev.device;
++
++	gk104_clkgate_pspoon_disable(device->therm);
++}
++
+ void
+ gk104_fifo_init(struct nvkm_fifo *fifo)
+ {
+@@ -826,6 +837,7 @@
+ 	.runq_nr = gf100_fifo_runq_nr,
+ 	.runl_ctor = gk104_fifo_runl_ctor,
+ 	.init = gk104_fifo_init,
++	.fini = gk104_fifo_fini,
+ 	.init_pbdmas = gk104_fifo_init_pbdmas,
+ 	.intr = gk104_fifo_intr,
+ 	.intr_mmu_fault_unit = gf100_fifo_intr_mmu_fault_unit,
 --- a/nvkm/subdev/therm/gm107.c	2026-06-12 03:33:26.000000000 +0530
 +++ b/nvkm/subdev/therm/gm107.c	2026-12-09 19:39:40.973836204 +0530
 @@ -23,6 +23,8 @@
@@ -17468,4 +17997,806 @@ diff -ruN a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ramgf100.c
 +
  	return 0;
  }
+ 
+diff -ruN a/include/nvkm/subdev/clk.h b/include/nvkm/subdev/clk.h
+--- a/include/nvkm/subdev/clk.h	2026-12-28 04:08:01.083328738 +0200
++++ b/include/nvkm/subdev/clk.h	2026-12-28 04:14:35.234922591 +0200
+@@ -9,6 +9,7 @@
+ #define NVKM_CLK_CSTATE_DEFAULT -1 /* POSTed default */
+ #define NVKM_CLK_CSTATE_BASE    -2 /* pstate base */
+ #define NVKM_CLK_CSTATE_HIGHEST -3 /* highest possible */
++#define NVKM_CLK_CSTATE_AUTO    -4 /* automatic (highest allowed) */
+ 
+ enum nv_clk_src {
+ 	nv_clk_src_crystal,
+@@ -96,6 +97,10 @@
+ 	int pwrsrc;
+ 	int pstate; /* current */
+ 	struct nvkm_cstate *cstate; /* cstate applied for pstate */
++	int cstate_req; /* requested cstate id, or NVKM_CLK_CSTATE_AUTO */
++	u8  cstate_temp; /* temperature used when cstate was programmed */
++	struct mutex cstate_mutex; /* serializes pstate_prog & nvkm_clk_cstate */
++	spinlock_t cstate_lock; /* protects cstate snapshot for debugfs reads */
+ 	int ustate_ac; /* user-requested (-1 disabled, -2 perfmon) */
+ 	int ustate_dc; /* user-requested (-1 disabled, -2 perfmon) */
+ 	int astate; /* perfmon adjustment (base) */
+@@ -122,6 +127,8 @@
+ 
+ int nvkm_clk_read(struct nvkm_clk *, enum nv_clk_src);
+ int nvkm_clk_ustate(struct nvkm_clk *, int req, int pwr);
++int nvkm_clk_cstate(struct nvkm_clk *, int req);
++bool nvkm_clk_cstate_allowed(struct nvkm_clk *, struct nvkm_cstate *);
+ int nvkm_clk_astate(struct nvkm_clk *, int req, int rel, bool wait);
+ int nvkm_clk_dstate(struct nvkm_clk *, int req, int rel);
+ int nvkm_clk_tstate(struct nvkm_clk *, u8 temperature);
+diff -ruN a/nouveau_debugfs.c b/nouveau_debugfs.c
+--- a/nouveau_debugfs.c	2026-12-28 04:08:00.873350242 +0200
++++ b/nouveau_debugfs.c	2026-12-28 04:09:54.569401728 +0200
+@@ -33,6 +33,7 @@
+ #include <drm/ttm/ttm_resource.h>
+ #include <nvif/class.h>
+ #include <nvif/if0001.h>
++#include <subdev/volt.h>
+ #include "nouveau_debugfs.h"
+ #include "nouveau_drv.h"
+ 
+@@ -222,6 +223,169 @@
+ 	return single_open(file, nouveau_debugfs_pstate_get, inode->i_private);
+ }
+ 
++static struct nvkm_pstate *
++nouveau_debugfs_cstate_pstate(struct nvkm_clk *clk, int pstatei)
++{
++	struct nvkm_pstate *pstate;
++	int idx = 0;
++
++	if (!clk || pstatei < 0)
++		return NULL;
++
++	list_for_each_entry(pstate, &clk->states, head) {
++		if (idx++ == pstatei)
++			return pstate;
++	}
++
++	return NULL;
++}
++
++static u32
++nouveau_debugfs_cstate_core(struct nvkm_clk *clk, struct nvkm_cstate *cstate)
++{
++	const struct nvkm_domain *domain;
++
++	for (domain = clk->domains; domain->name != nv_clk_src_max; domain++) {
++		if (domain->mname && !strcmp(domain->mname, "core")) {
++			u32 freq = cstate->domain[domain->name];
++
++			return freq / (domain->mdiv ? domain->mdiv : 1000);
++		}
++	}
++
++	return cstate->domain[nv_clk_src_core] / 1000;
++}
++
++static int
++nouveau_debugfs_cstate_get(struct seq_file *m, void *data)
++{
++	struct drm_device *drm = m->private;
++	struct nouveau_drm *nouveau = nouveau_drm(drm);
++	struct nvkm_clk *clk = nvxx_clk(nouveau);
++	struct nvkm_pstate *pstate;
++	struct nvkm_cstate *cstate, *active_cstate;
++	struct nvkm_volt *volt;
++	unsigned long flags;
++	int rpm, pstatei, cstate_req;
++	u8 temp;
++
++	if (!clk)
++		return -ENODEV;
++
++	/* Never wake a runtime-suspended Optimus dGPU just to read cstate. */
++	rpm = pm_runtime_get_if_in_use(drm->dev);
++	if (rpm == 0) {
++		seq_puts(m, "mode: auto\npstate: none\n");
++		return 0;
++	}
++	if (rpm < 0 && rpm != -EINVAL && rpm != -EACCES)
++		return rpm;
++
++	spin_lock_irqsave(&clk->cstate_lock, flags);
++	pstatei = clk->pstate;
++	cstate_req = clk->cstate_req;
++	active_cstate = clk->cstate;
++	temp = clk->temp;
++	spin_unlock_irqrestore(&clk->cstate_lock, flags);
++
++	seq_printf(m, "mode: %s\n",
++		   cstate_req == NVKM_CLK_CSTATE_AUTO ? "auto" : "manual");
++	if (cstate_req != NVKM_CLK_CSTATE_AUTO)
++		seq_printf(m, "requested: %d\n", cstate_req);
++
++	pstate = nouveau_debugfs_cstate_pstate(clk, pstatei);
++	if (!pstate) {
++		seq_puts(m, "pstate: none\n");
++		goto out;
++	}
++
++	seq_printf(m, "pstate: %02x\n", pstate->pstate);
++	volt = nvxx_volt(nouveau);
++	list_for_each_entry(cstate, &pstate->list, head) {
++		int uv;
++
++		if (!nvkm_clk_cstate_allowed(clk, cstate))
++			continue;
++
++		uv = volt ? nvkm_volt_map(volt, cstate->voltage, temp) : -ENODEV;
++		seq_printf(m, "%s cstate %u: core %u MHz voltage ",
++			   cstate == active_cstate ? "*" : " ",
++			   cstate->id,
++			   nouveau_debugfs_cstate_core(clk, cstate));
++		if (uv >= 0)
++			seq_printf(m, "%d.%03d mV\n", uv / 1000, uv % 1000);
++		else
++			seq_puts(m, "unknown\n");
++	}
++
++out:
++	if (rpm > 0) {
++		pm_runtime_mark_last_busy(drm->dev);
++		pm_runtime_put_autosuspend(drm->dev);
++	}
++	return 0;
++}
++
++static ssize_t
++nouveau_debugfs_cstate_set(struct file *file, const char __user *ubuf,
++			   size_t len, loff_t *offp)
++{
++	struct seq_file *m = file->private_data;
++	struct drm_device *drm = m->private;
++	struct nouveau_drm *nouveau = nouveau_drm(drm);
++	struct nvkm_clk *clk = nvxx_clk(nouveau);
++	char buf[32] = {}, *cur;
++	long value;
++	int req, ret;
++
++	if (!clk)
++		return -ENODEV;
++
++	if (!clk->allow_reclock || clk->subdev.device->card_type == NV_C0)
++		return -EOPNOTSUPP;
++
++	if (!len || len >= sizeof(buf))
++		return -EINVAL;
++
++	if (copy_from_user(buf, ubuf, len))
++		return -EFAULT;
++
++	cur = strstrip(buf);
++	if (!*cur)
++		return -EINVAL;
++
++	if (!strcasecmp(cur, "auto")) {
++		req = NVKM_CLK_CSTATE_AUTO;
++	} else {
++		ret = kstrtol(cur, 10, &value);
++		if (ret)
++			return ret;
++		if (value < 0 || value > 255)
++			return -EINVAL;
++		req = value;
++	}
++
++	ret = pm_runtime_get_sync(drm->dev);
++	if (ret < 0 && ret != -EACCES) {
++		pm_runtime_put_autosuspend(drm->dev);
++		return ret;
++	}
++
++	ret = nvkm_clk_cstate(clk, req);
++	pm_runtime_mark_last_busy(drm->dev);
++	pm_runtime_put_autosuspend(drm->dev);
++	if (ret < 0)
++		return ret;
++
++	return len;
++}
++
++static int
++nouveau_debugfs_cstate_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, nouveau_debugfs_cstate_get, inode->i_private);
++}
++
+ static void
+ nouveau_debugfs_gpuva_regions(struct seq_file *m, struct nouveau_uvmm *uvmm)
+ {
+@@ -268,6 +432,14 @@
+ 	.release = single_release,
+ };
+ 
++static const struct file_operations nouveau_cstate_fops = {
++	.owner = THIS_MODULE,
++	.open = nouveau_debugfs_cstate_open,
++	.read = seq_read,
++	.write = nouveau_debugfs_cstate_set,
++	.release = single_release,
++};
++
+ static struct drm_info_list nouveau_debugfs_list[] = {
+ 	{ "vbios.rom",  nouveau_debugfs_vbios_image, 0, NULL },
+ 	{ "strap_peek", nouveau_debugfs_strap_peek, 0, NULL },
+@@ -280,6 +452,7 @@
+ 	const struct file_operations *fops;
+ } nouveau_debugfs_files[] = {
+ 	{"pstate", &nouveau_pstate_fops},
++	{"cstate", &nouveau_cstate_fops},
+ };
+ 
+ void
+diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
+--- a/nvkm/subdev/clk/base.c	2026-12-28 04:08:01.158629536 +0200
++++ b/nvkm/subdev/clk/base.c	2026-12-28 04:16:21.847518440 +0200
+@@ -79,7 +79,7 @@
+  *****************************************************************************/
+ static bool
+ nvkm_cstate_valid(struct nvkm_clk *clk, struct nvkm_cstate *cstate,
+-		  u32 max_volt, int temp)
++		  int max_volt, int temp)
+ {
+ 	const struct nvkm_domain *domain = clk->domains;
+ 	struct nvkm_volt *volt = clk->subdev.device->volt;
+@@ -104,6 +104,9 @@
+ 	if (!volt)
+ 		return true;
+ 
++	if (max_volt < 0)
++		return false;
++
+ 	if (nvkm_volt_host_pstate_scope(clk->subdev.device)) {
+ 		/* The governor can pick a boost cstate whose warm vmap value
+ 		 * sits above the fused limit while its minimum still fits.
+@@ -113,39 +116,67 @@
+ 		voltage = nvkm_volt_map_min(volt, cstate->voltage);
+ 		if (voltage < 0)
+ 			return false;
+-		return voltage <= min(max_volt, volt->max_uv);
++		return voltage <= min(max_volt, (int)volt->max_uv);
+ 	}
+ 
+ 	voltage = nvkm_volt_map(volt, cstate->voltage, temp);
+ 	if (voltage < 0)
+ 		return false;
+-	return voltage <= min(max_volt, volt->max_uv);
++	return voltage <= min(max_volt, (int)volt->max_uv);
++}
++
++static int
++nvkm_cstate_max_volt(struct nvkm_clk *clk, int temp)
++{
++	struct nvkm_volt *volt = clk->subdev.device->volt;
++	int max_volt, map;
++
++	if (!volt)
++		return 0;
++
++	max_volt = (int)volt->max_uv;
++	if (volt->max0_id != 0xff) {
++		map = nvkm_volt_map(volt, volt->max0_id, temp);
++		if (map < 0)
++			return map;
++		max_volt = min(max_volt, map);
++	}
++	if (volt->max1_id != 0xff) {
++		map = nvkm_volt_map(volt, volt->max1_id, temp);
++		if (map < 0)
++			return map;
++		max_volt = min(max_volt, map);
++	}
++	if (volt->max2_id != 0xff) {
++		map = nvkm_volt_map(volt, volt->max2_id, temp);
++		if (map < 0)
++			return map;
++		max_volt = min(max_volt, map);
++	}
++	return max_volt;
++}
++
++bool
++nvkm_clk_cstate_allowed(struct nvkm_clk *clk, struct nvkm_cstate *cstate)
++{
++	int max_volt;
++
++	if (!clk || !cstate)
++		return false;
++	max_volt = nvkm_cstate_max_volt(clk, clk->temp);
++	return nvkm_cstate_valid(clk, cstate, max_volt, clk->temp);
+ }
+ 
+ static struct nvkm_cstate *
+ nvkm_cstate_find_best(struct nvkm_clk *clk, struct nvkm_pstate *pstate,
+ 		      struct nvkm_cstate *cstate)
+ {
+-	struct nvkm_device *device = clk->subdev.device;
+-	struct nvkm_volt *volt = device->volt;
+ 	int max_volt;
+ 
+ 	if (!pstate || !cstate)
+ 		return NULL;
+ 
+-	if (!volt)
+-		return cstate;
+-
+-	max_volt = volt->max_uv;
+-	if (volt->max0_id != 0xff)
+-		max_volt = min(max_volt,
+-			       nvkm_volt_map(volt, volt->max0_id, clk->temp));
+-	if (volt->max1_id != 0xff)
+-		max_volt = min(max_volt,
+-			       nvkm_volt_map(volt, volt->max1_id, clk->temp));
+-	if (volt->max2_id != 0xff)
+-		max_volt = min(max_volt,
+-			       nvkm_volt_map(volt, volt->max2_id, clk->temp));
++	max_volt = nvkm_cstate_max_volt(clk, clk->temp);
+ 
+ 	list_for_each_entry_from_reverse(cstate, &pstate->list, head) {
+ 		if (nvkm_cstate_valid(clk, cstate, max_volt, clk->temp))
+@@ -404,7 +435,8 @@
+ 	struct nvkm_therm *therm = device->therm;
+ 	struct nvkm_volt *volt = device->volt;
+ 	struct nvkm_cstate *cstate;
+-	int ret;
++	unsigned long flags;
++	int ret, err;
+ 
+ 	if (!list_empty(&pstate->list)) {
+ 		cstate = nvkm_cstate_get(clk, pstate, cstatei);
+@@ -436,21 +468,134 @@
+ 	if (ret == 0) {
+ 		ret = clk->func->prog(clk);
+ 		clk->func->tidy(clk);
+-		if (ret == 0)
++		if (ret == 0) {
++			spin_lock_irqsave(&clk->cstate_lock, flags);
+ 			clk->cstate = cstate;
++			clk->cstate_temp = clk->temp;
++			spin_unlock_irqrestore(&clk->cstate_lock, flags);
++		}
++	}
++
++	/* Keep voltage raised if clock calculation or programming failed. */
++	if (ret)
++		volt = NULL;
++
++	if (volt) {
++		err = nvkm_volt_set_id(volt, cstate->voltage,
++				       pstate->base.voltage, clk->temp, -1);
++		if (err && err != -ENODEV)
++			nvkm_error(subdev, "failed to lower voltage: %d\n", err);
++	}
++
++	if (therm) {
++		err = nvkm_therm_cstate(therm, pstate->fanspeed, -1);
++		if (err && err != -ENODEV)
++			nvkm_error(subdev, "failed to lower fan speed: %d\n", err);
++	}
++
++	return ret;
++}
++
++static struct nvkm_cstate *
++nvkm_cstate_select(struct nvkm_clk *clk, struct nvkm_pstate *pstate,
++		   int cstatei, bool strict, int *ret)
++{
++	struct nvkm_cstate *cstate;
++	int max_volt;
++
++	*ret = 0;
++	if (!pstate) {
++		*ret = -EINVAL;
++		return NULL;
++	}
++
++	if (list_empty(&pstate->list)) {
++		if (strict) {
++			*ret = -EINVAL;
++			return NULL;
++		}
++		return &pstate->base;
++	}
++
++	cstate = nvkm_cstate_get(clk, pstate, cstatei);
++	if (!cstate) {
++		*ret = -EINVAL;
++		return NULL;
++	}
++
++	max_volt = nvkm_cstate_max_volt(clk, clk->temp);
++	if (strict) {
++		if (!nvkm_cstate_valid(clk, cstate, max_volt, clk->temp)) {
++			*ret = -EINVAL;
++			return NULL;
++		}
++		return cstate;
++	}
++
++	cstate = nvkm_cstate_find_best(clk, pstate, cstate);
++	if (!cstate)
++		*ret = -EINVAL;
++	return cstate;
++}
++
++static int
++nvkm_cstate_prog_selected(struct nvkm_clk *clk, struct nvkm_pstate *pstate,
++			  struct nvkm_cstate *cstate)
++{
++	struct nvkm_subdev *subdev = &clk->subdev;
++	struct nvkm_device *device = subdev->device;
++	struct nvkm_therm *therm = device->therm;
++	struct nvkm_volt *volt = device->volt;
++	unsigned long flags;
++	int ret, err;
++
++	if (!cstate)
++		return -EINVAL;
++
++	if (therm) {
++		ret = nvkm_therm_cstate(therm, pstate->fanspeed, +1);
++		if (ret && ret != -ENODEV) {
++			nvkm_error(subdev, "failed to raise fan speed: %d\n", ret);
++			return ret;
++		}
+ 	}
+ 
+ 	if (volt) {
+ 		ret = nvkm_volt_set_id(volt, cstate->voltage,
++				       pstate->base.voltage, clk->temp, +1);
++		if (ret && ret != -ENODEV) {
++			nvkm_error(subdev, "failed to raise voltage: %d\n", ret);
++			return ret;
++		}
++	}
++
++	ret = clk->func->calc(clk, cstate);
++	if (ret == 0) {
++		ret = clk->func->prog(clk);
++		clk->func->tidy(clk);
++		if (ret == 0) {
++			spin_lock_irqsave(&clk->cstate_lock, flags);
++			clk->cstate = cstate;
++			clk->cstate_temp = clk->temp;
++			spin_unlock_irqrestore(&clk->cstate_lock, flags);
++		}
++	}
++
++	/* Keep voltage raised if clock calculation or programming failed. */
++	if (ret)
++		volt = NULL;
++
++	if (volt) {
++		err = nvkm_volt_set_id(volt, cstate->voltage,
+ 				       pstate->base.voltage, clk->temp, -1);
+-		if (ret && ret != -ENODEV)
+-			nvkm_error(subdev, "failed to lower voltage: %d\n", ret);
++		if (err && err != -ENODEV)
++			nvkm_error(subdev, "failed to lower voltage: %d\n", err);
+ 	}
+ 
+ 	if (therm) {
+-		ret = nvkm_therm_cstate(therm, pstate->fanspeed, -1);
+-		if (ret && ret != -ENODEV)
+-			nvkm_error(subdev, "failed to lower fan speed: %d\n", ret);
++		err = nvkm_therm_cstate(therm, pstate->fanspeed, -1);
++		if (err && err != -ENODEV)
++			nvkm_error(subdev, "failed to lower fan speed: %d\n", err);
+ 	}
+ 
+ 	return ret;
+@@ -505,8 +650,25 @@
+ /******************************************************************************
+  * P-States
+  *****************************************************************************/
++static struct nvkm_pstate *
++nvkm_pstate_get(struct nvkm_clk *clk, int pstatei)
++{
++	struct nvkm_pstate *pstate;
++	int idx = 0;
++
++	if (pstatei < 0)
++		return NULL;
++
++	list_for_each_entry(pstate, &clk->states, head) {
++		if (idx++ == pstatei)
++			return pstate;
++	}
++
++	return NULL;
++}
++
+ static int
+-nvkm_pstate_prog(struct nvkm_clk *clk, int pstatei)
++nvkm_pstate_prog_locked(struct nvkm_clk *clk, int pstatei)
+ {
+ 	struct nvkm_subdev *subdev = &clk->subdev;
+ 	struct nvkm_fb *fb = subdev->device->fb;
+@@ -604,6 +766,23 @@
+ 	return nvkm_cstate_prog(clk, pstate, NVKM_CLK_CSTATE_HIGHEST);
+ }
+ 
++static int
++nvkm_pstate_prog(struct nvkm_clk *clk, int pstatei)
++{
++	unsigned long flags;
++	int ret;
++
++	mutex_lock(&clk->cstate_mutex);
++	spin_lock_irqsave(&clk->cstate_lock, flags);
++	clk->cstate_req = NVKM_CLK_CSTATE_AUTO;
++	clk->cstate = NULL;
++	clk->cstate_temp = 0xff;
++	spin_unlock_irqrestore(&clk->cstate_lock, flags);
++	ret = nvkm_pstate_prog_locked(clk, pstatei);
++	mutex_unlock(&clk->cstate_mutex);
++	return ret;
++}
++
+ static void
+ nvkm_pstate_work(struct work_struct *work)
+ {
+@@ -919,6 +1098,59 @@
+ }
+ 
+ int
++nvkm_clk_cstate(struct nvkm_clk *clk, int req)
++{
++	struct nvkm_pstate *pstate;
++	struct nvkm_cstate *cstate;
++	unsigned long flags;
++	int ret = 0;
++
++	if (!clk->allow_reclock || clk->subdev.device->card_type == NV_C0)
++		return -EOPNOTSUPP;
++
++	/* Finish any pending pstate work before serializing cstate programming. */
++	flush_work(&clk->work);
++
++	mutex_lock(&clk->cstate_mutex);
++
++	pstate = nvkm_pstate_get(clk, clk->pstate);
++	if (!pstate) {
++		ret = -ENODEV;
++		goto out;
++	}
++	if (list_empty(&pstate->list)) {
++		ret = -EOPNOTSUPP;
++		goto out;
++	}
++
++	if (req == NVKM_CLK_CSTATE_AUTO) {
++		cstate = nvkm_cstate_select(clk, pstate, NVKM_CLK_CSTATE_HIGHEST,
++					    false, &ret);
++	} else {
++		cstate = nvkm_cstate_select(clk, pstate, req, true, &ret);
++	}
++	if (!cstate) {
++		ret = ret ? ret : -EINVAL;
++		goto out;
++	}
++
++	spin_lock_irqsave(&clk->cstate_lock, flags);
++	clk->cstate_req = req;
++	spin_unlock_irqrestore(&clk->cstate_lock, flags);
++
++	if (cstate != clk->cstate || clk->cstate_temp != clk->temp) {
++		ret = nvkm_cstate_prog_selected(clk, pstate, cstate);
++		if (ret)
++			nvkm_error(&clk->subdev, "error setting cstate %d: %d\n",
++				   cstate->id, ret);
++	}
++
++out:
++	mutex_unlock(&clk->cstate_mutex);
++	return ret;
++}
++
++int
+ nvkm_clk_astate(struct nvkm_clk *clk, int req, int rel, bool wait)
+ {
+ 	if (!rel) clk->astate  = req;
+@@ -970,8 +1202,14 @@
+ nvkm_clk_fini(struct nvkm_subdev *subdev, enum nvkm_suspend_state suspend)
+ {
+ 	struct nvkm_clk *clk = nvkm_clk(subdev);
++	unsigned long flags;
++
+ 	flush_work(&clk->work);
++	spin_lock_irqsave(&clk->cstate_lock, flags);
++	clk->cstate_req = NVKM_CLK_CSTATE_AUTO;
+ 	clk->cstate = NULL;
++	clk->cstate_temp = 0xff;
++	spin_unlock_irqrestore(&clk->cstate_lock, flags);
+ 	if (clk->func->fini)
+ 		clk->func->fini(clk);
+ 	return 0;
+@@ -988,7 +1226,15 @@
+ 	memset(&clk->bstate, 0x00, sizeof(clk->bstate));
+ 	INIT_LIST_HEAD(&clk->bstate.list);
+ 	clk->bstate.pstate = 0xff;
+-	clk->cstate = NULL;
++	{
++		unsigned long flags;
++
++		spin_lock_irqsave(&clk->cstate_lock, flags);
++		clk->cstate_req = NVKM_CLK_CSTATE_AUTO;
++		clk->cstate = NULL;
++		clk->cstate_temp = 0xff;
++		spin_unlock_irqrestore(&clk->cstate_lock, flags);
++	}
+ 
+ 	while (clock->name != nv_clk_src_max) {
+ 		ret = nvkm_clk_read(clk, clock->name);
+@@ -1097,6 +1343,10 @@
+ 	INIT_WORK(&clk->work, nvkm_pstate_work);
+ 	init_waitqueue_head(&clk->wait);
+ 	atomic_set(&clk->waiting, 0);
++	clk->cstate_req = NVKM_CLK_CSTATE_AUTO;
++	clk->cstate_temp = 0xff;
++	mutex_init(&clk->cstate_mutex);
++	spin_lock_init(&clk->cstate_lock);
+ 
+ 	/* If no pstates are provided, try and fetch them from the BIOS */
+ 	if (!func->pstates) {
+diff -ruN a/nvkm/subdev/fb/ramgk104.c b/nvkm/subdev/fb/ramgk104.c
+--- a/nvkm/subdev/fb/ramgk104.c	2026-12-28 04:08:01.145210035 +0200
++++ b/nvkm/subdev/fb/ramgk104.c	2026-12-28 04:09:53.801397688 +0200
+@@ -25,7 +25,11 @@
+ #include "ram.h"
+ #include "ramfuc.h"
+ 
++#include <linux/delay.h>
++#include <linux/jiffies.h>
++
+ #include <core/option.h>
++#include <core/quirks.h>
+ #include <subdev/bios.h>
+ #include <subdev/bios/init.h>
+ #include <subdev/bios/M0205.h>
+@@ -261,7 +265,9 @@
+ 	ram_block(fuc);
+ 
+ 	if (ram->base.fb->subdev.device->disp)
+-		ram_wr32(fuc, 0x62c000, 0x0f0f0000);
++		ram_wr32(fuc, 0x62c000,
++			 ram->base.fb->subdev.device->card_type == NV_E0 ?
++			 0x0f0f0f00 : 0x0f0f0000);
+ 
+ 	/* MR1: turn termination on early, for some reason.. */
+ 	if ((ram->base.mr[1] & 0x03c) != 0x030) {
+@@ -712,7 +718,9 @@
+ 	ram_block(fuc);
+ 
+ 	if (ram->base.fb->subdev.device->disp)
+-		ram_wr32(fuc, 0x62c000, 0x0f0f0000);
++		ram_wr32(fuc, 0x62c000,
++			 ram->base.fb->subdev.device->card_type == NV_E0 ?
++			 0x0f0f0f00 : 0x0f0f0000);
+ 
+ 	if (vc == 1 && ram_have(fuc, gpio2E)) {
+ 		u32 temp  = ram_mask(fuc, gpio2E, 0x3000, fuc->r_func2E[1]);
+@@ -1227,6 +1235,109 @@
+ 	nvkm_mask(device, 0x10f444, mask, data);
+ }
+ 
++static int
++gk104_ram_calc_vpos(u32 vblanks, u32 vblanke, u32 vtotal, u32 vline,
++		    int *vblank_lines, int *vdisplay)
++{
++	if (vblank_lines)
++		*vblank_lines = (vtotal - vblanks) + vblanke;
++	if (vdisplay)
++		*vdisplay = vblanks - vblanke;
++
++	if (vline >= vblanks)
++		return -(int)((vtotal - vline) + vblanke);
++	if (vline < vblanke)
++		return -(int)(vblanke - vline);
++	return (int)(vline - vblanke);
++}
++
++static bool
++gk104_ram_pick_head(struct nvkm_device *device, int *out_head,
++		    u32 *out_vblanke, u32 *out_vblanks, u32 *out_vtotal)
++{
++	u32 pmask;
++	u64 best_px = 0;
++	int head;
++
++	if (!device->disp || device->chipset < 0xd0 ||
++	    nvkm_has_quirk(device, NOUVEAU_QUIRK_OPTIMUS_MUXLESS))
++		return false;
++
++	pmask = nvkm_rd32(device, 0x612004) & 0x0000000f;
++	for (head = 0; head < 4; head++) {
++		u32 hoff = head * 0x300;
++		u32 hz, hvtotal, htotal, vtotal, vblanke, vblanks;
++		u64 px;
++
++		if (!(pmask & BIT(head)))
++			continue;
++
++		hz = nvkm_rd32(device, 0x640450 + hoff);
++		hvtotal = nvkm_rd32(device, 0x640414 + hoff);
++		vtotal = (hvtotal >> 16) & 0xffff;
++		htotal = hvtotal & 0xffff;
++		vblanke = (nvkm_rd32(device, 0x64041c + hoff) >> 16) & 0xffff;
++		vblanks = (nvkm_rd32(device, 0x640420 + hoff) >> 16) & 0xffff;
++
++		if (!hz || !vtotal || !vblanks || vblanks >= vtotal ||
++		    vblanke >= vblanks)
++			continue;
++
++		px = (u64)htotal * vtotal;
++		if (px >= best_px) {
++			best_px = px;
++			*out_head = head;
++			*out_vblanke = vblanke;
++			*out_vblanks = vblanks;
++			*out_vtotal = vtotal;
++		}
++	}
++
++	return best_px != 0;
++}
++
++static void
++gk104_ram_wait_vblank(struct gk104_ram *ram)
++{
++	struct nvkm_device *device = ram->base.fb->subdev.device;
++	u32 vblanke, vblanks, vtotal, rgpos_off, vline;
++	unsigned long deadline;
++	int head = -1, vblank_lines = 0, vdisplay = 0, vpos, min_rem, i;
++
++	if (!gk104_ram_pick_head(device, &head, &vblanke, &vblanks, &vtotal))
++		return;
++
++	rgpos_off = head * 0x800;
++	deadline = jiffies + msecs_to_jiffies(50);
++
++	while (time_before(jiffies, deadline)) {
++		vline = nvkm_rd32(device, 0x616340 + rgpos_off) & 0xffff;
++		vpos = gk104_ram_calc_vpos(vblanks, vblanke, vtotal, vline,
++					   &vblank_lines, &vdisplay);
++		min_rem = (vblank_lines > 4) ? (vblank_lines - 4) : vblank_lines;
++
++		/* Fire right at VBlank onset so FB_PAUSE fits inside blanking. */
++		if (vpos < 0 && vpos <= -min_rem)
++			return;
++
++		if (vdisplay > 25 && vpos >= vdisplay - 20 && vpos < vdisplay) {
++			for (i = 0; i < 1500; i++) {
++				vline = nvkm_rd32(device, 0x616340 + rgpos_off) & 0xffff;
++				vpos = gk104_ram_calc_vpos(vblanks, vblanke, vtotal, vline,
++							   &vblank_lines, &vdisplay);
++				if (vpos < 0) {
++					if (vpos <= -min_rem)
++						return;
++					break;
++				}
++				udelay(1);
++			}
++		}
++
++		usleep_range(80, 150);
++	}
++}
++
+ int
+ gk104_ram_prog(struct nvkm_ram *base)
+ {
+@@ -1241,6 +1352,7 @@
+ 	}
+ 
+ 	gk104_ram_prog_0(ram, 1000);
++	gk104_ram_wait_vblank(ram);
+ 	ram_exec(fuc, true);
+ 	gk104_ram_prog_0(ram, next->freq);
  
