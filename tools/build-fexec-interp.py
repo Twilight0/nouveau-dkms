@@ -16,6 +16,7 @@ DMEM script opcodes (all 32-bit words, little-endian, starting at 0x1000):
     5  FEXEC_OP_BLOCK
     6  FEXEC_OP_UNBLOCK
     7  FEXEC_OP_WAIT_VBLANK  <rgpos_reg> <target_lo> <target_hi>
+    8  FEXEC_OP_NSEC_HW      <ns>  (hardware NV_PPWR_TIMER_LOW 0x002c wait)
 """
 
 import re
@@ -37,6 +38,7 @@ def iowr_asm(port: int, reg: str, shifted: bool) -> str:
 
 def build_asm(shifted: bool) -> str:
     # I/O port offsets (matching nvkm/subdev/pmu/fuc/macros.fuc)
+    TIMER_LOW = 0x002C
     SCRATCH2 = 0x0080
     SCRATCH3 = 0x0084
     MMIO_ADDR = 0x07A0
@@ -237,6 +239,8 @@ loop:
     bra z #op_unblock
     cmp b32 $r1 0x7
     bra z #op_wait_vblank
+    cmp b32 $r1 0x8
+    bra z #op_nsec_hw
 op_end:
     ret
 op_wr32:
@@ -307,6 +311,18 @@ wv_loop:
 wv_next:
     sub b32 $r6 0x1
     bra nz #wv_loop
+    bra #loop
+op_nsec_hw:
+    ld b32 $r14 D[$r8 + 0x0]
+    add b32 $r8 0x4
+    cmp b32 $r14 0x0
+    bra z #loop
+    {iord_asm("$r7", TIMER_LOW, shifted).strip()}
+op_nsec_hw_loop:
+    {iord_asm("$r6", TIMER_LOW, shifted).strip()}
+    sub b32 $r6 $r7
+    cmp b32 $r6 $r14
+    bra b #op_nsec_hw_loop
     bra #loop
 """
 

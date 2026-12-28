@@ -7,7 +7,7 @@ pre-Nova chip generations:
   - Universal (0001..0009, 0016): Common fixes, 256b alignment, TTM telemetry, FIFO recovery, compat shims
   - Universal ext (0039..0044): Clock telemetry, dynclk governor, EXEC/VM_BIND cleanup and Maxwell 1 FECS watchdog
   - Tesla     (0047..0049): GT215..GT218 PDAEMON / host clk reclocking
-  - Fermi     (0010..0015, 0017..0019): GF100..GF119 core/shader/voltage, resident Falcon DDR3, vblank
+  - Fermi     (0010..0015, 0017..0019, 0051): GF100..GF119 core/shader/voltage, resident Falcon DDR3/GDDR5, vblank
   - Kepler    (0020..0029): GK104..GK208 pstates, boost curves, mobile RAM timings
   - Maxwell 1 (0030..0038, 0045, 0046, 0050): GM107..GM108 PTherm fuse fallback, BLCG/SLCG, NVK compression, RM580 GR tuning & FECS halt, GM108 PRIVRING read faults
   - All / Unified: Consolidated multi-architecture production driver
@@ -90,9 +90,10 @@ GENERATIONS = {
     },
     "fermi": {
         "name": "Fermi (NVC0 / NVCF)",
-        "description": "Core/shader pstates, PDAEMON bootstrap, resident Falcon DDR3 & zero-stutter VBlank sync",
+        "description": "Core/shader pstates, PDAEMON bootstrap, resident Falcon DDR3/GDDR5 & zero-stutter VBlank sync",
         "chips": "GeForce 400 / 500 / 600M..800M (GF100, GF104, GF106, GF108, GF114, GF116, GF119)",
         "patch_range": (10, 19),
+        "extra_patch_numbers": [51],
         "exclude_patch_numbers": [16],
         "status": "production",
         "always_include": False,
@@ -101,6 +102,8 @@ GENERATIONS = {
             "nvkm/subdev/clk/base.c",
             "nvkm/subdev/clk/gf100.c",
             "nvkm/subdev/volt/base.c",
+            "nvkm/subdev/fb/fexec_gddr5_core.inc",
+            "nvkm/subdev/fb/fexec_interp.inc",
             "nvkm/subdev/fb/ramfuc.h",
             "nvkm/subdev/fb/ramgf100.c",
             "nvkm/subdev/pmu/fuc/gf100.fuc3.h",

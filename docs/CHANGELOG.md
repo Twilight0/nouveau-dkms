@@ -4,6 +4,19 @@ All notable changes to the **Nouveau Fermi Reclocking** project will be document
 
 ---
 
+## [3.2.0-rc1] - 2026-12-28
+
+### Fermi GDDR5 VBIOS-Driven Memory Reclocking (`0051`)
+- **Resident Falcon (`fexec`) GDDR5 support across `GF100..GF116`** behind existing `NvFermiMemReclock=true` (no extra gate; targets [#57](https://github.com/Twilight0/nouveau-dkms/issues/57) Quadro 3000M `GF104GLM` and sibling Fermi GDDR5 boards):
+  - Embeds the MIT-licensed standalone `lab_g5_*` GDDR5 script generator (`nvkm/subdev/fb/fexec_gddr5_core.inc`, upstream `xnderv/nouveau-fix @ aaf7bae`) and translates its NVIDIA-390 SEQ scripts (including `0x39`/`0x3a` strobe waits, `0x34 0x0a` display-drain waits, and GF110 `0x0b`/`0x02`/`0x04`/`0x22`/`0x0d` `0x10f050[16]` RMW pulses) into resident Falcon DMEM bytecode (`FEXEC_OP_*`) executed via `gf100_ram_fexec_run(..., host_latch = false)` with host VBlank onset sync and live `0x611200` bit preservation.
+  - Adds `FEXEC_OP_NSEC_HW` (opcode `8`, hardware `NV_PPWR_TIMER_LOW` `0x002c` nanosecond wait) to `tools/build-fexec-interp.py` and `nvkm/subdev/fb/fexec_interp.inc` (fits within the existing 4 IMEM pages, leaving DDR3 opcodes `0..7` untouched) and bumps `fexec_script.buf` to `768` words.
+  - Updates `nvkm/subdev/clk/gf100.c` (`read_pll(0x132000)`) to read live `0x10fe20`/`0x10fe24` REFPLL dividers on big-Fermi (`GF100..GF116`, excluding `GF108`) before falling back to VBIOS `info.refclk`, ensuring accurate kHz readback when REFPLL N/M differs from `info.refclk`.
+  - Updates `nvkm/subdev/clk/base.c` to enable both `NVKM_RAM_TYPE_DDR3` and `NVKM_RAM_TYPE_GDDR5` under `NvFermiMemReclock=true`.
+  - Enforces full pre-write safety: one-time VBIOS training pattern upload & boot/resume init (`gf100_ram_init` resets `g5_once` across S3 resume), strict host register allowlists, reverse rollback on pre-write mismatch/divergence, and non-fatal pre-write refusals (boards with unverified VBIOS remarks such as short `rammap` headers without `cfg_pwrd_val` keep boot memory clock while core/shader still reclock cleanly).
+  - Validated offline across all 229 bundled GDDR5 reference transitions × 2 display modes (458/458 PASS, max 353/768 `fexec` words), 12/12 `testing/test_fermi_golden.py` tests, `--check-series` (`--fuzz=0`), `check-isolation`, and a clean zero-warning full `nouveau.ko` module build (`LLVM=1` on Linux `6.18.68-x64v2-xanmod1`).
+
+---
+
 ## [3.1.2] - 2026-12-13
 
 ### GM108 Boot Anomalies and PRIVRING Fixes (`0050`)

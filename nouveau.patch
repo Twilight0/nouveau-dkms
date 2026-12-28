@@ -13281,3 +13281,4191 @@ diff -ruN a/nvkm/subdev/fb/ramgk104.c b/nvkm/subdev/fb/ramgk104.c
  	ram->pnuts = 0;
  	for (i = 0, tmp = 0; i < ram->parts; i++) {
  		if (!(ram->pmask & (1 << i))) {
+diff -ruN a/nvkm/subdev/clk/base.c b/nvkm/subdev/clk/base.c
+--- a/nvkm/subdev/clk/base.c	2026-12-28 03:34:04.236442750 +0200
++++ b/nvkm/subdev/clk/base.c	2026-12-28 03:36:48.389780547 +0200
+@@ -555,18 +555,21 @@
+ 						 "NvFermiMemReclock", false);
+ 		/*
+ 		 * Fermi memory reclocking via the resident Falcon interpreter
+-		 * currently supports DDR3 only; non-DDR3 (e.g. GDDR5 on GF104)
+-		 * would otherwise fall into legacy gt215_pmu_send() and time
+-		 * out with -EBUSY (-16). Reclock core/shader/voltage cleanly.
++		 * supports DDR3 and GDDR5; any other RAM type would otherwise
++		 * fall into legacy gt215_pmu_send() and time out with -EBUSY.
++		 * Reclock core/shader/voltage cleanly in that case.
+ 		 */
+ 		if (subdev->device->card_type == NV_C0 && fermi_mem_reclock &&
+-		    fb && fb->ram && fb->ram->type != NVKM_RAM_TYPE_DDR3) {
+-			static bool non_ddr3_logged;
++		    fb && fb->ram &&
++		    fb->ram->type != NVKM_RAM_TYPE_DDR3 &&
++		    fb->ram->type != NVKM_RAM_TYPE_GDDR5) {
++			static bool non_supported_logged;
+ 
+-			if (!non_ddr3_logged) {
++			if (!non_supported_logged) {
+ 				nvkm_info(subdev,
+-					  "Fermi non-DDR3 memory reclocking not yet supported; keeping boot memory clock\n");
+-				non_ddr3_logged = true;
++					  "Fermi memory type %d reclocking not yet supported; keeping boot memory clock\n",
++					  fb->ram->type);
++				non_supported_logged = true;
+ 			}
+ 			fermi_mem_reclock = false;
+ 		}
+diff -ruN a/nvkm/subdev/clk/gf100.c b/nvkm/subdev/clk/gf100.c
+--- a/nvkm/subdev/clk/gf100.c	2026-12-28 03:34:04.213564366 +0200
++++ b/nvkm/subdev/clk/gf100.c	2026-12-28 03:36:48.409780718 +0200
+@@ -118,12 +118,34 @@
+ 		/* GF108 (0xc1) has no 0x132020 refpll (PRIVRING fault on read):
+ 		 * the MPLL reference is the 0x137320/0x137330 divider.  On
+ 		 * big-Fermi boards using 0x10fe20 REFPLL, 0x132020 reads 0;
+-		 * fall back to VBIOS PLL 0x04 refclk (same ref used by
+-		 * gt215_pll_calc in ramgf100.c). */
++		 * read live 0x10fe20/0x10fe24 first (handles GDDR5 boards whose
++		 * REFPLL N/M differs from VBIOS refclk), then fall back to
++		 * VBIOS PLL 0x04 refclk. */
+ 		if (device->chipset == 0xc1)
+ 			sclk = nvkm_clk_read(&clk->base, nv_clk_src_mpllsrcref);
+ 		else
+ 			sclk = nvkm_clk_read(&clk->base, nv_clk_src_mpllsrc);
++		if (!sclk && device->chipset != 0xc1 && device->chipset < 0xd0) {
++			u32 rctrl = nvkm_rd32(device, 0x10fe20);
++			u32 rcoef = nvkm_rd32(device, 0x10fe24);
++			u32 rM = rcoef & 0x000000ff;
++			u32 rN = (rcoef & 0x0000ff00) >> 8;
++			u32 rP = (rcoef & 0x003f0000) >> 16;
++
++			if ((rctrl & 0x00000001) && rM && rN) {
++				u32 rref = nvkm_clk_read(&clk->base,
++							 nv_clk_src_mpllsrcref);
++
++				if (!rref) {
++					struct nvbios_pll rinfo;
++
++					if (!nvbios_pll_parse(device->bios, 0x0c, &rinfo))
++						rref = rinfo.refclk;
++				}
++				if (rref)
++					sclk = rref * rN / rM / (rP ? rP : 1);
++			}
++		}
+ 		if (!sclk) {
+ 			struct nvbios_pll info;
+ 			if (!nvbios_pll_parse(device->bios, 0x04, &info))
+diff -ruN a/nvkm/subdev/fb/fexec_gddr5_core.inc b/nvkm/subdev/fb/fexec_gddr5_core.inc
+--- a/nvkm/subdev/fb/fexec_gddr5_core.inc	1970-01-01 02:00:00.000000000 +0200
++++ b/nvkm/subdev/fb/fexec_gddr5_core.inc	2026-12-28 03:36:48.376569437 +0200
+@@ -0,0 +1,3095 @@
++/* SPDX-License-Identifier: MIT
++ *
++ * Fermi GDDR5 VBIOS-driven memory reclock script generator (standalone C core).
++ *
++ * Copyright (c) 2026 Alex <xnderv@yandex.com> and nouveau-fix contributors
++ * Upstream: https://github.com/xnderv/nouveau-fix (lab/memgen-gddr5-core.c @ aaf7bae)
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a copy
++ * of this software and associated documentation files (the "Software"), to deal
++ * in the Software without restriction, including without limitation the rights
++ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++ * copies of the Software, and to permit persons to whom the Software is
++ * furnished to do so, subject to the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be included in
++ * all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++ * SOFTWARE.
++ */
++
++/* LAB_G5_CORE_BEGIN — GDDR5 memory script generator for Fermi, core: plain C with no kernel calls.
++ * lab/memgen-gddr5-ctest.sh builds this very text in userspace and compares its output word for word with the
++ * reference generator (lab/memgen-gddr5.py), which in turn is checked against the scripts of NVIDIA's driver in the
++ * recordings. The rules and where each of them comes from are described in the reference and in
++ * docs/2026-12-08/gddr5-generator.md. Places where the meaning is not understood and the value is simply repeated as
++ * recorded are marked NOT UNDERSTOOD.
++ *
++ * Three mechanisms shape a script:
++ *  1) most registers are written only when the value changes, some always;
++ *  2) the strobe: writes to the pad setting blocks are counted; before a write to the clock registers, to 0x100xxx,
++ *     to a GPIO line, to a partition register, and before waiting on partition registers the script writes 0 to the
++ *     strobe register (its address depends on the number of active partitions) and waits one unit per counted write
++ *     (op 0x3a); the unit is set by op 0x39 and is 25 memory clock periods;
++ *  3) a common address 0x10fXXX is all partitions 0x11pXXX at once: "does it change" is decided per partition.
++ *
++ * The caller provides u8/u16/u32/u64/s8/s32/bool and LAB_G5_DIV64(a, b), an unsigned 64-bit division. */
++#ifndef LAB_G5_DIV64
++#define LAB_G5_DIV64(a, b)	div64_u64((a), (b))
++#endif
++
++#define LAB_G5_SCR_MAX		768	/* script words, NVIDIA format (longest built from the recordings: 323) */
++#define LAB_G5_HOST_MAX		24	/* host writes before or after the script (longest: 13) */
++#define LAB_G5_BOOT_MAX		496	/* one-time host writes before the first script (longest: 485) */
++#define LAB_G5_ST_BITS		12
++#define LAB_G5_ST_SIZE		(1u << LAB_G5_ST_BITS)	/* register state table, slots */
++#define LAB_G5_PARTS		16	/* memory partitions */
++#define LAB_G5_CFGS		8	/* rammap entries (frequency ranges) */
++#define LAB_G5_SLOTS		4	/* table sets: the board's own plus those of other memory kinds */
++#define LAB_G5_LEVELS		16	/* memory frequencies in the VBIOS level table */
++#define LAB_G5_PATS		0x30	/* training patterns */
++#define LAB_G5_FRAME_TO		0x02b5f070	/* argument of NVIDIA's frame wait (a timeout in ns by its size; unverified) */
++#define LAB_G5_PART0		0x110000	/* partition registers: 0x110000 + partition * 0x1000 */
++#define LAB_G5_PART1		0x120000
++
++#define LAB_G5_DISP_NONE	0	/* no display engine, or it is not running */
++#define LAB_G5_DISP_ON		1	/* the display engine runs, no need to wait for the frame gap */
++#define LAB_G5_DISP_VBLANK	2	/* an output is on: memory is stopped inside the frame gap */
++
++/* Remarks of the generator: bits of lab_g5.notes. A set bit means the script was built in a situation the recordings
++ * do not cover, or by a rule taken from a single board. */
++#define LAB_G5_N_KIND_NOSET	0	/* a partition holds another memory kind and the VBIOS has no table set for it */
++#define LAB_G5_N_KIND_DIFF	1	/* the other kind's tables differ in more fields than the recordings showed */
++#define LAB_G5_N_GEN_UNKNOWN	2	/* chip generation not determined (registers 0x10076x unread): first assumed */
++#define LAB_G5_N_OSC_UNREAD	3	/* oscillator frequency unread: 1620 MHz assumed */
++#define LAB_G5_N_PLL_ODT	4	/* PLL level without 60 Ohm termination, or a divider level with it */
++#define LAB_G5_N_WDELAY		5	/* the timing entry sets a write delay (byte 19): zero in every recording */
++#define LAB_G5_N_VOLT_PLL	6	/* memory voltage change asked in a script that involves the PLL: not done */
++#define LAB_G5_N_NO_PWRD	7	/* short rammap header, no cfg_pwrd_val: voltage change built without the wrapper */
++#define LAB_G5_N_NO_SETTLE	8	/* no voltage settle time in the rammap header: 64 us taken */
++#define LAB_G5_N_DRIVE		9	/* the target has another output drive strength (MR1 bits 0-1) */
++#define LAB_G5_N_PLL_PLL	10	/* PLL -> PLL: never recorded, the clock change step is not built */
++#define LAB_G5_N_NO_R13		11	/* ramcfg entry has no byte 13: the write of 0x10f870 is skipped */
++#define LAB_G5_N_NO_R12		12	/* ramcfg entry has no byte 12: the MR6 field is left as it is */
++#define LAB_G5_N_GF100_DELAY	13	/* big controller of the first generation: NVIDIA writes the PLL-level delays differently */
++#define LAB_G5_N_SPLIT_TRAIN	14	/* training in two rounds: a rule taken from one board */
++#define LAB_G5_N_ONLY_SECOND	15	/* of the delay pair only the second one changes: never recorded */
++#define LAB_G5_N_NO_BIT11	16	/* rammap byte 4 bit 1 is clear: 0x10f200 bit 11 is not set back at the end */
++#define LAB_G5_N_DIV_INEXACT	17	/* the divider does not give the wanted frequency exactly: NVIDIA's rounding unknown */
++#define LAB_G5_N_COUNT		18
++
++static const char * const lab_g5_note_text[LAB_G5_N_COUNT] = {
++	"a partition holds another memory kind and the VBIOS has no table set for it",
++	"the other memory kind's tables differ in fields the recordings never showed differing",
++	"chip generation not determined (0x10076x unread), first generation assumed",
++	"oscillator frequency unread, 1620 MHz assumed",
++	"PLL level without 60 Ohm termination or divider level with it: order not verified",
++	"timing byte 19 (write delay) is non-zero: zero in every recording",
++	"memory voltage change in a script that involves the PLL: not done",
++	"rammap header has no cfg_pwrd_val: voltage change built without the wrapper",
++	"rammap header has no voltage settle time: 64 us taken",
++	"the target has another output drive strength (MR1 bits 0-1)",
++	"PLL -> PLL was never recorded: the clock change step is not built",
++	"ramcfg entry has no byte 13: 0x10f870 is not written",
++	"ramcfg entry has no byte 12: the MR6 field is left as it is",
++	"big controller, first generation: NVIDIA writes the PLL-level delays differently, source unknown",
++	"training in two rounds (MR7 bits 10-11): a rule taken from a single board",
++	"of the pair 0x10f644/0x10f640 only the second changes: never recorded",
++	"rammap byte 4 bit 1 is clear: 0x10f200 bit 11 is not set back at the end",
++	"a divider does not give the wanted frequency exactly: NVIDIA's rounding is unknown",
++};
++
++#define LAB_G5_BOOT_RULE	0	/* value follows from the VBIOS and the register state, confirmed by the recordings */
++#define LAB_G5_BOOT_CONST	1	/* the same number on every recorded board, NOT UNDERSTOOD, repeated as is */
++#define LAB_G5_BOOT_NORULE	2	/* NVIDIA does it on some chips only and no hardware or VBIOS sign was found */
++#define LAB_G5_BOOT_PATTERN	3	/* upload of the training patterns */
++
++struct lab_g5_pll {			/* one entry of the VBIOS PLL table; frequencies in kHz */
++	u8  have;
++	u32 ref;			/* input frequency the table asks for */
++	u32 min_vco, max_vco, min_in, max_in;
++	u8  min_m, max_m, min_n, max_n, min_p, max_p;
++};
++
++struct lab_g5_gpio {			/* a memory GPIO line from the DCB table */
++	u8  have;
++	u32 reg;			/* register that holds the line's field */
++	u8  shift;			/* position of the field; its lowest bit is the output level */
++	u8  log0, log1;			/* output level for the logical states 0 and 1 */
++};
++
++struct lab_g5_cfg {			/* one rammap entry (a frequency range) and what hangs on it */
++	u8 M[16];			/* the rammap entry: bytes 0-3 are the range, MHz */
++	u8 R[LAB_G5_SLOTS][16];		/* ramcfg entry: [0] of the board's table set, [1..] of the other memory kinds */
++	u8 T[LAB_G5_SLOTS][32];		/* copied only for valid references; check R[slot][1] before use */
++};
++
++/* A board the way the generator sees it: everything it takes from the VBIOS. Filled by lab_g5_parse(). */
++struct lab_g5_board {
++	u32 init_mr0[2]; /* selected common / partition 0 timings: 0 absent, ~0u conflicting */
++	u8  rs;					/* length of a ramcfg entry: 12..16 */
++	u8  ncfg, nslot, nlv, ntiming;
++	u8  raw, init_col, col[LAB_G5_SLOTS];	/* strap, 0x8f column and RAMCFG columns */
++	u8  part_slot[LAB_G5_PARTS];		/* table set of a partition's memory: 0 the board's own, 0xff none in the VBIOS */
++	u16 lv_mhz[LAB_G5_LEVELS];		/* memory frequencies of the level table, ascending */
++	u8  lv_flag[LAB_G5_LEVELS];		/* clock source the table names for them: 1 PLL, 2 divider, 0 not said */
++	struct lab_g5_cfg cfg[LAB_G5_CFGS];
++	struct lab_g5_pll mpll, rpll;		/* memory PLL (table type 0x04) and its reference PLL (0x0c) */
++	struct lab_g5_gpio vddq, vref;		/* memory supply voltage (DCB function 0x18), reference voltage (0x2e) */
++	u8  have_settle, settle;		/* rammap header byte 7: supply voltage settle time, us */
++	u8  have_pwrd;				/* rammap header bytes 8-11 (cfg_pwrd_val) exist */
++	u32 pwrd;				/* ... the value of 0x10f824 for the time of a voltage change */
++	u8  big;				/* "big" memory controller (GF100, GF110 in the recordings): rammap byte 8 bit 3 */
++	u8  split_train;			/* training in two rounds: memory type table entry, byte 3 bit 3 (one board) */
++	u8  varies13;				/* ramcfg byte 13 (low nibble) differs between the rammap entries */
++	u8  dev440;				/* the VBIOS init scripts set register 0x10f440 */
++	u16 d644_have, d640_have;		/* per partition: the VBIOS script at BIT P + 0x1c gives the line delay ... */
++	u32 d644[LAB_G5_PARTS], d640[LAB_G5_PARTS];	/* ... for 0x11p644 and 0x11p640 */
++	u8  pat_vbios;				/* training patterns come from the VBIOS tables (else the constant table) */
++	u32 pat[6][LAB_G5_PATS];		/* VBIOS pattern data of types 0, 1, 6, 7, 8, 9 */
++};
++
++struct lab_g5 {
++	/* in */
++	const struct lab_g5_board *b;
++	bool (*rd)(void *priv, u32 reg, u32 *val);	/* register read; false = no value (happens in the test bench only) */
++	void *priv;
++	u32 parts;		/* mask of the active memory partitions */
++	u32 tgt;		/* target level: MHz as the VBIOS names it */
++	u32 vsrc;		/* MHz; the rammap entry that holds it sets the memory supply voltage and the fields that
++				 * travel with it in THIS script; 0 = leave the voltage and those fields alone */
++	u8  display;		/* LAB_G5_DISP_* */
++	s8  gen2;		/* second chip generation: 1 yes, 0 no, -1 decide by registers 0x10076x */
++	u8  wrap_mode;		/* wrapper of the voltage change: 0 as the rammap header says, 1 take wrap_val (0 = none) */
++	u32 wrap_val;
++	/* out */
++	u32 scr[LAB_G5_SCR_MAX];
++	u32 pre[LAB_G5_HOST_MAX][2], post[LAB_G5_HOST_MAX][2];		/* host writes around the script: address, value */
++	u32 boot[LAB_G5_BOOT_MAX][2];					/* host writes before the first script */
++	u8  bootk[LAB_G5_BOOT_MAX];					/* LAB_G5_BOOT_* of each */
++	u32 nscr, npre, npost, nboot;
++	u32 notes;		/* bits LAB_G5_N_* */
++	u32 bad_mhz, bad_slot;	/* diagnostic for a missing or invalid timing reference */
++	const char *err;	/* not NULL: nothing above is valid */
++	bool on_pll, tgt_pll;	/* memory clock source now and after */
++	u32 coef, rcoef, div;	/* 0x132004 and 0x10fe24 words (PLL target), divider field (divider target) */
++	/* work */
++	u64 cnum, cden;		/* memory clock now, kHz, as a fraction */
++	u32 sreg[LAB_G5_ST_SIZE], sval[LAB_G5_ST_SIZE];	/* register state: values read plus the writes made so far */
++	u8  sfl[LAB_G5_ST_SIZE];
++	u32 sused;
++	u32 pending;		/* counted writes waiting for the strobe */
++	s32 run;		/* index of the open op 0x21 header, -1 = none */
++	u32 odd, mainp;		/* partitions with another memory kind; partitions of the board's main kind */
++	u32 strobe, nparts;
++	bool d0_known;		/* register 0x137310 before the script */
++	u32 d0;
++};
++
++#define LAB_G5_S_USED	0x01
++#define LAB_G5_S_KNOWN	0x02	/* the value is known */
++#define LAB_G5_S_MISS	0x04	/* was asked for while unknown and taken as 0 */
++
++#define LAB_G5_A	0	/* write always */
++#define LAB_G5_C	1	/* write if the value changes (state includes the script's own writes so far) */
++#define LAB_G5_O	2	/* write if the value differs from the state before the script (register 0x137310 only) */
++
++static void
++lab_g5_fail(struct lab_g5 *g, const char *why)
++{
++	if (!g->err)
++		g->err = why;
++}
++
++static bool
++lab_g5_is_part(u32 reg)
++{
++	return reg >= LAB_G5_PART0 && reg < LAB_G5_PART1;
++}
++
++static bool
++lab_g5_is_common(u32 reg)
++{
++	return reg >= 0x10f000 && reg < 0x110000;
++}
++
++/* Slot of a register in the state table. A new slot is filled by one read of the hardware (read = true) or left
++ * unknown for the caller to set. */
++static u32
++lab_g5_slot(struct lab_g5 *g, u32 reg, bool read)
++{
++	u32 i = (reg * 0x9e3779b1u) >> (32 - LAB_G5_ST_BITS), n;
++
++	for (n = 0; n < LAB_G5_ST_SIZE; n++, i = (i + 1) & (LAB_G5_ST_SIZE - 1)) {
++		if (!(g->sfl[i] & LAB_G5_S_USED))
++			break;
++		if (g->sreg[i] == reg)
++			return i;
++	}
++	if (n == LAB_G5_ST_SIZE || g->sused >= LAB_G5_ST_SIZE - LAB_G5_ST_SIZE / 4) {
++		lab_g5_fail(g, "state table full");
++		return 0;
++	}
++	g->sreg[i] = reg;
++	g->sval[i] = 0;
++	g->sfl[i] = LAB_G5_S_USED;
++	g->sused++;
++	if (read && g->rd(g->priv, reg, &g->sval[i]))
++		g->sfl[i] |= LAB_G5_S_KNOWN;
++	return i;
++}
++
++/* the value under exactly this address, if known */
++static bool
++lab_g5_peek(struct lab_g5 *g, u32 reg, u32 *val)
++{
++	u32 i = lab_g5_slot(g, reg, true);
++
++	if (g->err || !(g->sfl[i] & LAB_G5_S_KNOWN))
++		return false;
++	*val = g->sval[i];
++	return true;
++}
++
++static void
++lab_g5_set(struct lab_g5 *g, u32 reg, u32 val)
++{
++	u32 i = lab_g5_slot(g, reg, false);
++
++	if (g->err)
++		return;
++	g->sval[i] = val;
++	g->sfl[i] |= LAB_G5_S_KNOWN;
++}
++
++/* the state after a write: a common address is every active partition at once */
++static void
++lab_g5_put(struct lab_g5 *g, u32 reg, u32 val)
++{
++	u32 p;
++
++	lab_g5_set(g, reg, val);
++	if (lab_g5_is_common(reg))
++		for (p = 0; p < LAB_G5_PARTS; p++)
++			if (g->parts & (1u << p))
++				lab_g5_set(g, LAB_G5_PART0 + p * 0x1000 + (reg & 0xfff), val);
++}
++
++static u32
++lab_g5_missed(struct lab_g5 *g, u32 reg)
++{
++	u32 i = lab_g5_slot(g, reg, true);
++
++	if (!g->err)
++		g->sfl[i] |= LAB_G5_S_MISS;
++	return 0;
++}
++
++/* current value for the host writes: what is not there under a partition address is taken under the common one */
++static u32
++lab_g5_get(struct lab_g5 *g, u32 reg)
++{
++	u32 v;
++
++	if (lab_g5_peek(g, reg, &v))
++		return v;
++	if (lab_g5_is_part(reg) && lab_g5_peek(g, 0x10f000 | (reg & 0xfff), &v))
++		return v;
++	return lab_g5_missed(g, reg);
++}
++
++/* current value for the script: besides, a common address is read from the first main partition that has it */
++static u32
++lab_g5_cur(struct lab_g5 *g, u32 reg)
++{
++	u32 v, p;
++
++	if (lab_g5_peek(g, reg, &v))
++		return v;
++	if (lab_g5_is_part(reg) && lab_g5_peek(g, 0x10f000 | (reg & 0xfff), &v))
++		return v;
++	if (lab_g5_is_common(reg))
++		for (p = 0; p < LAB_G5_PARTS; p++)
++			if ((g->mainp & (1u << p)) && lab_g5_peek(g, LAB_G5_PART0 + p * 0x1000 + (reg & 0xfff), &v))
++				return v;
++	return lab_g5_missed(g, reg);
++}
++
++/* would the write change anything: decided per partition for a common address */
++static bool
++lab_g5_differs(struct lab_g5 *g, u32 reg, u32 val)
++{
++	bool any = false;
++	u32 v, p;
++
++	if (lab_g5_is_part(reg)) {
++		if (lab_g5_peek(g, reg, &v))
++			return v != val;
++		if (lab_g5_peek(g, 0x10f000 | (reg & 0xfff), &v))
++			return v != val;
++		return true;
++	}
++	if (lab_g5_is_common(reg)) {
++		if (lab_g5_peek(g, reg, &v)) {
++			if (v != val)
++				return true;
++			any = true;
++		}
++		for (p = 0; p < LAB_G5_PARTS; p++) {
++			if (!(g->mainp & (1u << p)))
++				continue;
++			if (lab_g5_peek(g, LAB_G5_PART0 + p * 0x1000 + (reg & 0xfff), &v)) {
++				if (v != val)
++					return true;
++				any = true;
++			}
++		}
++		return !any;
++	}
++	return !lab_g5_peek(g, reg, &v) || v != val;
++}
++
++static void
++lab_g5_word(struct lab_g5 *g, u32 w)
++{
++	if (g->nscr >= LAB_G5_SCR_MAX) {
++		lab_g5_fail(g, "script longer than the buffer");
++		return;
++	}
++	g->scr[g->nscr++] = w;
++}
++
++/* a register write; NVIDIA packs consecutive writes into one op 0x21 */
++static void
++lab_g5_emit(struct lab_g5 *g, u32 reg, u32 val)
++{
++	if (g->run < 0) {
++		g->run = g->nscr;
++		lab_g5_word(g, 0x00010021);
++	}
++	lab_g5_word(g, reg);
++	lab_g5_word(g, val);
++	if (!g->err)
++		g->scr[g->run] += 0x00020000;
++}
++
++static void
++lab_g5_op(struct lab_g5 *g, u32 code, u32 n, u32 a0, u32 a1)
++{
++	g->run = -1;
++	lab_g5_word(g, ((1 + n) << 16) | code);
++	if (n > 0)
++		lab_g5_word(g, a0);
++	if (n > 1)
++		lab_g5_word(g, a1);
++}
++
++static void
++lab_g5_wait(struct lab_g5 *g, u32 ns)
++{
++	lab_g5_op(g, 0x2e, 1, ns, 0);
++}
++
++/* the strobe: 0 into the strobe register, then one unit of waiting per counted write */
++static void
++lab_g5_flush(struct lab_g5 *g)
++{
++	if (g->pending && g->nparts) {
++		lab_g5_emit(g, g->strobe, 0x00000000);
++		lab_g5_op(g, 0x3a, 1, g->pending, 0);
++	}
++	g->pending = 0;
++}
++
++static bool
++lab_g5_w(struct lab_g5 *g, u32 reg, u32 val, int mode)
++{
++	if (mode == LAB_G5_C && !lab_g5_differs(g, reg, val))
++		return false;
++	if (mode == LAB_G5_O) {
++		if (reg != 0x137310) {
++			lab_g5_fail(g, "write mode O is kept for 0x137310 only");
++			return false;
++		}
++		if (g->d0_known && g->d0 == val)
++			return false;
++	}
++	/* writes the collected pad settings are strobed in before */
++	if ((reg >= 0x137000 && reg < 0x138000) || (reg >= 0x132000 && reg < 0x133000) ||
++	    (reg >= 0x100000 && reg < 0x101000) || lab_g5_is_part(reg) ||
++	    (reg >= 0x00e100 && reg < 0x00e300) || reg == 0x61c140)
++		lab_g5_flush(g);
++	lab_g5_emit(g, reg, val);
++	lab_g5_put(g, reg, val);
++	/* writes the strobe counter collects */
++	if ((reg >= 0x10f600 && reg < 0x10f900) || (reg >= 0x10fb00 && reg < 0x10fd00))
++		g->pending++;
++	return true;
++}
++
++/* wait for the end of training: bits 0-3 of register 0x974 of every active partition become 0 */
++static void
++lab_g5_waitparts(struct lab_g5 *g, bool zero)
++{
++	u32 p;
++
++	lab_g5_flush(g);
++	if (zero)
++		lab_g5_op(g, 0x00, 1, 0x00000000, 0);
++	for (p = 0; p < LAB_G5_PARTS; p++) {
++		if (!(g->parts & (1u << p)))
++			continue;
++		lab_g5_op(g, 0x01, 1, LAB_G5_PART0 + 0x974 + p * 0x1000, 0);
++		lab_g5_op(g, 0x15, 2, 0x0000000f, 0x0007a120);
++	}
++}
++
++/* rammap entry whose frequency range holds mhz; -1 = none (the empty "0-0" entry does not count) */
++static s32
++lab_g5_entry(const struct lab_g5_board *b, u32 mhz)
++{
++	u32 i, lo, hi;
++
++	for (i = 0; i < b->ncfg; i++) {
++		lo = b->cfg[i].M[0] | b->cfg[i].M[1] << 8;
++		hi = b->cfg[i].M[2] | b->cfg[i].M[3] << 8;
++		if (hi && lo <= mhz && mhz <= hi)
++			return i;
++	}
++	return -1;
++}
++
++/* 0xff names no timing. A range without a PERF level may still be a
++ * voltage-only source (GF110): RAMCFG supplies voltage, T[24] contributes
++ * zero. An index past the table is never a voltage-only sentinel. */
++static bool
++lab_g5_voltage_only(const struct lab_g5_board *b, u32 e)
++{
++	u32 i;
++
++	if (b->cfg[e].R[0][1] != 0xff)
++		return false;
++	for (i = 0; i < b->nlv; i++)
++		if (b->lv_mhz[i] && lab_g5_entry(b, b->lv_mhz[i]) == (s32)e)
++			return false;
++	return true;
++}
++
++static bool
++lab_g5_timing(struct lab_g5 *g, u32 mhz, bool voltage)
++{
++	const struct lab_g5_board *b = g->b;
++	s32 e = lab_g5_entry(b, mhz);
++	u32 slot, p, need = 1;
++
++	if (e < 0) {
++		lab_g5_fail(g, "no RAMMAP range for the requested frequency");
++		return false;
++	}
++	if (voltage && lab_g5_voltage_only(b, e))
++		return true;
++	if (!voltage) {
++		for (p = 0; p < LAB_G5_PARTS; p++) {
++			if (!(g->parts & (1u << p)))
++				continue;
++			slot = b->part_slot[p];
++			if (slot >= b->nslot) {
++				lab_g5_fail(g, "active partition has no RAMCFG set");
++				return false;
++			}
++			need |= 1u << slot;
++		}
++	}
++	for (slot = 0; slot < b->nslot; slot++) {
++		u8 ref = b->cfg[e].R[slot][1];
++
++		if ((need & (1u << slot)) && ref >= b->ntiming) {
++			g->bad_mhz = mhz;
++			g->bad_slot = slot;
++			lab_g5_fail(g, ref == 0xff ? "missing TIMING reference" : "TIMING index past table");
++			return false;
++		}
++	}
++	return true;
++}
++
++/* the rammap entry of the lowest frequency range */
++static s32
++lab_g5_low(const struct lab_g5_board *b)
++{
++	u32 i, lo, hi, best = 0;
++	s32 e = -1;
++
++	for (i = 0; i < b->ncfg; i++) {
++		lo = b->cfg[i].M[0] | b->cfg[i].M[1] << 8;
++		hi = b->cfg[i].M[2] | b->cfg[i].M[3] << 8;
++		if (hi && (e < 0 || lo < best)) {
++			best = lo;
++			e = i;
++		}
++	}
++	return e;
++}
++
++/* Clock source of a level: the flag of the VBIOS level table (bits 14-15 of the frequency word: 1 PLL, 2 divider);
++ * where it says nothing, the divider if it gives the frequency exactly out of 3240 MHz. mhz must not be 0. */
++static bool
++lab_g5_want_pll(const struct lab_g5_board *b, u32 mhz)
++{
++	u32 i, q;
++
++	for (i = 0; i < b->nlv; i++) {
++		if (b->lv_mhz[i] != mhz)
++			continue;
++		if (b->lv_flag[i] == 1)
++			return true;
++		if (b->lv_flag[i] == 2)
++			return false;
++	}
++	q = 3240 / mhz;
++	return (3240 % mhz) != 0 || q < 2 || q - 2 > 63;
++}
++
++/* The oscillator behind a clock source select register (0x137300 for the memory divider, 0x137320 for the input of the
++ * memory PLL chain). Bit 8 of the select picks one of two oscillators (0x00e800 or 0x00e820) and with it the byte of
++ * the divider field: bits 13:8 or bits 5:0 (upstream reads the frequencies the same way, clk/gf100.c). The oscillator
++ * runs at crystal * N / M of its coefficient register; a divider outputs twice that over (field + 2). Gives the
++ * doubled oscillator frequency in kHz as a fraction; false = not readable. */
++static bool
++lab_g5_clk_src(struct lab_g5 *g, u32 sel, u32 *sh, u64 *num, u64 *den)
++{
++	u32 pll = (sel & 0x100) ? 0x00e820 : 0x00e800, s, coef = 0, xt = 0;
++	bool have;
++
++	*sh = (sel & 0x100) ? 8 : 0;
++	if (lab_g5_peek(g, 0x101000, &s)) {		/* crystal by the straps, as upstream finds it */
++		switch (s & 0x00400040) {
++		case 0x00000000: xt = 13500; break;
++		case 0x00000040: xt = 14318; break;
++		case 0x00400000: xt = 27000; break;
++		default:         xt = 25000; break;
++		}
++	}
++	have = lab_g5_peek(g, pll + 4, &coef);
++	if (!xt || !have || !(coef & 0xff) || !(coef & 0xff00))
++		return false;
++	*num = 2ull * xt * ((coef >> 8) & 0xff);
++	*den = coef & 0xff;
++	return true;
++}
++
++/* The memory clock now, kHz as a fraction, from the registers. */
++static void
++lab_g5_now(struct lab_g5 *g)
++{
++	const struct lab_g5_board *b = g->b;
++	u32 v = 0, c = 0, rc = 0, d, sel = 0x103, sh, m, n, p;
++	u64 num, den;
++
++	if (!lab_g5_peek(g, 0x1373f0, &v))
++		v = 0;
++	g->on_pll = !!(v & 2);
++	if (g->on_pll) {
++		if (!lab_g5_peek(g, 0x132004, &c))
++			c = 0;
++		m = c & 0xff; n = (c >> 8) & 0xff; p = (c >> 16) & 0x3f;
++		if (!b->mpll.have) {
++			lab_g5_fail(g, "memory runs from the PLL and the VBIOS PLL table has no memory PLL");
++			return;
++		}
++		num = b->mpll.ref;
++		den = 1;
++		if (lab_g5_peek(g, 0x10fe24, &rc) && rc && (rc & 0xff) && b->rpll.have) {
++			num = (u64)b->rpll.ref * ((rc >> 8) & 0xff);
++			den = rc & 0xff;
++		}
++		if (m && p) {
++			num *= n;
++			den *= m * p;
++		} else {
++			num = 0;
++		}
++	} else {
++		if (!lab_g5_peek(g, 0x137310, &d)) {
++			lab_g5_fail(g, "memory clock divider register not readable");
++			return;
++		}
++		if (!lab_g5_peek(g, 0x137300, &sel))
++			sel = 0x103;
++		if (!lab_g5_clk_src(g, sel, &sh, &num, &den)) {
++			num = 3240000;
++			den = 1;
++		}
++		den *= ((d >> sh) & 0x3f) + 2;
++	}
++	if (!num) {
++		lab_g5_fail(g, "memory clock reads as zero");
++		return;
++	}
++	g->cnum = num;
++	g->cden = den;
++}
++
++/* The waiting unit after a strobe: 25 memory clock periods, ns; the clock is num / den kHz. At the start of a script
++ * and after a switch to the divider it is rounded up, after a switch to the PLL down (so in every recording; why the
++ * rounding differs is NOT UNDERSTOOD). */
++static u32
++lab_g5_unit(struct lab_g5 *g, u64 num, u64 den, bool down)
++{
++	u64 a = 25000000ull * den, q;
++
++	if (!num) {
++		lab_g5_fail(g, "waiting unit for a zero frequency");
++		return 0;
++	}
++	q = LAB_G5_DIV64(a, num);
++	if (!down && q * num != a)
++		q++;
++	return (u32)q;
++}
++
++/* Divider field for the output want kHz out of the doubled oscillator frequency num / den: the nearest divider (half
++ * goes up) minus 2. */
++static bool
++lab_g5_div(struct lab_g5 *g, u64 num, u64 den, u64 want, u32 *field)
++{
++	u64 d = den * want, q;
++
++	if (!d) {
++		lab_g5_fail(g, "divider for a zero frequency");
++		return false;
++	}
++	q = LAB_G5_DIV64(2 * num + d, 2 * d);
++	if (q < 2 || q - 2 > 63) {
++		lab_g5_fail(g, "divider out of the field's range");
++		return false;
++	}
++	*field = (u32)(q - 2);
++	if (num != q * d)
++		g->notes |= 1u << LAB_G5_N_DIV_INEXACT;
++	return true;
++}
++
++/* One reference frequency of the memory PLL search; see lab_g5_pll_calc(). */
++static void
++lab_g5_pll_try(struct lab_g5 *g, u64 ref, bool chain, u32 rc, u64 *bn, u64 *bd, bool *best, u64 *gnum, u64 *gden)
++{
++	const struct lab_g5_pll *mp = &g->b->mpll;
++	u64 want = (u64)g->tgt * 1000, vco, N, a, c, en, ed;
++	u32 P, M;
++
++	for (P = mp->min_p; P <= mp->max_p; P++) {
++		vco = want * P;
++		if (vco < mp->min_vco || vco > mp->max_vco)
++			continue;
++		for (M = mp->min_m; M <= mp->max_m; M++) {
++			if ((u64)mp->min_in * M > ref || ref > (u64)mp->max_in * M)
++				continue;
++			if (!ref) {
++				lab_g5_fail(g, "memory PLL: zero reference frequency");
++				return;
++			}
++			N = LAB_G5_DIV64(2 * vco * M + ref, 2 * ref);
++			if (N < mp->min_n || N > mp->max_n)
++				continue;
++			ed = (u64)M * P;
++			if (!ed) {
++				lab_g5_fail(g, "memory PLL: zero divider in the VBIOS limits");
++				return;
++			}
++			a = ref * N;
++			c = want * ed;
++			en = a > c ? a - c : c - a;	/* the frequency error is en / ed */
++			if (!*best || en * *bd < *bn * ed) {
++				*best = true;
++				*bn = en;
++				*bd = ed;
++				*gnum = a;
++				*gden = ed;
++				g->rcoef = chain ? rc : 0;
++				g->coef = P << 16 | (u32)N << 8 | M;
++			}
++		}
++	}
++}
++
++/* Coefficients of the reference PLL and of the memory PLL: a search within the VBIOS limits, the smallest frequency
++ * error wins, among equals the first found. All arithmetic is exact. Gives the frequency got as a fraction, kHz. */
++static bool
++lab_g5_pll_calc(struct lab_g5 *g, bool *chain, u64 *gnum, u64 *gden)
++{
++	const struct lab_g5_pll *mp = &g->b->mpll, *rp = &g->b->rpll;
++	u64 bn = 0, bd = 1, f1;
++	bool best = false;
++	u32 n1, m1;
++
++	if (!mp->have) {
++		lab_g5_fail(g, "the VBIOS PLL table has no memory PLL");
++		return false;
++	}
++	*chain = rp->have && rp->max_n > rp->min_n;
++	if (*chain) {
++		for (n1 = rp->min_n; n1 <= rp->max_n && !g->err; n1++) {
++			for (m1 = rp->min_m; m1 <= rp->max_m && !g->err; m1++) {
++				if (!m1) {
++					lab_g5_fail(g, "reference PLL: zero divider in the VBIOS limits");
++					return false;
++				}
++				f1 = LAB_G5_DIV64((u64)rp->ref * n1, m1);
++				if (f1 < rp->min_vco || f1 > rp->max_vco)
++					continue;
++				lab_g5_pll_try(g, f1, true, 1u << 16 | n1 << 8 | m1, &bn, &bd, &best, gnum, gden);
++			}
++		}
++	} else {
++		lab_g5_pll_try(g, mp->ref, false, 0, &bn, &bd, &best, gnum, gden);
++	}
++	if (g->err)
++		return false;
++	if (!best) {
++		lab_g5_fail(g, "memory PLL: no coefficients for the target within the VBIOS limits");
++		return false;
++	}
++	return true;
++}
++
++/* A register field from the VBIOS tables: the field's mask and its value (formulas found on GF114 by comparing two
++ * cards, then confirmed on every recorded board). */
++static u32
++lab_g5_f(u32 reg, const u8 *T, const u8 *R, u32 mhz, u32 *mask)
++{
++	switch (reg) {
++	case 0x10f338:
++		*mask = 0x00000020;
++		return mhz < 1000 ? 0x00000020 : 0;
++	case 0x10f300:
++		*mask = 0x00000f78;
++		return (((u32)T[2] - 5) << 3) | (((u32)T[0] - 4) << 8);
++	case 0x10f294:
++		*mask = 0x03ffc07f;
++		return (u32)T[11] << 20 | (u32)T[10] << 14 | T[2];
++	case 0x10f2a0:
++		*mask = 0x001f8000;
++		return (u32)T[12] << 15;
++	case 0x10f808:
++		*mask = 0x32a00000;
++		return (R[2] & 0x04) ? 0 : 0x32a00000;
++	case 0x10f344:
++		*mask = 0x00000ff1;
++		return (u32)R[12] << 4 | ((R[3] >> 6) & 1);
++	case 0x10f348:
++		*mask = 0x00000088;
++		return (u32)((R[4] >> 5) & 1) << 7 | (u32)((R[3] >> 5) & 1) << 3;
++	}
++	*mask = 0;
++	return 0;
++}
++
++/* the formula's field over the current value of the register */
++static u32
++lab_g5_fv(struct lab_g5 *g, u32 reg, const u8 *T, const u8 *R)
++{
++	u32 mask, f = lab_g5_f(reg, T, R, g->tgt, &mask);
++
++	u32 base = lab_g5_cur(g, reg);
++
++	/* Some boards still expose this init command on the first switch.
++	 * Restore WL from the mapped VBIOS column before applying the target
++	 * timing. Keep every other live value and the normal write sequence. */
++	if (reg == 0x10f300 && base == 0x00e00020) {
++		u32 common = g->b->init_mr0[0], p0 = g->b->init_mr0[1];
++
++		if (!common || common == ~0u || (p0 && p0 != common)) {
++			lab_g5_fail(g, "GDDR5: missing or conflicting VBIOS MR0 timing");
++			return 0;
++		}
++		base = common;
++	}
++	return (base & ~mask) | (f & mask);
++}
++
++/* After a common write: partitions with another memory kind get their own value (the same formula over the second
++ * table set) if it differs from what the partition holds now. */
++static bool
++lab_g5_per_part(struct lab_g5 *g, u32 reg, s32 e)
++{
++	const struct lab_g5_board *b = g->b;
++	u32 p, a, mask, f, slot;
++	bool done = false;
++
++	for (p = 0; p < LAB_G5_PARTS; p++) {
++		if (!(g->odd & (1u << p)))
++			continue;
++		slot = b->part_slot[p];
++		a = LAB_G5_PART0 + p * 0x1000 + (reg & 0xfff);
++		f = lab_g5_f(reg, b->cfg[e].T[slot], b->cfg[e].R[slot], g->tgt, &mask);
++		done |= lab_g5_w(g, a, (lab_g5_cur(g, a) & ~mask) | (f & mask), LAB_G5_C);
++	}
++	return done;
++}
++
++/* Reference voltage line (DCB function 0x2e): state 1 when the target runs with 60 Ohm data line termination (timing
++ * byte 14 bit 0), else state 0; state 1 is set before the clock change, state 0 after it. */
++static bool
++lab_g5_vref(struct lab_g5 *g, bool odt)
++{
++	const struct lab_g5_gpio *q = &g->b->vref;
++
++	if (!q->have)
++		return false;
++	return lab_g5_w(g, q->reg, (lab_g5_cur(g, q->reg) & ~(1u << q->shift)) |
++				   (u32)((odt ? q->log1 : q->log0) & 1) << q->shift, LAB_G5_C);
++}
++
++static void
++lab_g5_reset(struct lab_g5 *g)
++{
++	u32 i;
++
++	for (i = 0; i < LAB_G5_ST_SIZE; i++)
++		g->sfl[i] = 0;
++	g->sused = 0;
++}
++
++/* Start of a build: the inputs are set, everything else is cleared, the memory clock is read. */
++static void
++lab_g5_start(struct lab_g5 *g)
++{
++	u32 p;
++
++	lab_g5_reset(g);
++	g->nscr = g->npre = g->npost = g->nboot = 0;
++	g->notes = 0;
++	g->bad_mhz = g->bad_slot = 0;
++	g->err = NULL;
++	g->coef = g->rcoef = g->div = 0;
++	g->on_pll = g->tgt_pll = false;
++	g->cnum = 0;
++	g->cden = 1;
++	g->pending = 0;
++	g->run = -1;
++	g->odd = 0;
++	g->mainp = g->parts;
++	g->nparts = 0;
++	for (p = 0; p < LAB_G5_PARTS; p++)
++		if (g->parts & (1u << p))
++			g->nparts++;
++	g->strobe = g->nparts ? 0x13d834 + 0x40 * (g->nparts - 1) : 0;
++	g->d0_known = false;
++	g->d0 = 0;
++	if (!g->tgt) {
++		lab_g5_fail(g, "no target frequency");
++		return;
++	}
++	lab_g5_now(g);
++}
++
++static void
++lab_g5_host(struct lab_g5 *g, bool post, u32 reg, u32 val)
++{
++	u32 (*list)[2] = post ? g->post : g->pre;
++	u32 *n = post ? &g->npost : &g->npre;
++
++	if (*n >= LAB_G5_HOST_MAX) {
++		lab_g5_fail(g, "too many host writes");
++		return;
++	}
++	list[*n][0] = reg;
++	list[*n][1] = val;
++	(*n)++;
++	if (post)		/* writes after the script: each one is computed from the state the previous left */
++		lab_g5_put(g, reg, val);
++}
++
++/* "Frequency range registers" 0x10f4xx from a rammap entry: the packed word (bytes 5-8) and byte 10. The layout of the
++ * word is that of Kepler upstream (fb/ramgk104.c, gk104_ram_prog_0); byte 10 goes to bits 8-15 of 0x10f444. Register
++ * 0x10f440 (bits 16-23 = byte 9) is kept only on boards whose VBIOS init scripts set it too (every GF110 in the
++ * recordings); its place in the group is NVIDIA's: before 0x10f444. NOT UNDERSTOOD: on the other boards NVIDIA's driver
++ * writes 0x22f84f10 there once at start. */
++static void
++lab_g5_range(struct lab_g5 *g, const struct lab_g5_cfg *L, bool post)
++{
++	const u8 *M = L->M;
++	u32 word = M[5] | M[6] << 8 | M[7] << 16 | (u32)M[8] << 24;
++
++	lab_g5_host(g, post, 0x10f468, (lab_g5_get(g, 0x10f468) & ~0x001ff1ff) | (word & 0x1ff) | ((word >> 9) & 0x1ff) << 12);
++	lab_g5_host(g, post, 0x10f420, (lab_g5_get(g, 0x10f420) & ~0x00000001) | ((word >> 18) & 1));
++	lab_g5_host(g, post, 0x10f430, (lab_g5_get(g, 0x10f430) & ~0x00000001) | ((word >> 19) & 1));
++	/* bits 8-12 of 0x10f400 are the hardware's own: only the field is replaced */
++	lab_g5_host(g, post, 0x10f400, (lab_g5_get(g, 0x10f400) & ~0x0000001f) | ((word >> 20) & 0x1f));
++	lab_g5_host(g, post, 0x10f410, (lab_g5_get(g, 0x10f410) & ~0x00000200) | ((word >> 25) & 1) << 9);
++	if (g->b->dev440)
++		lab_g5_host(g, post, 0x10f440, (lab_g5_get(g, 0x10f440) & ~0x00ff0000) | (u32)M[9] << 16);
++	lab_g5_host(g, post, 0x10f444, (lab_g5_get(g, 0x10f444) & ~0x0000ffa0) | (u32)M[10] << 8 |
++				       ((word >> 26) & 1) << 5 | ((word >> 27) & 1) << 7);
++}
++
++/* Host writes BEFORE the script (NVIDIA's driver makes them itself, outside the script):
++ * 1) 0x10f050 bits 10 and 12 select the frequency range: the low one (bit 10) for the time of the switch — only where
++ *    one of the two bits is set already (the big controller of the first generation has neither), and only if the
++ *    value changes;
++ * 2) the range registers go to the values of the lowest rammap entry, whatever the switch; written always;
++ * 3) target on the PLL while memory runs from the divider, and bit 1 (IDDQ, power removed) is set in the control
++ *    register of the reference PLL: the register is written as it is, then with the bit cleared. After the VBIOS the
++ *    bit is set in both PLLs; NVIDIA's driver clears the memory PLL's once before its first script (lab_g5_boot) and
++ *    the reference PLL's here, before the first rise onto the PLL. After that the bit is clear and nothing is written.
++ * 09.12, after the ORDER of these writes was compared with NVIDIA's (lab/memgen-gddr5.py hostseq; before that only
++ * the resulting register values were compared, and those agreed): the rule used to do more than NVIDIA does. Before
++ * every rise onto the PLL it set and cleared IDDQ in both PLLs, taking their power away and back; NVIDIA never does
++ * that (memory PLL: 0 of 89 rises on 13 boards; reference PLL: only while the bit is set). And 0x10f050 was written
++ * before and after every script; NVIDIA writes it at the start and at the end of a core level change (one script or
++ * several in a row), not between the scripts of one change. Every extra write of 0x10f050 wrote the value already
++ * there, so the rule is now "write if it changes": our writes are a subsequence of NVIDIA's, and NVIDIA's writes that
++ * we do not make change nothing. */
++static void
++lab_g5_pre(struct lab_g5 *g)
++{
++	const struct lab_g5_board *b = g->b;
++	bool cur_pll;
++	u32 c, i, v;
++	s32 low;
++
++	if (g->err)
++		return;
++	cur_pll = !!(lab_g5_get(g, 0x1373f0) & 2);
++	c = lab_g5_get(g, 0x10f050);
++	if ((c & 0x1400) && ((c & ~0x1400) | 0x400) != c)
++		lab_g5_host(g, false, 0x10f050, (c & ~0x1400) | 0x400);
++	low = lab_g5_low(b);
++	if (low < 0) {
++		lab_g5_fail(g, "rammap has no entry with a frequency range");
++		return;
++	}
++	lab_g5_range(g, &b->cfg[low], false);
++	if (lab_g5_want_pll(b, g->tgt) && !cur_pll && b->rpll.have && b->rpll.max_n > b->rpll.min_n) {
++		v = lab_g5_get(g, 0x10fe20);
++		if (v & 2) {
++			lab_g5_host(g, false, 0x10fe20, v);
++			lab_g5_host(g, false, 0x10fe20, v & ~2);
++		}
++	}
++	/* all of them are computed from the state before the first one */
++	for (i = 0; i < g->npre && !g->err; i++)
++		lab_g5_put(g, g->pre[i][0], g->pre[i][1]);
++}
++
++/* Host writes AFTER the script, each computed from the state the previous one left:
++ * 0) big controller of the second generation only (GF110): a pulse of bit 16 of 0x10f050, the same as at the start of
++ *    the script (NOT UNDERSTOOD);
++ * 1) a pair of bits of 0x10f824 and bit 30 of 0x10f808 by bit 4 of ramcfg byte 2 of the target — the second half of
++ *    what the script began before stopping the memory;
++ * 2) target on the divider: the enable bit of the memory PLL is cleared;
++ * 3) the range registers go to the values of the target's rammap entry, 0x10f050 to the target's range (bit 12 if the
++ *    entry starts above 450 MHz, else bit 10) if that changes its value (see lab_g5_pre, "09.12"). */
++static void
++lab_g5_post(struct lab_g5 *g)
++{
++	const struct lab_g5_board *b = g->b;
++	const u8 *R;
++	bool gen2 = false;
++	u32 c, i, n;
++	s32 e;
++
++	if (g->err)
++		return;
++	e = lab_g5_entry(b, g->tgt);
++	if (e < 0) {
++		lab_g5_fail(g, "no rammap entry for the target frequency");
++		return;
++	}
++	R = b->cfg[e].R[0];
++	if (g->gen2 < 0) {
++		for (i = 0; i < 3 && !gen2; i++)
++			gen2 = lab_g5_get(g, 0x100760 + 4 * i) != 0;
++	} else {
++		gen2 = g->gen2 != 0;
++	}
++	if (b->big && gen2) {
++		lab_g5_host(g, true, 0x10f050, lab_g5_get(g, 0x10f050) | 0x00010000);
++		lab_g5_host(g, true, 0x10f050, lab_g5_get(g, 0x10f050) & ~0x00010000);
++	}
++	if (R[2] & 0x10) {
++		lab_g5_host(g, true, 0x10f824, lab_g5_get(g, 0x10f824) | 0x00000180);
++		lab_g5_host(g, true, 0x10f808, lab_g5_get(g, 0x10f808) & ~0x40000000);
++	} else {
++		lab_g5_host(g, true, 0x10f824, lab_g5_get(g, 0x10f824) | 0x00000600);
++	}
++	if (!lab_g5_want_pll(b, g->tgt))
++		lab_g5_host(g, true, 0x132000, lab_g5_get(g, 0x132000) & ~0x00000001);
++	lab_g5_range(g, &b->cfg[e], true);
++	c = lab_g5_get(g, 0x10f050);
++	n = (c & ~0x1400) | ((u32)(b->cfg[e].M[0] | b->cfg[e].M[1] << 8) > 450 ? 0x1000 : 0x400);
++	if ((c & 0x1400) && n != c)
++		lab_g5_host(g, true, 0x10f050, n);
++}
++
++/* The script that takes memory to the level g->tgt, built from the VBIOS tables and the register state. */
++static void
++lab_g5_script(struct lab_g5 *g)
++{
++	const struct lab_g5_board *b = g->b;
++	static const u32 keepreg[4] = { 0x10f800, 0x10f828, 0x10f614, 0x10f824 };
++	static const u32 trainset[4][3] = {		/* register, value for a PLL target, for a divider target */
++		{ 0x10f988, 0x2004ff00, 0x20010000 }, { 0x10f98c, 0x003fc040, 0x00000000 },
++		{ 0x10f990, 0x20012001, 0x20012001 }, { 0x10f998, 0x00011a00, 0x00010a00 },
++	};
++	static const u8 tdiff[14] = { 0, 1, 3, 5, 7, 9, 12, 13, 14, 19, 20, 21, 22, 24 };
++	const u8 *T, *R, *M, *T2, *R2;
++	u32 r76[3], n76 = 0, keep[4] = { 0, 0, 0, 0 };
++	u32 rs = b->rs, p, i, v, at, ec, g604, gnib, e1, mr5, m7, pm, sh_r = 0, sh_d = 0, nref = 0, n = 0, dmask = 0;
++	u32 dvreg = 0, dvval = 0, wrap, v644, v640, out;
++	u64 gnum = 0, gden = 1, fnum, fden, refk;
++	bool gen2, anyk = false, anynz = false, b4, tgt_pll, cur_pll, odt, dv = false, chain = false, d644, d640, diff;
++	const struct lab_g5_gpio *vd = &b->vddq;
++	s32 e, ev;
++
++	if (g->err)
++		return;
++	g->pending = 0;
++	g->run = -1;
++	g->nscr = 0;
++	if (!lab_g5_timing(g, g->tgt, false) || (g->vsrc && !lab_g5_timing(g, g->vsrc, true)))
++		return;
++	e = lab_g5_entry(b, g->tgt);
++	M = b->cfg[e].M; R = b->cfg[e].R[0]; T = b->cfg[e].T[0];
++	tgt_pll = lab_g5_want_pll(b, g->tgt);
++
++	/* partitions with another memory kind and their level from the second table set */
++	g->odd = 0;
++	for (p = 0; p < LAB_G5_PARTS; p++) {
++		if (!(g->parts & (1u << p)) || !b->part_slot[p])
++			continue;
++		g->odd |= 1u << p;
++		/* In the recordings (one board) the second set differed in CL (timing byte 2) and ramcfg byte 12 only, and
++		 * the per-partition writes were MR0, 0x10f294 and MR6. Any other difference is a case the recordings do
++		 * not cover: say so. */
++		T2 = b->cfg[e].T[b->part_slot[p]]; R2 = b->cfg[e].R[b->part_slot[p]];
++		diff = false;
++		for (i = 0; i < 14; i++)
++			diff |= T[tdiff[i]] != T2[tdiff[i]];
++		for (i = 0; i < 16; i++) {	/* the ramcfg bytes used on this path */
++			if (!(i == 2 || i == 4 || i == 11 || i == 13 ||
++			      (!tgt_pll && (i == 5 || i == 7 || ((M[13] & 2) && (i == 6 || i == 10))))))
++				continue;
++			if (i < rs)
++				diff |= R[i] != R2[i];
++		}
++		diff |= ((R[3] ^ R2[3]) & ~0x40) != 0;
++		if (diff)
++			g->notes |= 1u << LAB_G5_N_KIND_DIFF;
++	}
++	g->mainp = g->parts & ~g->odd;
++	if (!g->mainp)
++		g->mainp = g->parts;
++
++	/* Two signs of the chip family that the set of steps depends on. Both are indirect (NOT UNDERSTOOD: no causal
++	 * link is proven), both come from the hardware or the VBIOS, not from the chip name:
++	 *   b->big — "big" memory controller (GF100 and GF110 in the recordings);
++	 *   gen2   — second generation (GF110, GF114, GF116 in the recordings): the three registers 0x10076x are
++	 *            non-zero after the VBIOS has run. */
++	for (i = 0; i < 3; i++) {
++		if (lab_g5_peek(g, 0x100760 + 4 * i, &v)) {
++			anyk = true;
++			if (v) {
++				anynz = true;
++				r76[n76++] = 0x100760 + 4 * i;
++			}
++		}
++	}
++	if (g->gen2 < 0) {
++		gen2 = anynz;
++		if (!anyk)
++			g->notes |= 1u << LAB_G5_N_GEN_UNKNOWN;
++	} else {
++		gen2 = g->gen2 != 0;
++	}
++	g->d0_known = lab_g5_peek(g, 0x137310, &g->d0);
++	if (!g->d0_known)
++		g->d0 = 0;
++
++	b4 = !!(R[2] & 0x10);
++	cur_pll = !!(lab_g5_cur(g, 0x1373f0) & 2);
++	g->tgt_pll = tgt_pll;
++	/* MR1 (0x10f330): bits 0-1 output drive, 2-3 data line termination, 4-5 address line termination. Timing byte 22
++	 * holds TWO values for the address lines: bits 1:0 and bits 3:2. The second is taken by boards with bit 22 set in
++	 * 0x10f200 (in the recordings they all have 4 memory chips per partition instead of 2). NOT UNDERSTOOD: that the
++	 * bit means "two chips on the address bus" is a conclusion from the coincidence. */
++	at = (lab_g5_cur(g, 0x10f200) & 0x00400000) ? (T[22] >> 2) & 3 : T[22] & 3;
++	ec = (tgt_pll ? 0x10000 : 0) | (b4 ? 0 : 0x20000) | (u32)(R[11] & 0xf) * 0x101;	/* 0x1373ec of the target */
++	odt = !!(T[14] & 1);			/* 60 Ohm data line termination */
++	if (tgt_pll != odt)
++		g->notes |= 1u << LAB_G5_N_PLL_ODT;
++	if (T[19])
++		g->notes |= 1u << LAB_G5_N_WDELAY;
++
++	/* ---- memory supply voltage and the fields that travel with it */
++	if (g->vsrc) {
++		ev = lab_g5_entry(b, g->vsrc);
++		g604 = b->cfg[ev].R[0][4] & 3;
++		gnib = b->cfg[ev].R[0][1] == 0xff ? 0 : b->cfg[ev].T[0][24] & 7;
++		if (vd->have) {
++			out = ((b->cfg[ev].R[0][4] & 8) ? vd->log0 : vd->log1) & 1;	/* bit 3: lowered voltage, state 0 */
++			v = lab_g5_cur(g, vd->reg);
++			dvreg = vd->reg;
++			dvval = (v & ~(1u << vd->shift)) | out << vd->shift;
++			dv = dvval != v;
++		}
++	} else {
++		g604 = (lab_g5_cur(g, 0x10f604) >> 8) & 3;
++		gnib = (lab_g5_cur(g, 0x10f614) >> 28) & 7;
++	}
++	if (dv && (cur_pll || tgt_pll)) {	/* NVIDIA changes the voltage only between divider levels */
++		g->notes |= 1u << LAB_G5_N_VOLT_PLL;
++		dv = false;
++	}
++	if (g->wrap_mode) {
++		wrap = g->wrap_val;
++	} else {
++		wrap = b->have_pwrd ? b->pwrd : 0;
++		if (dv && !b->have_pwrd)
++			g->notes |= 1u << LAB_G5_N_NO_PWRD;
++	}
++	if (dv && !b->have_settle)
++		g->notes |= 1u << LAB_G5_N_NO_SETTLE;
++
++	/* ---------------- before the memory is stopped */
++	lab_g5_op(g, 0x39, 1, lab_g5_unit(g, g->cnum, g->cden, false), 0);
++	lab_g5_w(g, 0x132100, 0x00000001, LAB_G5_A);
++	if (tgt_pll && !cur_pll) {
++		/* memory runs from the divider: the reference PLL and the memory PLL can be started and locked ahead */
++		if (!lab_g5_pll_calc(g, &chain, &gnum, &gden))
++			return;
++		/* the input of the first PLL of the chain comes from the oscillator through a divider: the VBIOS PLL table
++		 * names its frequency (405 MHz = 3240 / 8 on every recorded board, field 6) */
++		refk = chain ? b->rpll.ref : b->mpll.ref;
++		v = lab_g5_cur(g, 0x137320);
++		if (!lab_g5_clk_src(g, v, &sh_r, &fnum, &fden)) {
++			fnum = 3240000;
++			fden = 1;
++			g->notes |= 1u << LAB_G5_N_OSC_UNREAD;
++		}
++		if (!lab_g5_div(g, fnum, fden, refk, &nref))
++			return;
++		v = 0;
++		if (chain) {
++			v = lab_g5_cur(g, 0x10fe20) & ~0x00000005;
++			lab_g5_w(g, 0x10fe20, v, LAB_G5_A);
++		}
++		lab_g5_w(g, 0x137320, lab_g5_cur(g, 0x137320) | 0x00000003, LAB_G5_A);
++		lab_g5_w(g, 0x137330, (lab_g5_cur(g, 0x137330) & ~(0x3fu << sh_r)) | nref << sh_r, LAB_G5_A);
++		if (chain) {
++			lab_g5_w(g, 0x10fe24, g->rcoef, LAB_G5_C);
++			lab_g5_w(g, 0x10fe20, v | 0x00000001, LAB_G5_A);
++			lab_g5_op(g, 0x00, 1, 0x00020000, 0);
++			lab_g5_op(g, 0x01, 1, 0x00137390, 0);
++			lab_g5_op(g, 0x15, 2, 0x00020000, 0x0000fa00);
++			lab_g5_w(g, 0x10fe20, v | 0x00000005, LAB_G5_A);
++		}
++		lab_g5_w(g, 0x132004, g->coef, LAB_G5_A);
++		lab_g5_w(g, 0x132000, lab_g5_cur(g, 0x132000) | 0x00000101, LAB_G5_A);
++		lab_g5_op(g, 0x00, 1, 0x00000002, 0);
++		lab_g5_op(g, 0x01, 1, 0x00137390, 0);
++		lab_g5_op(g, 0x15, 2, 0x00000002, 0x0000fa00);
++		/* NOT UNDERSTOOD: the meaning of 0x10fb04/08 */
++		lab_g5_w(g, 0x10fb04, lab_g5_cur(g, 0x10fb04) & ~0x0000ffff, LAB_G5_A);
++		lab_g5_w(g, 0x10fb08, lab_g5_cur(g, 0x10fb08) & ~0x0000ffff, LAB_G5_A);
++	}
++	if (!tgt_pll) {
++		v = lab_g5_cur(g, 0x137300);
++		if (!lab_g5_clk_src(g, v, &sh_d, &fnum, &fden)) {
++			fnum = 3240000;
++			fden = 1;
++			g->notes |= 1u << LAB_G5_N_OSC_UNREAD;
++		}
++		if (!lab_g5_div(g, fnum, fden, (u64)g->tgt * 1000, &n))
++			return;
++		g->div = n;
++		dmask = 0x3fu << sh_d;
++		n <<= sh_d;
++	}
++	if (cur_pll && !tgt_pll) {
++		/* memory runs from the PLL: the target's divider can be set ahead (bit 27 keeps it off for now) */
++		lab_g5_w(g, 0x137310, (lab_g5_cur(g, 0x137310) & ~dmask) | n, LAB_G5_C);
++		lab_g5_w(g, 0x137300, lab_g5_cur(g, 0x137300) | 0x00000003, LAB_G5_A);
++	}
++	/* training settings: one set for a PLL target, one for a divider target. NOT UNDERSTOOD: the meaning of the
++	 * fields; the numbers are the same on every board */
++	for (i = 0; i < 4; i++)
++		lab_g5_w(g, trainset[i][0], trainset[i][tgt_pll ? 1 : 2], LAB_G5_A);
++	lab_g5_op(g, 0x39, 1, lab_g5_unit(g, g->cnum, g->cden, false), 0);
++	lab_g5_w(g, 0x100b0c, 0x00080012, LAB_G5_A);
++	if (g->display == LAB_G5_DISP_VBLANK) {
++		lab_g5_op(g, 0x14, 2, 0x00000000, LAB_G5_FRAME_TO);
++		lab_g5_op(g, 0x14, 2, 0x00010000, LAB_G5_FRAME_TO);
++	}
++	if (g->display != LAB_G5_DISP_NONE)
++		lab_g5_w(g, 0x611200, 0x00003300, LAB_G5_A);
++	lab_g5_op(g, 0x34, 1, 0x0000000a, 0);
++	lab_g5_op(g, 0x20, 2, 0x00000001, 0x00000000);
++
++	/* ---------------- memory is stopped */
++	if (b->big && gen2) {
++		/* NOT UNDERSTOOD: a pulse of bit 16 of 0x10f050 — read, set, write, pause, clear (script ops 0x0b read,
++		 * 0x02 OR, 0x04 AND, 0x0d write, 0x22 pause). In the recordings: GF110 only (two boards, every script) */
++		lab_g5_op(g, 0x0b, 1, 0x0010f050, 0);
++		lab_g5_op(g, 0x02, 1, 0x00010000, 0);
++		lab_g5_op(g, 0x01, 1, 0x0010f050, 0);
++		lab_g5_op(g, 0x0d, 0, 0, 0);
++		lab_g5_op(g, 0x0b, 1, 0x0010f050, 0);
++		lab_g5_op(g, 0x22, 1, 0x0000000b, 0);
++		lab_g5_op(g, 0x04, 1, 0xfffeffff, 0);
++		lab_g5_op(g, 0x0d, 0, 0, 0);
++	}
++	/* MR1 ahead: termination that the target has ON is set before the clock change — data lines (field not 0) and
++	 * address lines (field not 3) separately; termination is switched off later, by the common MR1 write (upstream
++	 * does the same for Kepler: "turn termination on early"). The drive strength goes in the common write only. */
++	e1 = lab_g5_cur(g, 0x10f330);
++	if (T[14] & 3)
++		e1 = (e1 & ~0x0000000c) | (u32)(T[14] & 3) << 2;
++	if (at != 3)
++		e1 = (e1 & ~0x00000030) | at << 4;
++	if (((u32)(T[14] >> 4) & 3) != (lab_g5_cur(g, 0x10f330) & 3))
++		g->notes |= 1u << LAB_G5_N_DRIVE;
++	lab_g5_w(g, 0x10f330, e1, LAB_G5_C);
++	if (odt) {
++		/* the target has termination on: the reference voltage line goes first */
++		if (lab_g5_vref(g, odt))
++			lab_g5_wait(g, 20000);
++	}
++	/* Bit 11 of 0x10f200 is always cleared for the time of the switch (upstream for NV50 and GT215: "always disable
++	 * this bit during reclock") and set back at the end only if the target has bit 1 of rammap byte 4 (as upstream
++	 * for GT215: rammap_10_04_02). NOT UNDERSTOOD: what the bit enables. */
++	lab_g5_w(g, 0x10f200, lab_g5_cur(g, 0x10f200) & ~0x00000800, LAB_G5_C);
++	if (!b4)
++		lab_g5_w(g, 0x10f808, lab_g5_cur(g, 0x10f808) | 0x40000000, LAB_G5_A);
++	if (!tgt_pll)
++		lab_g5_w(g, 0x10f824, lab_g5_cur(g, 0x10f824) & ~(b4 ? 0x00000600u : 0x00000180u), LAB_G5_A);
++	lab_g5_w(g, 0x10f210, 0x00000000, LAB_G5_A);
++	lab_g5_wait(g, 1000);
++	if (cur_pll) {
++		lab_g5_w(g, 0x10f910, lab_g5_cur(g, 0x10f910) & ~0x01000000, LAB_G5_C);
++		lab_g5_w(g, 0x10f914, lab_g5_cur(g, 0x10f914) & ~0x01000000, LAB_G5_C);
++	}
++	lab_g5_w(g, 0x10f310, 0x00000001, LAB_G5_A);
++	lab_g5_wait(g, 1000);
++	lab_g5_w(g, 0x10f090, 0x00000061, LAB_G5_A);
++	lab_g5_w(g, 0x10f090, 0xc000007f, LAB_G5_A);
++	lab_g5_wait(g, 1000);
++
++	/* ---------------- the clock change */
++	if (!cur_pll && !tgt_pll) {
++		lab_g5_w(g, 0x1373ec, ec, LAB_G5_C);
++		if (dv) {
++			if (wrap) {
++				/* The wrapper of a voltage change: four registers are set before the line is written and put
++				 * back after. 0x10f824 gets cfg_pwrd_val of the rammap header. NOT UNDERSTOOD: the other
++				 * three are constant bits, the same on every board. */
++				for (i = 0; i < 4; i++)
++					keep[i] = lab_g5_cur(g, keepreg[i]);
++				lab_g5_w(g, 0x10f800, keep[0] | 0x00002000, LAB_G5_A);
++				lab_g5_w(g, 0x10f828, keep[1] | 0x00300000, LAB_G5_A);
++				lab_g5_w(g, 0x10f614, keep[2] & ~0x00000100, LAB_G5_A);
++				lab_g5_w(g, 0x10f824, wrap, LAB_G5_A);
++			}
++			lab_g5_w(g, dvreg, dvval, LAB_G5_C);
++		}
++		lab_g5_w(g, 0x137310, (lab_g5_cur(g, 0x137310) & ~dmask) | n, LAB_G5_C);
++		if (dv) {
++			/* supply voltage settle time (rammap header byte 7) */
++			lab_g5_wait(g, (b->have_settle ? b->settle : 64) * 1000);
++			if (wrap)
++				for (i = 0; i < 4; i++)
++					lab_g5_w(g, keepreg[i], keep[i], LAB_G5_A);
++		}
++	} else if (!cur_pll && tgt_pll) {
++		lab_g5_w(g, 0x10f824, (lab_g5_cur(g, 0x10f824) & ~0x00000023) | 0x00000780, LAB_G5_C);
++		lab_g5_w(g, 0x10f800, lab_g5_cur(g, 0x10f800) & ~0x00000004, LAB_G5_C);
++		lab_g5_w(g, 0x1373ec, (lab_g5_cur(g, 0x1373ec) & ~0x00000f0f) | (u32)(R[11] & 0xf) * 0x101, LAB_G5_A);
++		lab_g5_w(g, 0x1373f0, lab_g5_cur(g, 0x1373f0) | 0x00000002, LAB_G5_C);
++		v = (lab_g5_cur(g, 0x10f830) & ~0x00000007) | 0x40600000;
++		lab_g5_w(g, 0x10f830, v, LAB_G5_A);
++		lab_g5_w(g, 0x10f830, v & ~0x00200000, LAB_G5_A);
++		lab_g5_w(g, 0x1373f8, lab_g5_cur(g, 0x1373f8) & ~0x00002000, LAB_G5_C);
++		lab_g5_w(g, 0x132100, 0x00000101, LAB_G5_A);
++		lab_g5_w(g, 0x137310, lab_g5_cur(g, 0x137310) | 0x08000000, LAB_G5_C);
++		lab_g5_w(g, 0x10f050, lab_g5_cur(g, 0x10f050), LAB_G5_A);	/* NOT UNDERSTOOD: the current value is written */
++		lab_g5_w(g, 0x1373ec, ec, LAB_G5_C);
++		lab_g5_w(g, 0x1373f0, 0x00000002, LAB_G5_C);
++		lab_g5_op(g, 0x39, 1, lab_g5_unit(g, gnum, gden, true), 0);
++		lab_g5_w(g, 0x132100, 0x00000001, LAB_G5_A);
++		lab_g5_w(g, 0x1373f8, lab_g5_cur(g, 0x1373f8) | 0x00002000, LAB_G5_C);
++		lab_g5_wait(g, 2000);
++		lab_g5_w(g, 0x10f808, lab_g5_cur(g, 0x10f808) | 0x00080000, LAB_G5_C);
++		lab_g5_w(g, 0x10f830, lab_g5_cur(g, 0x10f830) & ~0x40000000, LAB_G5_C);
++		lab_g5_w(g, 0x10f200, lab_g5_cur(g, 0x10f200) & ~0x00008000, LAB_G5_C);
++	} else if (cur_pll && !tgt_pll) {
++		/* bit 16 (clock from the PLL) is cleared and bit 17 set by the target at once; the nibbles follow later */
++		lab_g5_w(g, 0x1373ec, (lab_g5_cur(g, 0x1373ec) & ~0x00030000) | (b4 ? 0 : 0x00020000), LAB_G5_C);
++		lab_g5_w(g, 0x10f808, lab_g5_cur(g, 0x10f808) & ~0x00080000, LAB_G5_C);
++		lab_g5_w(g, 0x10f200, lab_g5_cur(g, 0x10f200) | 0x00008000, LAB_G5_C);
++		v = lab_g5_cur(g, 0x10f830);
++		lab_g5_w(g, 0x10f830, v | 0x41000000, LAB_G5_A);
++		lab_g5_w(g, 0x10f830, v | 0x40000000, LAB_G5_A);
++		lab_g5_w(g, 0x132100, 0x00000101, LAB_G5_A);
++		lab_g5_w(g, 0x137310, (g->d0 & ~dmask) | n, LAB_G5_O);
++		lab_g5_w(g, 0x10f050, lab_g5_cur(g, 0x10f050), LAB_G5_A);	/* NOT UNDERSTOOD: the current value is written */
++		lab_g5_w(g, 0x1373ec, ec, LAB_G5_C);
++		lab_g5_w(g, 0x1373f0, lab_g5_cur(g, 0x1373f0) | 0x00000001, LAB_G5_C);
++		lab_g5_w(g, 0x137310, lab_g5_cur(g, 0x137310) & ~0x08000000, LAB_G5_C);
++		lab_g5_w(g, 0x132100, 0x00000001, LAB_G5_A);
++		lab_g5_op(g, 0x39, 1, lab_g5_unit(g, (u64)g->tgt * 1000, 1, false), 0);
++		lab_g5_w(g, 0x10f830, (v & ~0x40400000) | 0x00200007, LAB_G5_C);
++		lab_g5_w(g, 0x1373f0, 0x00000001, LAB_G5_C);
++		/* clearing 0x180 shows only when leaving the PLL for a level with bit 4 */
++		lab_g5_w(g, 0x10f824, (lab_g5_cur(g, 0x10f824) | 0x00000023) & ~0x00000180, LAB_G5_C);
++		lab_g5_w(g, 0x132000, lab_g5_cur(g, 0x132000) & ~0x00000100, LAB_G5_C);
++	} else {
++		g->notes |= 1u << LAB_G5_N_PLL_PLL;
++	}
++
++	/* ---------------- memory on the new clock: leave the pause, mode registers, timings */
++	lab_g5_w(g, 0x10f090, 0x4000007e, LAB_G5_A);
++	lab_g5_wait(g, 2000);
++	lab_g5_w(g, 0x10f314, 0x00000001, LAB_G5_A);
++	lab_g5_w(g, 0x10f210, 0x80000000, LAB_G5_A);
++	lab_g5_w(g, 0x10f338, lab_g5_fv(g, 0x10f338, T, R), LAB_G5_C);
++	lab_g5_w(g, 0x10f300, lab_g5_fv(g, 0x10f300, T, R), LAB_G5_A);
++	lab_g5_per_part(g, 0x10f300, e);
++	lab_g5_wait(g, 1000);
++	lab_g5_w(g, 0x10f290, (u32)T[9] << 24 | (u32)T[7] << 17 | (u32)T[5] << 8 | T[3], LAB_G5_C);
++	lab_g5_w(g, 0x10f294, lab_g5_fv(g, 0x10f294, T, R), LAB_G5_C);
++	lab_g5_per_part(g, 0x10f294, e);
++	lab_g5_w(g, 0x10f298, (lab_g5_cur(g, 0x10f298) & 0xff000000) | (u32)T[0] << 16 | (u32)T[1] << 8 |
++			      (tgt_pll ? 0 : 0x11), LAB_G5_C);
++	lab_g5_w(g, 0x10f29c, (lab_g5_cur(g, 0x10f29c) & ~0x00003fff) | (u32)(T[20] & 0x1f) << 9 |
++			      (u32)(T[21] & 0xf) << 5 | (T[13] & 0x1f), LAB_G5_C);
++	lab_g5_w(g, 0x10f2a0, lab_g5_fv(g, 0x10f2a0, T, R), LAB_G5_C);
++	lab_g5_w(g, 0x10f604, (lab_g5_cur(g, 0x10f604) & ~0xf1000300) | ((R[2] & 0x20) ? 0xf0000000 : 0) |
++			      ((R[2] & 0x04) ? 0 : 0x01000000) | g604 << 8, LAB_G5_C);
++	lab_g5_w(g, 0x10f614, (lab_g5_cur(g, 0x10f614) & ~0x70000100) | gnib << 28 | (u32)(R[2] & 1) << 8, LAB_G5_C);
++	lab_g5_w(g, 0x10f610, (lab_g5_cur(g, 0x10f610) & ~0x70000100) | gnib << 28 | (u32)((R[2] >> 1) & 1) << 8, LAB_G5_C);
++	lab_g5_w(g, 0x10f808, lab_g5_fv(g, 0x10f808, T, R), LAB_G5_C);
++	/* 0x1373f8: one (even) bit per active partition = bit 0 of ramcfg byte 2; the bits of the partitions that are off
++	 * stay. NOT UNDERSTOOD: the big controller of the first generation (GF100, one recorded board) leaves them */
++	if (!(b->big && !gen2)) {
++		pm = 0;
++		for (p = 0; p < LAB_G5_PARTS; p++)
++			if (g->parts & (1u << p))
++				pm |= 1u << (2 * p);
++		lab_g5_w(g, 0x1373f8, (lab_g5_cur(g, 0x1373f8) & ~pm) | ((R[2] & 1) ? pm : 0), LAB_G5_C);
++	}
++	/* 0x10f870 is written always, but only on boards where its value (ramcfg byte 13) DIFFERS between the VBIOS
++	 * entries; where all entries hold one value the register is left alone (upstream has the same "the field differs
++	 * between the entries" for Kepler, ram->diff). NOT UNDERSTOOD: a GF100 with a 13-byte ramcfg entry gets 9 on the
++	 * PLL and 0 on the divider from NVIDIA — source not found, this write is not made and a remark says so. */
++	if (rs > 13) {
++		if (b->varies13)
++			lab_g5_w(g, 0x10f870, (u32)(R[13] & 0xf) * 0x11111111, LAB_G5_A);
++	} else {
++		g->notes |= 1u << LAB_G5_N_NO_R13;
++	}
++	/* the memory mode registers in the order MR1, MR5, MR6, MR7; after each of the first three, if written, 1 us */
++	if (!tgt_pll) {
++		if (lab_g5_w(g, 0x10f330, (lab_g5_cur(g, 0x10f330) & ~0x0000003f) | at << 4 | (u32)(T[14] & 3) << 2 |
++					  (u32)(T[14] & 0x30) >> 4, LAB_G5_C))
++			lab_g5_wait(g, 1000);
++	}
++	if (!b->big) {
++		/* MR5: bit 2 (LP3 saving mode) is cleared for the time of the setup; the tRAS field (bits 6-11) is updated
++		 * only if it is non-zero already. NOT UNDERSTOOD: a rule from one recorded board whose VBIOS sets tRAS at
++		 * start; no sign in the VBIOS tables was found */
++		mr5 = lab_g5_cur(g, 0x10f340) & ~0x00000004;
++		if (mr5 & 0x00000fc0)
++			mr5 = (mr5 & ~0x00000fc0) | (u32)(T[7] & 0x3f) << 6;
++		if (lab_g5_w(g, 0x10f340, mr5, LAB_G5_C))
++			lab_g5_wait(g, 1000);
++	}
++	if (rs > 12) {
++		diff = lab_g5_w(g, 0x10f344, lab_g5_fv(g, 0x10f344, T, R), LAB_G5_C);
++		diff |= lab_g5_per_part(g, 0x10f344, e);
++		if (diff)
++			lab_g5_wait(g, 1000);
++	} else {
++		/* ramcfg entry shorter than 13 bytes (GF100 with an old VBIOS): no byte 12 (the MR6 field), bit 0 only */
++		g->notes |= 1u << LAB_G5_N_NO_R12;
++		if (lab_g5_w(g, 0x10f344, (lab_g5_cur(g, 0x10f344) & ~0x00000001) | ((R[3] >> 6) & 1), LAB_G5_C))
++			lab_g5_wait(g, 1000);
++	}
++	lab_g5_w(g, 0x10f348, lab_g5_fv(g, 0x10f348, T, R), LAB_G5_C);
++	/* a copy of the drive strength fields: in PFB (0x100c00) or, with the big controller, in 0x61c140 */
++	if (!b->big)
++		lab_g5_w(g, 0x100c00, (lab_g5_cur(g, 0x100c00) & ~0x0b0001c0) | (u32)(R[2] & 1) << 27 | g604 << 24 |
++				      gnib << 6, LAB_G5_C);
++	else
++		lab_g5_w(g, 0x61c140, (lab_g5_cur(g, 0x61c140) & ~0x17c00000) | (u32)(R[2] & 1) << 28 | g604 << 25 |
++				      gnib << 22, LAB_G5_C);
++	/* NOT UNDERSTOOD: the three registers 0x10076x are rewritten with their current values after a pause — only
++	 * where they are non-zero */
++	if (n76) {
++		lab_g5_wait(g, 1000);
++		for (i = 0; i < n76; i++)
++			lab_g5_w(g, r76[i], lab_g5_cur(g, r76[i]), LAB_G5_A);
++	}
++
++	/* ---------------- line delays and training */
++	if (tgt_pll) {
++		if (b->big && !gen2)
++			g->notes |= 1u << LAB_G5_N_GF100_DELAY;
++		for (p = 0; p < LAB_G5_PARTS; p++) {
++			if (!(g->parts & (1u << p)))
++				continue;
++			if (b->d644_have & (1u << p))
++				lab_g5_w(g, LAB_G5_PART0 + p * 0x1000 + 0x644, b->d644[p], LAB_G5_C);
++			if (b->d640_have & (1u << p))
++				lab_g5_w(g, LAB_G5_PART0 + p * 0x1000 + 0x640, b->d640[p], LAB_G5_C);
++		}
++		/* the training command: bit 31 start, bits 17, 18, 19 three kinds of training (upstream builds the command
++		 * the same way for Kepler, gk104_ram_train) */
++		if (b->split_train) {
++			/* A RULE FROM ONE BOARD: training in two rounds. First the kind "bit 17" with bit 11 of MR7 set,
++			 * then bit 10 instead of bit 11 for 2 us, both cleared — and the kinds "bits 18 and 19" */
++			g->notes |= 1u << LAB_G5_N_SPLIT_TRAIN;
++			m7 = lab_g5_cur(g, 0x10f348) & ~0x00000c00;
++			lab_g5_w(g, 0x10f348, m7 | 0x00000800, LAB_G5_A);
++			lab_g5_wait(g, 1000);
++			lab_g5_w(g, 0x10f910, 0x80021008, LAB_G5_A);
++			lab_g5_w(g, 0x10f914, 0x80021008, LAB_G5_A);
++			lab_g5_waitparts(g, true);
++			lab_g5_w(g, 0x10f348, m7 | 0x00000400, LAB_G5_A);
++			lab_g5_wait(g, 2000);
++			lab_g5_w(g, 0x10f348, m7, LAB_G5_A);
++			lab_g5_w(g, 0x10f910, 0x800c1008, LAB_G5_A);
++			lab_g5_w(g, 0x10f914, 0x800c1008, LAB_G5_A);
++		} else {
++			lab_g5_w(g, 0x10f910, 0x800e1008, LAB_G5_A);
++			lab_g5_w(g, 0x10f914, 0x800e1008, LAB_G5_A);
++		}
++		lab_g5_waitparts(g, true);
++		lab_g5_wait(g, 1000);
++		lab_g5_w(g, 0x10f800, lab_g5_cur(g, 0x10f800) | 0x00000004, LAB_G5_C);
++	} else {
++		/* the delay pair: always written after the PLL (the partitions were set one by one); between divider
++		 * levels both at once if at least one changes */
++		v644 = (u32)(R[7] & 0xf) * 0x11111111;
++		v640 = (u32)(R[7] >> 4) * 0x11111111;
++		d644 = lab_g5_differs(g, 0x10f644, v644);
++		d640 = lab_g5_differs(g, 0x10f640, v640);
++		if (cur_pll || d644 || d640) {
++			if (!cur_pll && !d644)
++				g->notes |= 1u << LAB_G5_N_ONLY_SECOND;
++			lab_g5_w(g, 0x10f644, v644, LAB_G5_A);
++			lab_g5_w(g, 0x10f640, v640, LAB_G5_A);
++		}
++		if (!odt && lab_g5_vref(g, odt))
++			lab_g5_wait(g, 20000);
++		lab_g5_w(g, 0x10f830, lab_g5_cur(g, 0x10f830), LAB_G5_A);
++		lab_g5_w(g, 0x10f628, (u32)(R[5] >> 4) * 0x11111111, LAB_G5_C);
++		lab_g5_w(g, 0x10f62c, (u32)(R[5] & 0xf) * 0x11111111, LAB_G5_C);
++		lab_g5_w(g, 0x10f910, 0x80021001, LAB_G5_A);
++		lab_g5_w(g, 0x10f914, 0x80021001, LAB_G5_A);
++		lab_g5_waitparts(g, false);
++		/* the second part: either pad delays are written or a second training runs — by bit 1 of rammap byte 13 */
++		if (M[13] & 2) {
++			lab_g5_op(g, 0x13, 1, 1000, 0);
++			lab_g5_w(g, 0x10f630, (u32)(R[6] >> 4) * 0x11111111, LAB_G5_A);
++			lab_g5_w(g, 0x10f634, (u32)(R[6] & 0xf) * 0x11111111, LAB_G5_A);
++			for (i = 0; i < 8; i++)
++				lab_g5_w(g, 0x10fc20 + i * 0xc, R[10] & 0xf, LAB_G5_A);
++			lab_g5_flush(g);
++			lab_g5_op(g, 0x13, 1, 1000, 0);
++		} else {
++			lab_g5_w(g, 0x10f910, 0x80081001, LAB_G5_A);
++			lab_g5_w(g, 0x10f914, 0x80081001, LAB_G5_A);
++			lab_g5_waitparts(g, true);
++		}
++		if (!b->big) {
++			lab_g5_w(g, 0x10f340, lab_g5_cur(g, 0x10f340) | 0x00000004, LAB_G5_C);
++			lab_g5_wait(g, 1000);
++		}
++		v = lab_g5_cur(g, 0x10f830);
++		lab_g5_w(g, 0x10f830, v | 0x01000000, LAB_G5_A);
++		lab_g5_w(g, 0x10f830, v, LAB_G5_A);
++	}
++	/* the time stamp at the end: cell c on GF110, cell b everywhere else (NOT UNDERSTOOD) */
++	lab_g5_op(g, 0x20, 2, 0x00000000, 0x00000000);
++	lab_g5_op(g, 0x34, 1, (b->big && gen2) ? 0x0000000c : 0x0000000b, 0);
++
++	/* ---------------- memory is accessible again */
++	lab_g5_w(g, 0x100b0c, 0x00080028, LAB_G5_A);
++	lab_g5_w(g, 0x611200, 0x00003330, LAB_G5_A);
++	if (tgt_pll) {
++		lab_g5_wait(g, 100000);
++		if (!gen2) {
++			/* NOT UNDERSTOOD: two constant training settings are written before the last training by chips of
++			 * the first generation only (GF100, GF104, GF106, GF108 in the recordings) */
++			lab_g5_w(g, 0x10f9b0, 0x05313f41, LAB_G5_A);
++			lab_g5_w(g, 0x10f9b4, 0x00002f50, LAB_G5_A);
++		}
++		lab_g5_w(g, 0x10f910, 0x010c1001, LAB_G5_A);
++		lab_g5_w(g, 0x10f914, 0x010c1001, LAB_G5_A);
++	}
++	if (M[4] & 2)
++		lab_g5_w(g, 0x10f200, lab_g5_cur(g, 0x10f200) | 0x00000800, LAB_G5_C);
++	else
++		g->notes |= 1u << LAB_G5_N_NO_BIT11;
++	lab_g5_op(g, 0x16, 1, 0x00000000, 0);
++}
++
++/* The whole transition the way it has to be executed on the board: host writes "before" -> script -> host writes
++ * "after". The script is built from the state AFTER the writes "before" (it reads registers they change), the writes
++ * "after" from the state after the script. In this form nothing touches the hardware between the three parts; a
++ * driver that executes them one by one calls lab_g5_start(), lab_g5_pre(), lab_g5_reset(), lab_g5_script(),
++ * lab_g5_reset(), lab_g5_post() and runs each part before building the next. */
++static void
++lab_g5_build(struct lab_g5 *g)
++{
++	lab_g5_start(g);
++	lab_g5_pre(g);
++	lab_g5_script(g);
++	lab_g5_post(g);
++}
++
++static void
++lab_g5_bootw(struct lab_g5 *g, u32 reg, u32 val, u8 kind)
++{
++	if (g->nboot >= LAB_G5_BOOT_MAX) {
++		lab_g5_fail(g, "too many one-time host writes");
++		return;
++	}
++	g->boot[g->nboot][0] = reg;
++	g->boot[g->nboot][1] = val;
++	g->bootk[g->nboot++] = kind;
++}
++
++/* The constant pattern table: 12 values in a circle over the 48 patterns. Upstream loads the same one for Fermi
++ * (fb/ramgf100.c, gf100_ram_init), and so does NVIDIA's open driver for GP106 (nvgpu, memory_pattern_gp106). */
++static const u8 lab_g5_train0[12] = { 0x00, 0xff, 0x55, 0xaa, 0x33, 0xcc, 0x00, 0xff, 0xff, 0x00, 0xff, 0x00 };
++static const u32 lab_g5_train1[12] = {
++	0x00000000, 0xffffffff, 0x55555555, 0xaaaaaaaa, 0x33333333, 0xcccccccc,
++	0xf0f0f0f0, 0x0f0f0f0f, 0x00ff00ff, 0xff00ff00, 0x0000ffff, 0xffff0000,
++};
++
++/* One-time host writes between power-on and the first script: what NVIDIA's driver does to the memory registers itself
++ * before the first frequency change. Left out on purpose: enabling the power saving (0x10f000 = 0x42 and the clock
++ * gating registers next to it) and the blind write 0x132000 = 2 at driver start.
++ * Called on its own, after the inputs b, rd, priv, gen2 are set. */
++static void
++lab_g5_boot(struct lab_g5 *g)
++{
++	const struct lab_g5_board *b = g->b;
++	bool gen2 = false;
++	u32 c, i, j, a, d;
++
++	lab_g5_reset(g);
++	g->nboot = 0;
++	g->err = NULL;
++	if (g->gen2 < 0) {
++		for (i = 0; i < 3 && !gen2; i++)
++			gen2 = lab_g5_get(g, 0x100760 + 4 * i) != 0;
++	} else {
++		gen2 = g->gen2 != 0;
++	}
++	/* 0x10f440: where the VBIOS init scripts do not set this register, the driver writes 0x22f84f10 into it once
++	 * (0x22442410 after the VBIOS) and never touches it again; where they do, it follows the frequency ranges
++	 * (lab_g5_range). NOT UNDERSTOOD: the meaning of the fields. */
++	if (!b->dev440)
++		lab_g5_bootw(g, 0x10f440, 0x22f84f10, LAB_G5_BOOT_CONST);
++	/* 0x10f160 bit 4. NOT UNDERSTOOD; set on every recorded chip by both driver generations */
++	lab_g5_bootw(g, 0x10f160, lab_g5_get(g, 0x10f160) | 0x00000010, LAB_G5_BOOT_CONST);
++	/* 0x10f050 bits 10 and 12 select the frequency range. Before the first script the low one (bit 10) is set even
++	 * if both bits are clear after the VBIOS (GF110). The big controller of the first generation has neither bit
++	 * and the register is left alone — NOT UNDERSTOOD, the sign is indirect */
++	c = lab_g5_get(g, 0x10f050);
++	if (!(b->big && !gen2) && !(c & 0x1400))
++		lab_g5_bootw(g, 0x10f050, c | 0x00000400, LAB_G5_BOOT_RULE);
++	/* 0x137360: 3 after the VBIOS, NVIDIA's driver writes 1 — on every recorded chip but GF108. No sign that would
++	 * tell GF108 apart was found in the VBIOS or in the registers: there is no rule. */
++	if (lab_g5_get(g, 0x137360) != 1)
++		lab_g5_bootw(g, 0x137360, 0x00000001, LAB_G5_BOOT_NORULE);
++	/* Upload of the 48 training patterns into the memory controller. Port registers (a pair per half of the
++	 * controller): 0x10f968/96c pattern number (shifted by 8), 0x10f920/924 two nibbles and bit 8 "second half of
++	 * the pattern", 0x10f918/91c the data word. The source is the VBIOS tables when they hold all six data types,
++	 * else the constant table. */
++	if (b->pat_vbios) {
++		for (i = 0; i < LAB_G5_PATS; i++) {
++			for (j = 0; j <= 4; j += 4) {
++				lab_g5_bootw(g, 0x10f968 + j, i << 8, LAB_G5_BOOT_PATTERN);
++				lab_g5_bootw(g, 0x10f920 + j, b->pat[4][i] << 4 | b->pat[2][i], LAB_G5_BOOT_PATTERN);
++				lab_g5_bootw(g, 0x10f918 + j, b->pat[0][i], LAB_G5_BOOT_PATTERN);
++				lab_g5_bootw(g, 0x10f920 + j, 0x100 | b->pat[5][i] << 4 | b->pat[3][i], LAB_G5_BOOT_PATTERN);
++				lab_g5_bootw(g, 0x10f918 + j, b->pat[1][i], LAB_G5_BOOT_PATTERN);
++			}
++		}
++	} else {
++		for (i = 0; i < LAB_G5_PATS; i++) {
++			a = lab_g5_train0[i % 12];
++			d = lab_g5_train1[i % 12];
++			lab_g5_bootw(g, 0x10f968, i << 8, LAB_G5_BOOT_PATTERN);
++			lab_g5_bootw(g, 0x10f96c, i << 8, LAB_G5_BOOT_PATTERN);
++			lab_g5_bootw(g, 0x10f920, 0x100 | a, LAB_G5_BOOT_PATTERN);
++			lab_g5_bootw(g, 0x10f924, 0x100 | a, LAB_G5_BOOT_PATTERN);
++			lab_g5_bootw(g, 0x10f918, d, LAB_G5_BOOT_PATTERN);
++			lab_g5_bootw(g, 0x10f91c, d, LAB_G5_BOOT_PATTERN);
++			lab_g5_bootw(g, 0x10f920, a, LAB_G5_BOOT_PATTERN);
++			lab_g5_bootw(g, 0x10f924, a, LAB_G5_BOOT_PATTERN);
++			lab_g5_bootw(g, 0x10f918, d, LAB_G5_BOOT_PATTERN);
++			lab_g5_bootw(g, 0x10f91c, d, LAB_G5_BOOT_PATTERN);
++		}
++	}
++	/* 0x132000 bit 1 (IDDQ: memory PLL power removed) is set after the VBIOS; the driver clears it before the first
++	 * script */
++	c = lab_g5_get(g, 0x132000);
++	if (c & 2)
++		lab_g5_bootw(g, 0x132000, c & ~0x00000002, LAB_G5_BOOT_RULE);
++}
++
++/* ------------------------------------------------------------------------------------------------------------------
++ * The board from its VBIOS image: lab_g5_parse() fills struct lab_g5_board. A standalone parser, on purpose: the test
++ * bench runs it over every image of the corpus and compares the result with the reference (lab/memgen-gddr5.py,
++ * command "boards"). Table layouts are those of upstream nouveau (nvkm/subdev/bios); where a layout was worked out
++ * from the data it is said so. A read past the end of the image fails the parse, except inside three optional tables
++ * (GPIO, memory kinds, memory type), where it only ends that table — as in the reference. */
++#define LAB_G5_WALK_DEPTH	32	/* nested subroutines of the VBIOS init scripts */
++#define LAB_G5_WALK_STEPS	20000	/* opcodes per script */
++#define LAB_G5_SCRIPTS		65
++
++struct lab_g5_rom {
++	const u8 *d;
++	u64 len, base;		/* base: start of the x86 image inside the file */
++	bool bad;		/* a read past the end */
++};
++
++struct lab_g5_bit {		/* an entry of the BIT table */
++	bool have;
++	u32 ver, len, off;
++};
++
++static u32
++lab_g5_r8(struct lab_g5_rom *r, u64 o)
++{
++	if (o >= r->len) {
++		r->bad = true;
++		return 0;
++	}
++	return r->d[o];
++}
++
++static u32
++lab_g5_r16(struct lab_g5_rom *r, u64 o)
++{
++	if (o + 2 > r->len) {
++		r->bad = true;
++		return 0;
++	}
++	return r->d[o] | r->d[o + 1] << 8;
++}
++
++static u32
++lab_g5_r32(struct lab_g5_rom *r, u64 o)
++{
++	if (o + 4 > r->len) {
++		r->bad = true;
++		return 0;
++	}
++	return r->d[o] | r->d[o + 1] << 8 | r->d[o + 2] << 16 | (u32)r->d[o + 3] << 24;
++}
++
++/* opcodes of the init scripts that have a fixed length and nothing this parser needs (nvkm/subdev/bios/init.c) */
++static const u8 lab_g5_oplen[256] = {
++	[0x33] = 2, [0x36] = 1, [0x37] = 11, [0x38] = 1, [0x39] = 2, [0x3a] = 3, [0x3b] = 2, [0x3c] = 2, [0x47] = 9,
++	[0x48] = 9, [0x4b] = 9, [0x4f] = 5, [0x51] = 5, [0x52] = 4, [0x53] = 3, [0x56] = 3, [0x57] = 3, [0x59] = 7,
++	[0x5a] = 7, [0x5b] = 3, [0x5c] = 3, [0x5e] = 6, [0x5f] = 22, [0x62] = 5, [0x63] = 1, [0x65] = 13, [0x66] = 1,
++	[0x67] = 1, [0x68] = 1, [0x69] = 5, [0x6b] = 2, [0x6d] = 3, [0x6e] = 13, [0x6f] = 2, [0x71] = 1, [0x72] = 1,
++	[0x73] = 9, [0x74] = 3, [0x75] = 2, [0x76] = 2, [0x77] = 7, [0x78] = 6, [0x79] = 7, [0x7a] = 9, [0x8c] = 1,
++	[0x8d] = 1, [0x8e] = 1, [0x90] = 9, [0x92] = 1, [0x96] = 17, [0x97] = 13, [0x9a] = 7, [0xa9] = 2, [0xaa] = 1,
++};
++
++/* Only timing words from the selected 0x8f column can supply WL. The
++ * same register also receives commands during init. Since the walk
++ * follows both sides of branches, never resolve a conflict by order. */
++static void
++lab_g5_init_mr0(struct lab_g5_board *b, u64 addr, u32 data)
++{
++	u32 *slot;
++
++	if (addr != 0x10f300 && addr != 0x110300)
++		return;
++	if ((data & ~0x0f7fu) || !(data & 7))
++		return;
++	slot = &b->init_mr0[addr == 0x110300];
++	*slot = !*slot || *slot == data ? data : ~0u;
++}
++
++/* Find MR0 timing words and writes to 0x10f440. Conditions are not evaluated (every
++ * branch is listed), jumps and subroutines are followed, no opcode is visited twice. Only writes whose value the walk
++ * is sure of count: plain and masked register writes and the strap-indexed group of the board's own strap; copies
++ * from other registers and table lookups do not. seen: one zeroed bit per byte of the image. */
++static void
++lab_g5_devinit(struct lab_g5_rom *r, const struct lab_g5_bit *bI, u32 rcm, u32 strap, u8 *seen, struct lab_g5_board *b)
++{
++	struct { u64 o; u32 steps; } st[LAB_G5_WALK_DEPTH];
++	u32 ptr[LAB_G5_SCRIPTS], np = 0, script, macro, func, sp, steps, op, n, i, j, m, s;
++	u64 io, o, reg, tgt;
++	bool call;
++
++	if (!bI->have)
++		return;
++	io = r->base + bI->off;
++	script = bI->len >= 2 ? lab_g5_r16(r, io) : 0;
++	if (bI->len >= 4)
++		lab_g5_r16(r, io + 2);
++	macro = bI->len >= 6 ? lab_g5_r16(r, io + 4) : 0;
++	if (bI->len >= 8)
++		lab_g5_r16(r, io + 6);
++	if (bI->len >= 10)
++		lab_g5_r16(r, io + 8);
++	if (bI->len >= 12)
++		lab_g5_r16(r, io + 10);
++	func = bI->len >= 14 ? lab_g5_r16(r, io + 12) : 0;
++	if (bI->len >= 18)
++		lab_g5_r16(r, io + 16);
++	if (r->bad || !script)
++		return;
++	while (np < LAB_G5_SCRIPTS) {
++		ptr[np] = lab_g5_r16(r, r->base + script + np * 2);
++		if (r->bad)
++			return;
++		if (!ptr[np])
++			break;
++		np++;
++	}
++	for (s = 0; s < np; s++) {
++		sp = 0;
++		o = r->base + ptr[s];
++		steps = 0;
++		for (;;) {
++			if (r->bad)
++				return;
++			call = false;
++			tgt = 0;
++			if (o >= r->len || steps >= LAB_G5_WALK_STEPS || (seen[o >> 3] & (1 << (o & 7))))
++				goto ret;
++			steps++;
++			seen[o >> 3] |= 1 << (o & 7);
++			op = lab_g5_r8(r, o);
++			reg = ~0ull;
++			switch (op) {
++			case 0x71:	/* done */
++				goto ret;
++			case 0x7a:	/* zm_reg */
++				reg = lab_g5_r32(r, o + 1); lab_g5_r32(r, o + 5);
++				o += 9;
++				break;
++			case 0x6e:	/* nv_reg */
++				reg = lab_g5_r32(r, o + 1); lab_g5_r32(r, o + 5); lab_g5_r32(r, o + 9);
++				o += 13;
++				break;
++			case 0x91:	/* zm_reg_group */
++				tgt = lab_g5_r32(r, o + 1); n = lab_g5_r8(r, o + 5);
++				o += 6;
++				for (i = 0; i < n; i++, o += 4)
++					lab_g5_r32(r, o);
++				if (n)
++					reg = tgt;
++				tgt = 0;
++				break;
++			case 0x58:	/* zm_reg_sequence */
++				tgt = lab_g5_r32(r, o + 1); n = lab_g5_r8(r, o + 5);
++				o += 6;
++				for (i = 0; i < n; i++, o += 4) {
++					lab_g5_r32(r, o);
++					if (tgt + 4 * (u64)i == 0x10f440)
++						reg = 0x10f440;
++				}
++				tgt = 0;
++				break;
++			case 0x8f:	/* ram_restrict_zm_reg_group */
++				tgt = lab_g5_r32(r, o + 1); m = lab_g5_r8(r, o + 5); n = lab_g5_r8(r, o + 6);
++				o += 7;
++				for (i = 0; i < n; i++) {
++					for (j = 0; j < rcm; j++, o += 4) {
++						u32 data = lab_g5_r32(r, o);
++						u64 addr = tgt + (u64)m * i;
++
++						if (j != strap)
++							continue;
++						lab_g5_init_mr0(b, addr, data);
++						if (addr == 0x10f440)
++							reg = 0x10f440;
++					}
++				}
++				tgt = 0;
++				break;
++			case 0x87:	/* ram_restrict_pll */
++				lab_g5_r8(r, o + 1);
++				o += 2;
++				for (j = 0; j < rcm; j++, o += 4)
++					lab_g5_r32(r, o);
++				break;
++			case 0x32:	/* io_restrict_prog */
++				n = lab_g5_r8(r, o + 6); lab_g5_r32(r, o + 7);
++				o += 11;
++				for (i = 0; i < n; i++, o += 4)
++					lab_g5_r32(r, o);
++				break;
++			case 0x34:	/* io_restrict_pll */
++				n = lab_g5_r8(r, o + 7); lab_g5_r32(r, o + 8);
++				o += 12;
++				for (i = 0; i < n; i++, o += 2)
++					lab_g5_r16(r, o);
++				break;
++			case 0x4a:	/* io_restrict_pll2 */
++				n = lab_g5_r8(r, o + 6); lab_g5_r32(r, o + 7);
++				o += 11;
++				for (i = 0; i < n; i++, o += 4)
++					lab_g5_r32(r, o);
++				break;
++			case 0x79:	/* pll */
++				lab_g5_r32(r, o + 1); lab_g5_r16(r, o + 5);
++				o += 7;
++				break;
++			case 0x4b:	/* pll2 */
++				lab_g5_r32(r, o + 1); lab_g5_r32(r, o + 5);
++				o += 9;
++				break;
++			case 0x5f:	/* copy_nv_reg */
++				lab_g5_r32(r, o + 1); lab_g5_r32(r, o + 18);
++				o += 22;
++				break;
++			case 0x97:	/* zm_mask_add */
++			case 0x65:	/* reset */
++				lab_g5_r32(r, o + 1); lab_g5_r32(r, o + 9);
++				o += 13;
++				break;
++			case 0x47:	/* andn_reg */
++			case 0x48:	/* or_reg */
++				reg = lab_g5_r32(r, o + 1); lab_g5_r32(r, o + 5);
++				o += 9;
++				break;
++			case 0x5a:	/* zm_reg_indirect */
++				reg = lab_g5_r32(r, o + 1);
++				lab_g5_r32(r, r->base + lab_g5_r16(r, o + 5));
++				o += 7;
++				break;
++			case 0x77:	/* zm_reg16 */
++				reg = lab_g5_r32(r, o + 1); lab_g5_r16(r, o + 5);
++				o += 7;
++				break;
++			case 0x96:	/* xlat */
++				lab_g5_r32(r, o + 1); lab_g5_r32(r, o + 12);
++				o += 17;
++				break;
++			case 0x90:	/* copy_zm_reg */
++				lab_g5_r32(r, o + 1); lab_g5_r32(r, o + 5);
++				o += 9;
++				break;
++			case 0x49:	/* idx_addr_latched */
++				lab_g5_r32(r, o + 1); lab_g5_r32(r, o + 13); n = lab_g5_r8(r, o + 17);
++				o += 18;
++				for (i = 0; i < n; i++, o += 2)
++					lab_g5_r16(r, o);
++				break;
++			case 0x6f:	/* macro */
++				m = lab_g5_r8(r, o + 1);
++				if (macro) {
++					reg = lab_g5_r32(r, r->base + macro + (u64)m * 8);
++					lab_g5_r32(r, r->base + macro + (u64)m * 8 + 4);
++				}
++				o += 2;
++				break;
++			case 0x5c:	/* jump */
++				o = r->base + lab_g5_r16(r, o + 1);
++				continue;
++			case 0x5b:	/* sub_direct */
++				tgt = r->base + lab_g5_r16(r, o + 1);
++				o += 3;
++				call = true;
++				break;
++			case 0x6b:	/* sub: through the function table */
++				m = lab_g5_r8(r, o + 1);
++				o += 2;
++				if (func) {
++					n = lab_g5_r16(r, r->base + func + (u64)m * 2);
++					if (n) {
++						tgt = r->base + n;
++						call = true;
++					}
++				}
++				break;
++			case 0x75: case 0x76: case 0x39:	/* conditions */
++				o += 2;
++				break;
++			case 0x3a: case 0x6d: case 0x56:
++				o += 3;
++				break;
++			case 0x73:
++				o += 9;
++				break;
++			case 0x54:	/* zm_cr_group */
++				o += 2 + 2 * (u64)lab_g5_r8(r, o + 1);
++				break;
++			case 0x50:	/* zm_tmds_group */
++				o += 3 + 2 * (u64)lab_g5_r8(r, o + 2);
++				break;
++			case 0x4c:	/* i2c_byte */
++				o += 4 + 3 * (u64)lab_g5_r8(r, o + 3);
++				break;
++			case 0x4d:	/* zm_i2c_byte */
++				o += 4 + 2 * (u64)lab_g5_r8(r, o + 3);
++				break;
++			case 0x4e:	/* zm_i2c */
++				o += 4 + (u64)lab_g5_r8(r, o + 3);
++				break;
++			case 0x51:	/* cr_idx_adr_latch */
++				o += 5 + (u64)lab_g5_r8(r, o + 4);
++				break;
++			case 0x98:	/* auxch */
++				o += 6 + 2 * (u64)lab_g5_r8(r, o + 5);
++				break;
++			case 0x99:	/* zm_auxch */
++				o += 6 + (u64)lab_g5_r8(r, o + 5);
++				break;
++			default:
++				if (!lab_g5_oplen[op])
++					goto ret;	/* unknown opcode: the script ends here */
++				o += lab_g5_oplen[op];
++				break;
++			}
++			if (r->bad)
++				return;
++			if (reg == 0x10f440)
++				b->dev440 = true;
++			if (call) {
++				if (sp == LAB_G5_WALK_DEPTH) {
++					r->bad = true;
++					return;
++				}
++				st[sp].o = o;
++				st[sp].steps = steps;
++				sp++;
++				o = tgt;
++				steps = 0;
++			}
++			continue;
++ret:
++			if (!sp)
++				break;
++			sp--;
++			o = st[sp].o;
++			steps = st[sp].steps;
++		}
++	}
++}
++
++/* value number i of a pattern data entry: bits packed by position, repeated every modulo values */
++static u32
++lab_g5_pat_val(struct lab_g5_rom *r, u64 d, u32 bits, u32 modulo, u32 i)
++{
++	u32 bo = modulo ? (i % modulo) * bits : 0;
++	u32 v = lab_g5_r32(r, d + bo / 8) >> (bo % 8);
++
++	return bits >= 32 ? v : v & ((1u << bits) - 1);
++}
++
++/* Training patterns from the VBIOS: two tables of BIT 'M' version 2 — at offset 5 which data type lies in which entry
++ * and where it is for the board's memory set, at offset 9 the data itself, packed by bits, sometimes through a remap
++ * table. Parsed as upstream does for Kepler (bios/M0205.c, bios/M0209.c, fb/ramgk104.c: gk104_ram_train_type).
++ * false = no usable tables: the constant patterns are used. */
++static bool
++lab_g5_pat_tables(struct lab_g5_rom *r, const struct lab_g5_bit *bM, u32 idx, struct lab_g5_board *b)
++{
++	static const u8 slot[10] = { 0, 1, 0xff, 0xff, 0xfe, 0xff, 2, 3, 4, 5 };	/* data type -> row of b->pat */
++	u32 h5, l5, ss5, sn5, c5, h9, l9, ss9, c9, i, k, typ, ent, bits, modulo, kind, link, lbits, lmod, v, have = 0;
++	u64 o, t5, t9, e, de, le;
++
++	if (!bM->have || bM->ver != 2 || bM->len <= 0x0c)
++		return false;
++	o = r->base + bM->off;
++	t5 = lab_g5_r32(r, o + 5);
++	t9 = lab_g5_r32(r, o + 9);
++	if (r->bad || !t5 || !t9)
++		return false;
++	t5 += r->base;
++	t9 += r->base;
++	if (lab_g5_r8(r, t5) != 0x10 || lab_g5_r8(r, t9) != 0x10)
++		return false;
++	h5 = lab_g5_r8(r, t5 + 1); l5 = lab_g5_r8(r, t5 + 2); ss5 = lab_g5_r8(r, t5 + 3);
++	sn5 = lab_g5_r8(r, t5 + 4); c5 = lab_g5_r8(r, t5 + 5);
++	h9 = lab_g5_r8(r, t9 + 1); l9 = lab_g5_r8(r, t9 + 2); ss9 = lab_g5_r8(r, t9 + 3); c9 = lab_g5_r8(r, t9 + 4);
++	for (i = 0; i < c5 && !r->bad; i++) {
++		e = t5 + h5 + (u64)i * (l5 + sn5 * ss5);
++		typ = lab_g5_r8(r, e) & 0x0f;
++		if (r->bad)
++			return false;
++		if (typ > 9 || slot[typ] == 0xff)
++			continue;
++		if (idx >= sn5)
++			return false;
++		ent = lab_g5_r8(r, e + l5 + (u64)idx * ss5);
++		if (r->bad || ent >= c9)
++			return false;
++		de = t9 + h9 + (u64)ent * (l9 + ss9);
++		bits = lab_g5_r8(r, de) & 0x3f; modulo = lab_g5_r8(r, de + 1);
++		kind = lab_g5_r8(r, de + 2) & 7; link = lab_g5_r8(r, de + 3);
++		de += l9;
++		lab_g5_pat_val(r, de, bits, modulo, modulo ? modulo - 1 : 0);	/* the reference reads every value */
++		if (r->bad)
++			return false;
++		le = 0; lbits = 0; lmod = 0;
++		if (kind == 2) {
++			if (link >= c9)
++				return false;
++			le = t9 + h9 + (u64)link * (l9 + ss9);
++			lbits = lab_g5_r8(r, le) & 0x3f; lmod = lab_g5_r8(r, le + 1);
++			lab_g5_r8(r, le + 2); lab_g5_r8(r, le + 3);
++			le += l9;
++			lab_g5_pat_val(r, le, lbits, lmod, lmod ? lmod - 1 : 0);
++			if (r->bad)
++				return false;
++		} else if (kind != 1) {
++			return false;
++		}
++		if (slot[typ] == 0xfe)		/* type 4 is checked and not used */
++			continue;
++		for (k = 0; k < LAB_G5_PATS; k++) {
++			v = lab_g5_pat_val(r, de, bits, modulo, k);
++			if (kind == 2)
++				v = v < 0x200 ? lab_g5_pat_val(r, le, lbits, lmod, v) : 0;
++			b->pat[slot[typ]][k] = v;
++		}
++		have |= 1u << slot[typ];
++	}
++	return !r->bad && have == 0x3f;
++}
++
++/* rom/len: the VBIOS image; raw: the memory strap of the board (bits 2-5 of register 0x101000); seen: (len + 7) / 8
++ * zeroed bytes of scratch. Returns NULL and a filled board, or the reason of the failure. */
++static const char *
++lab_g5_parse(const u8 *rom, u32 len, u32 raw, struct lab_g5_board *b, u8 *seen)
++{
++	static const u32 gpioreg[4] = { 0x00e104, 0x00e108, 0x00e280, 0x00e284 };
++	struct lab_g5_rom rr = { rom, len, 0, false }, *r = &rr;
++	struct lab_g5_bit bP = { 0 }, bM = { 0 }, bC = { 0 }, bI = { 0 }, *be;
++	struct lab_g5_gpio *gq;
++	struct lab_g5_pll *pq;
++	u32 rh, rl, rs, rn, rc, th, tl, ph, pl, pss, psn, pc, rcm = 0, idx, i, j, k, n, v, id, lid, mhz, flag, line, func;
++	u32 hd, cnt, ln, typ, info, i1, gver, ghdr, gcnt, glen, incr, num, kind, set, nk = 0, kk[3], ks[3], pkind[16], npk = 0;
++	u32 lo, hi, f, avail;
++	u64 base = 0, off, p, bit, po, rammap, timing, perf, o, e, t, q, d, data, dcb, gp, addr;
++	u8 live[32], *dst;
++	bool found = false, over = false, pll;
++	u8 first13 = 0;
++
++	for (i = 0; i < sizeof(*b); i++)
++		((u8 *)b)[i] = 0;
++	for (i = 0; i < sizeof(live); i++)
++		live[i] = 0;
++
++	/* the x86 image inside the file (a file may hold several PCI ROM images in a row) */
++	off = 0;
++	while (off + 0x1a < r->len && rom[off] == 0x55 && rom[off + 1] == 0xaa) {
++		p = off + lab_g5_r16(r, off + 0x18);
++		if (p + 4 > r->len || rom[p] != 'P' || rom[p + 1] != 'C' || rom[p + 2] != 'I' || rom[p + 3] != 'R')
++			break;
++		lab_g5_r32(r, p + 4);
++		ln = lab_g5_r16(r, p + 0x10) * 512;
++		typ = lab_g5_r8(r, p + 0x14);
++		v = lab_g5_r8(r, p + 0x15) & 0x80;
++		if (r->bad)
++			return "PCI data structure past the end of the image";
++		if (typ == 0) {
++			base = off;
++			break;
++		}
++		if (v || !ln)
++			break;
++		off += ln;
++	}
++	r->base = base;
++
++	/* the BIT table: entries P (memory tables), M (memory type), C (PLL table), I (init scripts) */
++	for (bit = base; bit + 5 <= r->len; bit++) {
++		if (rom[bit] == 0xff && rom[bit + 1] == 0xb8 && rom[bit + 2] == 'B' && rom[bit + 3] == 'I' &&
++		    rom[bit + 4] == 'T') {
++			found = true;
++			break;
++		}
++	}
++	if (!found)
++		return "no BIT table";
++	n = lab_g5_r8(r, bit + 10);
++	k = lab_g5_r8(r, bit + 9);
++	for (i = 0; i < n; i++) {
++		e = bit + 12 + (u64)i * k;
++		id = lab_g5_r8(r, e);
++		be = id == 'P' ? &bP : id == 'M' ? &bM : id == 'C' ? &bC : id == 'I' ? &bI : NULL;
++		v = lab_g5_r8(r, e + 1);
++		ln = lab_g5_r16(r, e + 2);
++		j = lab_g5_r16(r, e + 4);
++		if (r->bad)
++			return "BIT table past the end of the image";
++		if (be) {
++			be->have = true;
++			be->ver = v;
++			be->len = ln;
++			be->off = j;
++		}
++	}
++	if (!bP.have)
++		return "no BIT P entry";
++	po = base + bP.off;
++	rammap = base + lab_g5_r32(r, po + 4);
++	timing = base + lab_g5_r32(r, po + 8);
++	rh = lab_g5_r8(r, rammap + 1); rl = lab_g5_r8(r, rammap + 2); rs = lab_g5_r8(r, rammap + 3);
++	rn = lab_g5_r8(r, rammap + 4); rc = lab_g5_r8(r, rammap + 5);
++	if (lab_g5_r8(r, timing) != 0x10)
++		return "unsupported TIMING table version";
++	th = lab_g5_r8(r, timing + 1); b->ntiming = lab_g5_r8(r, timing + 2); tl = lab_g5_r8(r, timing + 3);
++	if (th < 4)
++		return "invalid TIMING header length";
++	perf = base + lab_g5_r32(r, po);
++	ph = lab_g5_r8(r, perf + 1); pl = lab_g5_r8(r, perf + 2); pss = lab_g5_r8(r, perf + 3);
++	psn = lab_g5_r8(r, perf + 4); pc = lab_g5_r8(r, perf + 5);
++	if (r->bad)
++		return "memory tables past the end of the image";
++
++	/* number of ramcfg sets (the strap-indexed init opcodes carry one value per set) */
++	if (bM.have) {
++		if (bM.ver == 1 && bM.len >= 5)
++			rcm = lab_g5_r8(r, base + bM.off + 2);
++		else if (bM.ver == 2 && bM.len >= 3)
++			rcm = lab_g5_r8(r, base + bM.off);
++	}
++
++	/* INIT_RAM_RESTRICT_ZM_REG_GROUP (0x8f) uses the strap translation
++	 * table, including the delay script. RAMMAP has its own selector.
++	 * M0203 header byte 4 describes the mapping, entry byte 0 the memory. */
++	if (raw > 15)
++		return "invalid memory strap";
++	b->raw = raw;
++	b->init_col = raw;
++	if (bM.have) {
++		o = base + bM.off;
++		v = (bM.ver == 2 && bM.len >= 3) ? lab_g5_r16(r, o + 1) :
++		    (bM.ver == 1 && bM.len >= 5) ? lab_g5_r16(r, o + 3) : 0;
++		if (v)
++			b->init_col = lab_g5_r8(r, base + v + raw);
++	}
++	if (r->bad || (rcm && b->init_col >= rcm))
++		return "invalid init strap translation";
++	idx = b->init_col;
++	if (bM.have && bM.ver == 2 && bM.len >= 7) {
++		o = base + bM.off;
++		t = lab_g5_r16(r, o + 3);
++		if (t && lab_g5_r8(r, base + t) == 0x10) {
++			bool secondary = false;
++
++			t += base;
++			hd = lab_g5_r8(r, t + 1); ln = lab_g5_r8(r, t + 2); cnt = lab_g5_r8(r, t + 3);
++			if (hd < 5 || ln < 2)
++				return "invalid memory type table dimensions";
++			if (lab_g5_r8(r, t + 4) == 0) {
++				for (i = 0; i < cnt; i++) {
++					e = t + hd + (u64)i * ln;
++					v = lab_g5_r8(r, e);
++					if ((v >> 4) != raw || (v & 0x0f) != 3)
++						continue;
++					if (ln >= 5 && lab_g5_r8(r, e + 4)) {
++						secondary = true;
++						continue;
++					}
++					idx = lab_g5_r8(r, e + 1) & 0x0f;
++					break;
++				}
++				if (i == cnt && secondary)
++					return "GDDR5 strap describes secondary memory only";
++			}
++		}
++	}
++	if (r->bad)
++		return "memory type table past the end of the image";
++
++	/* levels: memory frequency (bits 0-13) and clock source flag (bits 14-15) in sub-entry 5 of the level table */
++	for (i = 0; i < pc; i++) {
++		e = perf + ph + (u64)i * (pl + psn * pss);
++		lid = lab_g5_r8(r, e);
++		if (r->bad)
++			return "level table past the end of the image";
++		if (lid == 0xff)
++			continue;
++		v = lab_g5_r16(r, e + pl + 5 * pss);
++		if (r->bad)
++			return "level table past the end of the image";
++		mhz = v & 0x3fff; flag = v >> 14;
++		for (j = 0; j < b->nlv && b->lv_mhz[j] != mhz; j++)
++			;
++		if (j == b->nlv) {
++			if (b->nlv == LAB_G5_LEVELS) {
++				over = true;
++				continue;
++			}
++			for (; j > 0 && b->lv_mhz[j - 1] > mhz; j--) {	/* keep them ascending */
++				b->lv_mhz[j] = b->lv_mhz[j - 1];
++				b->lv_flag[j] = b->lv_flag[j - 1];
++			}
++			b->lv_mhz[j] = mhz;
++			b->nlv++;
++		}
++		b->lv_flag[j] = flag;
++		/* a level counts if no later entry of the table carries the same level id */
++		for (j = i + 1; j < pc; j++)
++			if (lab_g5_r8(r, perf + ph + (u64)j * (pl + psn * pss)) == lid)
++				break;
++		if (j == pc)
++			live[i >> 3] |= 1 << (i & 7);
++	}
++	if (r->bad)
++		return "level table past the end of the image";
++
++	/* the script at BIT P + 0x1c (strap-indexed groups): line delays of the partitions for PLL levels */
++	o = lab_g5_r16(r, po + 0x1c);
++	if (o) {
++		o += base;
++		while (!r->bad && o < r->len && lab_g5_r8(r, o) == 0x8f) {
++			addr = lab_g5_r32(r, o + 1); incr = lab_g5_r8(r, o + 5); num = lab_g5_r8(r, o + 6);
++			o += 7;
++			for (k = 0; k < num && !r->bad; k++, o += 4 * (u64)rcm) {
++				v = lab_g5_r32(r, o + 4 * (u64)b->init_col);
++				d = addr + (u64)k * incr;
++				if (d < LAB_G5_PART0 || d >= LAB_G5_PART1)
++					continue;
++				j = (u32)(d - LAB_G5_PART0) >> 12;
++				if ((d & 0xfff) == 0x644) {
++					b->d644[j] = v;
++					b->d644_have |= 1u << j;
++				} else if ((d & 0xfff) == 0x640) {
++					b->d640[j] = v;
++					b->d640_have |= 1u << j;
++				}
++			}
++		}
++	}
++	if (r->bad)
++		return "delay script past the end of the image";
++
++	lab_g5_devinit(r, &bI, rcm, b->init_col, seen, b);
++	if (r->bad)
++		return "init scripts past the end of the image or nested too deep";
++
++	/* the PLL table: type 0x04 is the memory PLL, 0x0c its reference PLL */
++	if (!bC.have)
++		return "no BIT C entry";
++	off = base + bC.off;
++	data = base + (bC.ver == 2 ? lab_g5_r32(r, off) : lab_g5_r16(r, off + 8));
++	lab_g5_r8(r, data);
++	hd = lab_g5_r8(r, data + 1); ln = lab_g5_r8(r, data + 2); cnt = lab_g5_r8(r, data + 3);
++	d = data + hd;
++	for (i = 0; i < cnt && !r->bad; i++, d += ln) {
++		q = base + lab_g5_r16(r, d + 1);
++		typ = lab_g5_r8(r, d);
++		lab_g5_r32(r, d + 3);
++		pq = typ == 0x04 ? &b->mpll : typ == 0x0c ? &b->rpll : NULL;
++		v = lab_g5_r16(r, d + 9);
++		lab_g5_r16(r, q + 6); lab_g5_r8(r, q + 13);
++		if (r->bad || !pq)
++			continue;
++		pq->have = 1;
++		pq->ref = v * 1000;
++		pq->min_vco = lab_g5_r16(r, q) * 1000; pq->max_vco = lab_g5_r16(r, q + 2) * 1000;
++		pq->min_in = lab_g5_r16(r, q + 4) * 1000; pq->max_in = lab_g5_r16(r, q + 6) * 1000;
++		pq->min_m = lab_g5_r8(r, q + 8); pq->max_m = lab_g5_r8(r, q + 9);
++		pq->min_n = lab_g5_r8(r, q + 10); pq->max_n = lab_g5_r8(r, q + 11);
++		pq->min_p = lab_g5_r8(r, q + 12); pq->max_p = lab_g5_r8(r, q + 13);
++	}
++	if (r->bad)
++		return "PLL table past the end of the image";
++
++	/* memory GPIO lines of the DCB table: function 0x2e reference voltage, 0x18 memory supply voltage. Register
++	 * layout as on NV50: 8 lines per register, 4 bits per line. Optional: a read past the end only ends the table. */
++	do {
++		dcb = base + lab_g5_r16(r, base + 0x36);
++		if (r->bad)
++			break;
++		hd = lab_g5_r8(r, dcb + 1);
++		if (r->bad || hd < 0x0c)
++			break;
++		gp = lab_g5_r16(r, dcb + 0x0a);
++		if (r->bad || !gp)
++			break;
++		gp += base;
++		gver = lab_g5_r8(r, gp); ghdr = lab_g5_r8(r, gp + 1); gcnt = lab_g5_r8(r, gp + 2); glen = lab_g5_r8(r, gp + 3);
++		for (i = 0; i < gcnt && !r->bad; i++) {
++			d = gp + ghdr + (u64)i * glen;
++			info = lab_g5_r32(r, d);
++			if (r->bad)
++				break;
++			if (gver < 0x41) {
++				line = info & 0x1f; func = (info >> 8) & 0xff; lo = (info >> 27) & 3; hi = (info >> 29) & 3;
++			} else {
++				i1 = lab_g5_r8(r, d + 4);
++				if (r->bad)
++					break;
++				line = info & 0x3f; func = (info >> 8) & 0xff; lo = (i1 >> 4) & 3; hi = (i1 >> 6) & 3;
++			}
++			gq = func == 0x18 ? &b->vddq : func == 0x2e ? &b->vref : NULL;
++			if (!gq || gq->have || line >= 32)
++				continue;
++			gq->have = 1;
++			gq->reg = gpioreg[line >> 3];
++			gq->shift = (line & 7) * 4;
++			gq->log0 = lo;
++			gq->log1 = hi;
++		}
++	} while (0);
++	r->bad = false;
++
++	/* Mixed memory: a board may carry chips of two kinds. Two tables of BIT 'M' version 2 describe it: the memory
++	 * type table (pointer at offset 3) has several GDDR5 entries for the board's strap — byte 4 is the memory kind,
++	 * the low nibble of byte 1 the ramcfg set for that kind; the partition table (pointer at offset 13) gives the
++	 * kind of every partition in the low nibble of its entry's first byte. The layout of the partition table was
++	 * worked out from the data (the corpus), nobody describes it publicly. Optional tables. */
++	if (bM.have) {
++		o = base + bM.off;
++		do {
++			if (bM.ver == 2 && bM.len >= 5) {
++				t = lab_g5_r16(r, o + 3);
++				if (r->bad)
++					break;
++				if (t) {
++					t += base;
++					hd = lab_g5_r8(r, t + 1); ln = lab_g5_r8(r, t + 2); cnt = lab_g5_r8(r, t + 3);
++					v = lab_g5_r8(r, t);
++					if (r->bad)
++						break;
++					if (v == 0x10 && ln >= 5) {
++						for (i = 0; i < cnt; i++) {
++							e = t + hd + (u64)i * ln;
++							v = lab_g5_r8(r, e);
++							if (r->bad)
++								break;
++							if ((v & 0x0f) != 3 || (v >> 4) != raw)
++								continue;
++							kind = lab_g5_r8(r, e + 4);
++							if (r->bad)
++								break;
++							if (!kind)
++								continue;
++							set = lab_g5_r8(r, e + 1) & 0x0f;
++							if (r->bad)
++								break;
++							for (j = 0; j < nk && kk[j] != kind; j++)
++								;
++							if (j < nk)
++								continue;	/* the first entry of a kind wins */
++							if (nk == 3) {
++								over = true;
++								continue;
++							}
++							kk[nk] = kind;
++							ks[nk++] = set;
++						}
++						if (r->bad)
++							break;
++					}
++				}
++			}
++			if (bM.ver == 2 && bM.len >= 17) {
++				q = lab_g5_r32(r, o + 13);
++				if (r->bad || !q)
++					break;
++				q += base;
++				hd = lab_g5_r8(r, q + 1); ln = lab_g5_r8(r, q + 2); cnt = lab_g5_r8(r, q + 3);
++				v = lab_g5_r8(r, q);
++				if (r->bad)
++					break;
++				if (v == 0x10 && hd >= 4 && ln && cnt <= 16) {
++					for (i = 0; i < cnt; i++) {
++						v = lab_g5_r8(r, q + hd + (u64)i * ln);
++						if (r->bad)
++							break;
++						pkind[npk++] = v & 0x0f;
++					}
++				}
++			}
++		} while (0);
++		r->bad = false;
++	}
++
++	/* the entry of the memory type table for the board's strap and set: byte 3 bit 3 — training in two rounds (NOT
++	 * UNDERSTOOD, a rule from one board). Optional table. */
++	if (bM.have && bM.ver == 2 && bM.len >= 5) {
++		o = base + bM.off;
++		do {
++			s32 pick = -1, first = -1;
++
++			t = lab_g5_r16(r, o + 3);
++			if (r->bad || !t)
++				break;
++			t += base;
++			hd = lab_g5_r8(r, t + 1); ln = lab_g5_r8(r, t + 2); cnt = lab_g5_r8(r, t + 3);
++			v = lab_g5_r8(r, t);
++			if (r->bad || v != 0x10)
++				break;
++			if (cnt && ln)
++				lab_g5_r8(r, t + hd + (u64)cnt * ln - 1);	/* the reference reads every entry whole */
++			if (r->bad || !cnt || ln < 2)
++				break;
++			for (i = 0; i < cnt; i++) {
++				e = t + hd + (u64)i * ln;
++				if ((lab_g5_r8(r, e) & 0x0f) != 3 || (lab_g5_r8(r, e + 1) & 0x0f) != idx)
++					continue;
++				if (first < 0)
++					first = i;
++				if (pick < 0 && (lab_g5_r8(r, e) >> 4) == raw)
++					pick = i;
++			}
++			if (pick < 0)
++				pick = first;
++			if (pick >= 0 && ln > 3)
++				b->split_train = !!(lab_g5_r8(r, t + hd + (u64)pick * ln + 3) & 0x08);
++		} while (0);
++		r->bad = false;
++	}
++
++	/* sizes the generator is written for (every recorded board: ramcfg 12-14 bytes, rammap 14, timing 25, 4 ranges) */
++	if (rs < 12 || rs > 16 || rl < 14 || rl > 16 || tl < 25 || tl > 32 || rc < 1 || rc > LAB_G5_CFGS)
++		return "memory tables of an unusual size";
++	if (over)
++		return "more memory kinds or levels than the generator holds";
++	/* table sets: slot 0 the board's own, then the other kinds in ascending order of the kind's number */
++	b->col[0] = idx;
++	b->nslot = 1 + nk;
++	/* sort the kinds (at most three) */
++	for (i = 0; i < nk; i++) {
++		for (j = i + 1; j < nk; j++) {
++			if (kk[j] < kk[i]) {
++				v = kk[i]; kk[i] = kk[j]; kk[j] = v;
++				v = ks[i]; ks[i] = ks[j]; ks[j] = v;
++			}
++		}
++	}
++	for (i = 0; i < nk; i++)
++		b->col[1 + i] = ks[i];
++	for (i = 0; i < b->nslot; i++)
++		if (b->col[i] >= rn)
++			return "the ramcfg table has no set with the number the VBIOS names";
++	for (i = 0; i < LAB_G5_PARTS; i++) {
++		b->part_slot[i] = 0;
++		if (i >= npk || !pkind[i])
++			continue;
++		b->part_slot[i] = 0xff;
++		for (j = 0; j < nk; j++)
++			if (kk[j] == pkind[i])
++				b->part_slot[i] = 1 + j;
++	}
++
++	/* the rammap entries with their ramcfg and timing entries, for every table set */
++	b->rs = rs;
++	b->ncfg = rc;
++	for (i = 0; i < rc; i++) {
++		e = rammap + rh + (u64)i * (rl + rn * rs);
++		for (k = 0; k < rl; k++)
++			b->cfg[i].M[k] = lab_g5_r8(r, e + k);
++		for (j = 0; j < b->nslot; j++) {
++			dst = b->cfg[i].R[j];
++			for (k = 0; k < rs; k++)
++				dst[k] = lab_g5_r8(r, e + rl + (u64)b->col[j] * rs + k);
++			if (dst[1] >= b->ntiming)
++				continue;	/* includes 0xff; reject only if the step needs this entry */
++			for (k = 0; k < tl; k++)
++				b->cfg[i].T[j][k] = lab_g5_r8(r, timing + th + (u64)dst[1] * tl + k);
++		}
++		if (r->bad)
++			return "memory table past the end of the image";
++	}
++
++	/* the rammap header: byte 7 is fbvdd_settle_time (us), bytes 8-11 cfg_pwrd_val — names from NVIDIA's open code
++	 * for GP106 (nvgpu, struct vbios_memory_clock_header_1x; there the table is version 0x11, here 0x10, the fields
++	 * sit at the same places) */
++	avail = rammap < r->len ? (r->len - rammap < rh ? (u32)(r->len - rammap) : rh) : 0;
++	if (avail > 7 && rom[rammap + 7]) {
++		b->have_settle = 1;
++		b->settle = rom[rammap + 7];
++	}
++	if (avail >= 12) {
++		b->have_pwrd = 1;
++		b->pwrd = lab_g5_r32(r, rammap + 8);
++	}
++
++	/* "Big" memory controller: bit 3 of rammap byte 8 at the levels on the divider. In the VBIOS corpus every variant
++	 * of GF100 and GF110 has it and no other chip does. NOT UNDERSTOOD: an observation, no causal link is proven. */
++	for (i = 0; i < b->nlv && !b->big; i++) {
++		f = b->lv_mhz[i];
++		for (j = 0; j < pc; j++) {	/* is it the frequency of a level that counts */
++			if (!(live[j >> 3] & (1 << (j & 7))))
++				continue;
++			if ((lab_g5_r16(r, perf + ph + (u64)j * (pl + psn * pss) + pl + 5 * pss) & 0x3fff) == f)
++				break;
++		}
++		if (j == pc)
++			continue;
++		for (j = 0; j < rc; j++) {	/* the first rammap entry whose range holds it */
++			lo = b->cfg[j].M[0] | b->cfg[j].M[1] << 8;
++			hi = b->cfg[j].M[2] | b->cfg[j].M[3] << 8;
++			if (lo <= f && f <= hi)
++				break;
++		}
++		if (j == rc)
++			continue;
++		if (b->lv_flag[i] == 1) {
++			pll = true;
++		} else if (b->lv_flag[i] == 2) {
++			pll = false;
++		} else {
++			if (!f)
++				return "a level of 0 MHz without a clock source flag";
++			pll = lab_g5_want_pll(b, f);
++		}
++		if (!pll && (b->cfg[j].M[8] & 0x08))
++			b->big = 1;
++	}
++
++	/* does ramcfg byte 13 (low nibble) differ between the rammap entries; the empty "0-0" entry counts too (upstream
++	 * builds its "the field differs" signs for Kepler the same way, ramgk104.c, ram->diff) */
++	if (rs > 13) {
++		first13 = b->cfg[0].R[0][13] & 0xf;
++		for (i = 1; i < rc; i++)
++			if ((b->cfg[i].R[0][13] & 0xf) != first13)
++				b->varies13 = 1;
++	}
++
++	b->pat_vbios = lab_g5_pat_tables(r, &bM, idx, b);
++	if (r->bad)
++		return "training pattern tables past the end of the image";
++	return NULL;
++}
++
++/* ------------------------------------------------------------------------------------------------------------------
++ * Reading a script of NVIDIA's driver.
++ * A recorded script holds decisions that the generator takes as inputs: the target level, the level whose memory
++ * supply voltage (and the fields that travel with it) the script sets, whether it waits for the frame gap, and on
++ * boards without cfg_pwrd_val the wrapper of the voltage change. lab_g5_classify() reads them back from the words of
++ * the script and the register state before it; the generator can then be asked for the same transition and its output
++ * compared with the recording (lab_g5_compare). The reference checks itself against the recordings exactly this way
++ * (lab/memgen-gddr5.py: classify, policy), and the test bench checks this text against the reference. A driver that
++ * still switches memory by a recorded script can so check the generator on live hardware next to it, running nothing
++ * new. */
++struct lab_g5_it {			/* walks a script in NVIDIA's format: one register write or one op at a time */
++	const u32 *w;
++	u32 n, i, k;			/* i: the op header in work, k: the next pair inside an op 0x21 */
++	bool bad;			/* the words do not parse */
++	/* the token */
++	bool wr;			/* a register write: a0 register, a1 value; else an op */
++	u32 code, na, a0, a1;		/* op: code, number of arguments, the first two of them */
++	const u32 *arg;
++};
++
++static void
++lab_g5_it_init(struct lab_g5_it *t, const u32 *w, u32 n)
++{
++	t->w = w;
++	t->n = n;
++	t->i = 0;
++	t->k = 0;
++	t->bad = false;
++}
++
++static bool
++lab_g5_it_next(struct lab_g5_it *t)
++{
++	u32 h, len;
++
++	while (t->i < t->n) {
++		h = t->w[t->i];
++		len = h >> 16;
++		if (!len || len > t->n - t->i) {
++			t->bad = true;
++			return false;
++		}
++		if ((h & 0xffff) == 0x21) {
++			if (!(len & 1)) {		/* a register without a value */
++				t->bad = true;
++				return false;
++			}
++			if (t->k + 2 < len) {
++				t->wr = true;
++				t->code = 0x21;
++				t->na = 2;
++				t->arg = &t->w[t->i + 1 + t->k];
++				t->a0 = t->arg[0];
++				t->a1 = t->arg[1];
++				t->k += 2;
++				return true;
++			}
++			t->i += len;
++			t->k = 0;
++			continue;
++		}
++		t->wr = false;
++		t->code = h & 0xffff;
++		t->na = len - 1;
++		t->arg = &t->w[t->i + 1];
++		t->a0 = len > 1 ? t->arg[0] : 0;
++		t->a1 = len > 2 ? t->arg[1] : 0;
++		t->i += len;
++		t->k = 0;
++		return true;
++	}
++	return false;
++}
++
++struct lab_g5_rec {
++	u32 tgt;		/* target level, MHz */
++	u32 vsrc;		/* level whose voltage fields the state after the script matches; 0 = none of them does */
++	u32 parts;		/* partitions the script waits on at the end of training (0: it waits on none) */
++	u8  display;		/* LAB_G5_DISP_* */
++	u8  wrap_mode;		/* as lab_g5.wrap_mode and wrap_val */
++	u32 wrap_val;
++};
++
++/* the rammap entry of a level the way the level list is built: the first entry whose range holds it (for a level of
++ * 0 MHz the empty entry too); -1 = the VBIOS has no tables for this level */
++static s32
++lab_g5_tabs(const struct lab_g5_board *b, u32 mhz)
++{
++	u32 i, lo, hi;
++
++	for (i = 0; i < b->ncfg; i++) {
++		lo = b->cfg[i].M[0] | b->cfg[i].M[1] << 8;
++		hi = b->cfg[i].M[2] | b->cfg[i].M[3] << 8;
++		if (lo <= mhz && mhz <= hi)
++			return i;
++	}
++	return -1;
++}
++
++/* the level nearest to num / den kHz, if the frequency is within 2 % of it; 0 = none */
++static u32
++lab_g5_snap(const struct lab_g5_board *b, u64 num, u64 den)
++{
++	u64 lv, d, bd = 0, blv = 0;
++	u32 i, best = 0;
++	bool have = false;
++
++	for (i = 0; i < b->nlv; i++) {
++		if (lab_g5_tabs(b, b->lv_mhz[i]) < 0)
++			continue;
++		lv = (u64)b->lv_mhz[i] * 1000 * den;
++		d = lv > num ? lv - num : num - lv;
++		if (!have || d < bd) {
++			have = true;
++			bd = d;
++			blv = lv;
++			best = b->lv_mhz[i];
++		}
++	}
++	return (have && bd * 50 <= blv) ? best : 0;
++}
++
++/* ------------------------------------------------------------------------------------------------------------------
++ * 09.12: the generator's own choices, where a recorded step used to dictate them (lab_mem_g5 = 4 in the driver).
++ * THE TASK of a step - what lab_g5_classify() reads out of a recorded script:
++ *  - partitions and chip generation come from the hardware registers (the caller sets parts; gen2 = -1);
++ *  - the wrapper of a voltage change is what the rammap header says (wrap_mode = 0);
++ *  - the frame gap: the script always carries the wait (LAB_G5_DISP_VBLANK). Whether an output is on is decided where
++ *    the script is turned into PMU commands: the driver's frame wait is skipped when no head is active (the recorded
++ *    steps and the DDR3 generator go the same way);
++ *  - the memory supply voltage and the fields that travel with it are those of the HIGHEST level, in every script: the
++ *    voltage is raised by the first script that can raise it and never lowered. That is what NVIDIA's 390 driver does
++ *    on the board this was written on (GF114 a50d: 291 scripts of 291) and on GF110 36c1, c84b, GF116 c13c; on other
++ *    boards its scripts on the way down match the target's own entry (lab/../gddr5-bench/full/plan-scan.py over every
++ *    recording). INFERRED, not established: the law behind NVIDIA's choice was not found.
++ * THE ROUTE to a wanted level, one script per step - what the plan of a board used to dictate. From the recordings of
++ * all boards (same scan; 390 driver unless said):
++ *  - down from the PLL: to the highest divider level first, then on. NVIDIA never goes from the PLL to a lower divider
++ *    level in one script (the one exception is a GF100 board, which is outside the rules anyway);
++ *  - up onto the PLL: in one script from any divider level (GF114 a50d: 135 -> 2004 MHz 53 times, 324 -> 2004 5 times),
++ *    unless the supply voltage has to change: NVIDIA changes it only in a script between divider levels (no recording
++ *    has it otherwise, lab_g5_script says LAB_G5_N_VOLT_PLL). Then the first step goes to the highest divider level
++ *    with the change (NVIDIA's first script after power-on on every board that has the line low after the VBIOS; from
++ *    that level itself it is a script to the same level, as the old driver changes the voltage), the next one onto
++ *    the PLL;
++ *  - between divider levels: in one script;
++ *  - PLL -> PLL: never recorded, refused.
++ * NVIDIA's 390 driver also runs scripts from a level to itself (GF114 a50d: two after most descents from the PLL). The
++ * old driver changes the supply voltage in them; in the 390 driver's they change nothing of that kind, and it does the
++ * same descent without them as well (first round of four recordings). They are not made here.
++ * Call with b, rd, priv, parts and gen2 set. Sets vsrc, display, wrap_mode and tgt - the target of the NEXT step - and
++ * reads the memory clock. mind: host writes the caller makes before the step (what a step before left owed, the
++ * one-time work), applied in mind before the trial build. The state table is left dirty by the trial build:
++ * lab_g5_start() before the real one.
++ * Returns LAB_G5_ROUTE_STEP, LAB_G5_ROUTE_THERE (memory runs at the wanted level, nothing to do) or -1 (g->err). */
++#define LAB_G5_ROUTE_THERE	0
++#define LAB_G5_ROUTE_STEP	1
++
++static int
++lab_g5_route(struct lab_g5 *g, u32 want, u32 (*mind)[2], u32 nmind)
++{
++	const struct lab_g5_board *b = g->b;
++	u32 i, f, top = 0, dtop = 0, cur;
++	bool have = false, want_pll;
++
++	for (i = 0; i < b->nlv; i++) {
++		f = b->lv_mhz[i];
++		if (!f || lab_g5_entry(b, f) < 0)
++			continue;
++		if (f == want)
++			have = true;
++		if (f > top)
++			top = f;
++		if (!lab_g5_want_pll(b, f) && f > dtop)
++			dtop = f;
++	}
++	g->vsrc = top;
++	g->display = LAB_G5_DISP_VBLANK;
++	g->wrap_mode = 0;
++	g->wrap_val = 0;
++	g->tgt = want;
++	lab_g5_start(g);
++	if (g->err)
++		return -1;
++	if (!have) {
++		lab_g5_fail(g, "the wanted frequency is not a level of the VBIOS table with memory tables");
++		return -1;
++	}
++	cur = lab_g5_snap(b, g->cnum, g->cden);
++	if (!cur) {
++		lab_g5_fail(g, "memory runs at a frequency that is no level of the VBIOS table");
++		return -1;
++	}
++	want_pll = lab_g5_want_pll(b, want);
++	if (cur == want && g->on_pll == want_pll)
++		return LAB_G5_ROUTE_THERE;
++	/* Validate both ends before the first leg, even when a divider
++	 * step comes first. The script builder checks the actual leg too. */
++	if (!lab_g5_timing(g, cur, false) || !lab_g5_timing(g, want, false) ||
++	    !lab_g5_timing(g, top, true))
++		return -1;
++	if (want_pll) {
++		if (g->on_pll) {
++			lab_g5_fail(g, "PLL -> PLL: never recorded");
++			return -1;
++		}
++		/* does the supply voltage have to change? The script builder knows: a trial build of the direct step */
++		for (i = 0; i < nmind && !g->err; i++)
++			lab_g5_put(g, mind[i][0], mind[i][1]);
++		lab_g5_pre(g);
++		lab_g5_script(g);
++		if (g->err)
++			return -1;
++		if (g->notes & (1u << LAB_G5_N_VOLT_PLL)) {
++			if (!dtop) {
++				lab_g5_fail(g, "the supply voltage has to change and the VBIOS has no divider level to change it at");
++				return -1;
++			}
++			g->tgt = dtop;
++		}
++	} else if (g->on_pll) {
++		g->tgt = dtop;		/* a divider level is wanted, so there is one */
++	}
++	return LAB_G5_ROUTE_STEP;
++}
++
++/* the value a register holds after the script: its last write there, else the state before the script */
++static bool
++lab_g5_after(struct lab_g5 *g, bool have, u32 last, u32 reg, u32 *val)
++{
++	u32 p;
++
++	if (have) {
++		*val = last;
++		return true;
++	}
++	if (lab_g5_peek(g, reg, val))
++		return true;
++	for (p = 0; p < LAB_G5_PARTS; p++)	/* the common address was not read: any partition */
++		if (lab_g5_peek(g, LAB_G5_PART0 + p * 0x1000 + (reg & 0xfff), val))
++			return true;
++	return false;
++}
++
++/* Called with b, rd, priv set and the state table reset; reads registers through g. Returns NULL and a filled *r, or
++ * why the script could not be read. */
++static const char *
++lab_g5_classify(struct lab_g5 *g, const u32 *w, u32 n, struct lab_g5_rec *r)
++{
++	const struct lab_g5_board *b = g->b;
++	const struct lab_g5_gpio *vd = &b->vddq;
++	bool cw = false, dw = false, tw = false, vblank = false, on = false, w800 = false, w824 = false;
++	bool h604 = false, h614 = false, hvd = false, hout, hit = false;
++	u32 dwv = 0, twv = 0, a604 = 0, a614 = 0, avd = 0, wv = 0, top = 0, cnt = 0, one = 0, sel, sh, i, k, f, out = 0;
++	u32 pass, npass;
++	struct lab_g5_it t;
++	const u8 *T, *R;
++	u64 num, den;
++	s32 e;
++
++	r->tgt = r->vsrc = r->parts = 0;
++	r->display = LAB_G5_DISP_NONE;
++	r->wrap_mode = 0;
++	r->wrap_val = 0;
++	if (g->err)
++		return g->err;
++	lab_g5_it_init(&t, w, n);
++	while (lab_g5_it_next(&t)) {
++		if (!t.wr) {
++			if (t.code == 0x14)
++				vblank = true;
++			if (t.code == 0x01) {
++				if (!t.na) {
++					t.bad = true;
++					break;
++				}
++				if (lab_g5_is_part(t.a0))
++					r->parts |= 1u << ((t.a0 - LAB_G5_PART0) >> 12);
++			}
++			continue;
++		}
++		switch (t.a0) {
++		case 0x132004: cw = true; break;
++		case 0x137310: dw = true; dwv = t.a1; break;
++		case 0x10f290: tw = true; twv = t.a1; break;
++		case 0x10f604: h604 = true; a604 = t.a1; break;
++		case 0x10f614: h614 = true; a614 = t.a1; break;
++		case 0x611200: on |= t.a1 == 0x00003300; break;
++		case 0x10f800: w800 |= !!(t.a1 & 0x00002000); break;
++		case 0x10f824:
++			if (w800 && !w824) {	/* the wrapper: the first write of 0x10f824 after bit 13 of 0x10f800 is set */
++				w824 = true;
++				wv = t.a1;
++			}
++			break;
++		}
++		if (vd->have && t.a0 == vd->reg) {
++			hvd = true;
++			avd = t.a1;
++		}
++	}
++	if (t.bad)
++		return "the script words do not parse";
++	r->display = vblank ? LAB_G5_DISP_VBLANK : on ? LAB_G5_DISP_ON : LAB_G5_DISP_NONE;
++	if (!b->have_pwrd) {
++		r->wrap_mode = 1;
++		r->wrap_val = w824 ? wv : 0;
++	}
++
++	/* The target. A write of the PLL coefficients: the top level. A write of the divider: the level it gives. Neither:
++	 * the level memory is at. The timing word 0x10f290 names the level for sure where only one level has it. */
++	for (i = 0; i < b->nlv; i++) {
++		if (lab_g5_tabs(b, b->lv_mhz[i]) < 0)
++			continue;
++		cnt++;
++		top = b->lv_mhz[i];
++	}
++	if (!cnt)
++		return "the VBIOS has no level with memory tables";
++	if (cw) {
++		r->tgt = top;
++	} else if (dw) {
++		if (!lab_g5_peek(g, 0x137300, &sel))
++			sel = 0x103;
++		if (!lab_g5_clk_src(g, sel, &sh, &num, &den)) {
++			num = 3240000;
++			den = 1;
++		}
++		den *= ((dwv >> sh) & 0x3f) + 2;
++		r->tgt = lab_g5_snap(b, num, den);
++	} else {
++		lab_g5_now(g);
++		if (!g->err)
++			r->tgt = lab_g5_snap(b, g->cnum, g->cden);
++		g->err = NULL;		/* the clock does not read: the timing word may still name the level */
++	}
++	if (tw) {
++		cnt = 0;
++		for (i = 0; i < b->nlv; i++) {
++			e = lab_g5_tabs(b, b->lv_mhz[i]);
++			if (e < 0 || b->cfg[e].R[0][1] >= b->ntiming)
++				continue;
++			T = b->cfg[e].T[0];
++			if (((u32)T[9] << 24 | (u32)T[7] << 17 | (u32)T[5] << 8 | T[3]) != twv)
++				continue;
++			cnt++;
++			one = b->lv_mhz[i];
++			hit |= r->tgt && one == r->tgt;
++		}
++		if (!hit && cnt == 1)
++			r->tgt = one;
++	}
++	if (g->err)
++		return g->err;
++	if (!r->tgt)
++		return "the target level of the script could not be told";
++
++	/* The voltage source: the level whose ramcfg and timing entries give the state the script leaves in the two fields
++	 * that travel with the memory supply voltage (0x10f604 bits 8-9, 0x10f614 bits 28-30) and on the supply line.
++	 * Tried in this order: the target, the levels from the top down, then rammap entries no level falls into. */
++	if (!lab_g5_after(g, h604, a604, 0x10f604, &a604) || !lab_g5_after(g, h614, a614, 0x10f614, &a614))
++		return g->err;
++	hout = vd->have && lab_g5_after(g, hvd, avd, vd->reg, &avd);
++	if (hout)
++		out = (avd >> vd->shift) & 1;
++	npass = 1 + b->nlv + b->ncfg;
++	for (pass = 0; pass < npass && !r->vsrc; pass++) {
++		if (pass == 0) {
++			f = r->tgt;
++		} else if (pass <= b->nlv) {
++			f = b->lv_mhz[b->nlv - pass];
++			if (lab_g5_tabs(b, f) < 0)
++				continue;
++		} else {
++			u32 lo, hi;
++			bool held = false;
++
++			k = pass - 1 - b->nlv;
++			lo = b->cfg[k].M[0] | b->cfg[k].M[1] << 8;
++			hi = b->cfg[k].M[2] | b->cfg[k].M[3] << 8;
++			if (!hi)
++				continue;
++			for (i = 0; i < b->nlv; i++)
++				held |= lab_g5_tabs(b, b->lv_mhz[i]) >= 0 && lo <= b->lv_mhz[i] && b->lv_mhz[i] <= hi;
++			if (held)
++				continue;
++			f = lo ? lo : 1;
++		}
++		e = lab_g5_entry(b, f);
++		if (e < 0)
++			e = lab_g5_tabs(b, f);
++		if (e < 0)
++			continue;
++		R = b->cfg[e].R[0];
++		if (R[1] >= b->ntiming && !lab_g5_voltage_only(b, e))
++			continue;
++		T = b->cfg[e].T[0];
++		if ((u32)(R[4] & 3) != ((a604 >> 8) & 3) || (u32)(T[24] & 7) != ((a614 >> 28) & 7))
++			continue;
++		if (hout && (u32)(((R[4] & 8) ? vd->log0 : vd->log1) & 1) != out)
++			continue;
++		r->vsrc = f;
++	}
++	return g->err;
++}
++
++/* Two scripts side by side, token by token (a token is one register write or one op). */
++#define LAB_G5_CMP_MAX		12
++#define LAB_G5_D_VALUE		0	/* the same register in the same place, another value */
++#define LAB_G5_D_OPARG		1	/* the same op in the same place, other arguments */
++#define LAB_G5_D_ONLY_A		2	/* a token only the first script has */
++#define LAB_G5_D_ONLY_B		3	/* a token only the second script has */
++#define LAB_G5_D_TORN		4	/* the scripts part ways here: comparison stopped */
++
++struct lab_g5_cmp {
++	u32 ntok;		/* tokens of the first script gone through */
++	u32 nval, noparg, nonly_a, nonly_b;
++	bool torn, bad;
++	u32 nd;			/* the first differences, at most LAB_G5_CMP_MAX */
++	struct {
++		u8  kind;
++		u32 pos;	/* token number in the first script */
++		bool awr, bwr;	/* the token is a write (x register, y value) or an op (x code, y first argument) */
++		u32 ax, ay, bx, by;
++	} d[LAB_G5_CMP_MAX];
++};
++
++static bool
++lab_g5_tok_eq(const struct lab_g5_it *a, const struct lab_g5_it *b, bool exact)
++{
++	u32 i;
++
++	if (a->wr != b->wr)
++		return false;
++	if (a->wr)
++		return a->a0 == b->a0 && (!exact || a->a1 == b->a1);
++	if (a->code != b->code || a->na != b->na)
++		return false;
++	for (i = 0; exact && i < a->na; i++)
++		if (a->arg[i] != b->arg[i])
++			return false;
++	return true;
++}
++
++static void
++lab_g5_cmp_add(struct lab_g5_cmp *c, u8 kind, const struct lab_g5_it *a, const struct lab_g5_it *b)
++{
++	u32 i = c->nd;
++
++	if (i >= LAB_G5_CMP_MAX)
++		return;
++	c->d[i].kind = kind;
++	c->d[i].pos = c->ntok;
++	c->d[i].awr = a && a->wr;
++	c->d[i].bwr = b && b->wr;
++	c->d[i].ax = !a ? 0 : a->wr ? a->a0 : a->code;
++	c->d[i].ay = !a ? 0 : a->wr ? a->a1 : a->a0;
++	c->d[i].bx = !b ? 0 : b->wr ? b->a0 : b->code;
++	c->d[i].by = !b ? 0 : b->wr ? b->a1 : b->a0;
++	c->nd++;
++}
++
++/* true: the same tokens in the same order with the same values */
++static bool
++lab_g5_compare(const u32 *wa, u32 na, const u32 *wb, u32 nb, struct lab_g5_cmp *c)
++{
++	struct lab_g5_it a, b, a2, b2;
++	bool ha, hb;
++
++	c->ntok = c->nval = c->noparg = c->nonly_a = c->nonly_b = c->nd = 0;
++	c->torn = c->bad = false;
++	lab_g5_it_init(&a, wa, na);
++	lab_g5_it_init(&b, wb, nb);
++	ha = lab_g5_it_next(&a);
++	hb = lab_g5_it_next(&b);
++	while (ha && hb) {
++		if (lab_g5_tok_eq(&a, &b, false)) {
++			if (!lab_g5_tok_eq(&a, &b, true)) {
++				if (a.wr)
++					c->nval++;
++				else
++					c->noparg++;
++				lab_g5_cmp_add(c, a.wr ? LAB_G5_D_VALUE : LAB_G5_D_OPARG, &a, &b);
++			}
++		} else {
++			/* one token more on one side? */
++			a2 = a;
++			b2 = b;
++			if (lab_g5_it_next(&a2) && lab_g5_tok_eq(&a2, &b, false)) {
++				c->nonly_a++;
++				lab_g5_cmp_add(c, LAB_G5_D_ONLY_A, &a, NULL);
++				a = a2;
++				c->ntok++;
++				continue;
++			}
++			if (lab_g5_it_next(&b2) && lab_g5_tok_eq(&a, &b2, false)) {
++				c->nonly_b++;
++				lab_g5_cmp_add(c, LAB_G5_D_ONLY_B, NULL, &b);
++				b = b2;
++				continue;
++			}
++			c->torn = true;
++			lab_g5_cmp_add(c, LAB_G5_D_TORN, &a, &b);
++			break;
++		}
++		c->ntok++;
++		ha = lab_g5_it_next(&a);
++		hb = lab_g5_it_next(&b);
++	}
++	if (!c->torn) {
++		for (; ha; ha = lab_g5_it_next(&a), c->ntok++) {
++			c->nonly_a++;
++			lab_g5_cmp_add(c, LAB_G5_D_ONLY_A, &a, NULL);
++		}
++		for (; hb; hb = lab_g5_it_next(&b)) {
++			c->nonly_b++;
++			lab_g5_cmp_add(c, LAB_G5_D_ONLY_B, NULL, &b);
++		}
++	}
++	c->bad = a.bad || b.bad;
++	return !c->bad && !c->torn && !c->nval && !c->noparg && !c->nonly_a && !c->nonly_b;
++}
++/* LAB_G5_CORE_END */
+diff -ruN a/nvkm/subdev/fb/fexec_interp.inc b/nvkm/subdev/fb/fexec_interp.inc
+--- a/nvkm/subdev/fb/fexec_interp.inc	2026-12-28 03:34:04.214049807 +0200
++++ b/nvkm/subdev/fb/fexec_interp.inc	2026-12-28 03:35:48.419803443 +0200
+@@ -43,25 +43,25 @@
+ 	0xd00604b6, 0x04bd0001, 0x07f124bd, 0x04b60084,
+ 	0x0002d006, 0x0ef504bd, 0x87f1fdb7, 0x37f01000,
+ 	0x8407f100, 0x0604b600, 0xbd0008d0, 0x00819804,
+-	0xb00480b6, 0x0bf40016, 0x0116b030, 0xb02c0bf4,
+-	0x0bf40216, 0x0316b035, 0xb04c0bf4, 0x0bf40416,
+-	0x0516b076, 0x00870bf5, 0xf50616b0, 0xb0008b0b,
+-	0x0bf50716, 0x00f8008f, 0x98008e98, 0x80b6018d,
+-	0xc621f408, 0x98ad0ef4, 0x8198008e, 0x02829801,
+-	0xf40c80b6, 0x10bd7a21, 0xfd04d1fd, 0x21f405d2,
+-	0x900ef4c6, 0x98008e98, 0x84980185, 0x0c80b602,
+-	0xf00077f0, 0x21f40273, 0x04d5fd7a, 0xf506d4b8,
+-	0xb6ff720b, 0x1bf40172, 0x0036b0f0, 0xfebf1bf5,
+-	0xff0e0ef5, 0xb6008798, 0x76b00480, 0x540bf500,
+-	0x0172b6ff, 0xf5fd1bf4, 0xf5ff4a0e, 0xf0011421,
+-	0x0ef50137, 0x21f5ff3f, 0x37f00183, 0x340ef500,
+-	0x008e98ff, 0x98018198, 0x80b60282, 0x0067f00c,
+-	0xf40463f0, 0xd4f17a21, 0xd1b8ffff, 0x0a08f406,
+-	0xf506d2b8, 0xb6ff0e0d, 0x1bf40162, 0x040ef5e9,
+-	0x000000ff, 0x00000000, 0x00000000, 0x00000000,
+-	0x00000000, 0x00000000, 0x00000000, 0x00000000,
+-	0x00000000, 0x00000000, 0x00000000, 0x00000000,
+-	0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0xb00480b6, 0x0bf40016, 0x0116b037, 0xb0330bf4,
++	0x0bf40216, 0x0316b03c, 0xb0530bf4, 0x0bf40416,
++	0x0516b07d, 0x008e0bf5, 0xf50616b0, 0xb000920b,
++	0x0bf50716, 0x16b00096, 0xbf0bf508, 0x9800f800,
++	0x8d98008e, 0x0880b601, 0xf4c621f4, 0x8e98a60e,
++	0x01819800, 0xb6028298, 0x21f40c80, 0xfd10bd7a,
++	0xd2fd04d1, 0xc621f405, 0x98890ef4, 0x8598008e,
++	0x02849801, 0xf00c80b6, 0x73f00077, 0x7a21f402,
++	0xb804d5fd, 0x0bf506d4, 0x72b6ff6b, 0xf01bf401,
++	0xf50036b0, 0xf5feb81b, 0x98ff070e, 0x80b60087,
++	0x0076b004, 0xff4d0bf5, 0xf40172b6, 0x0ef5fd1b,
++	0x21f5ff43, 0x37f00114, 0x380ef501, 0x8321f5ff,
++	0x0037f001, 0xff2d0ef5, 0x98008e98, 0x82980181,
++	0x0c80b602, 0xf00067f0, 0x21f40463, 0xffd4f17a,
++	0x06d1b8ff, 0xb80a08f4, 0x0df506d2, 0x62b6ff07,
++	0xe91bf401, 0xfefd0ef5, 0xb6008e98, 0xe6b00480,
++	0xf00bf500, 0x2c77f0fe, 0xcf0674b6, 0x67f00077,
++	0x0664b62c, 0xbb0066cf, 0x6eb80267, 0xf108f406,
++	0xfed10ef5, 0x00000000, 0x00000000, 0x00000000,
+ 	0x00000000, 0x00000000, 0x00000000, 0x00000000,
+ 	0x00000000, 0x00000000, 0x00000000, 0x00000000,
+ 	0x00000000, 0x00000000, 0x00000000, 0x00000000,
+@@ -105,24 +105,24 @@
+ 	0xf107a017, 0xf1dead13, 0xd0008007, 0x04bd0001,
+ 	0x07f124bd, 0x02d00084, 0xf504bd00, 0xf1fdfc0e,
+ 	0xf0100087, 0x07f10037, 0x08d00084, 0x9804bd00,
+-	0x80b60081, 0x0016b004, 0xb0300bf4, 0x0bf40116,
+-	0x0216b02c, 0xb0350bf4, 0x0bf40316, 0x0416b04c,
+-	0xb0760bf4, 0x0bf50516, 0x16b00087, 0x8a0bf506,
+-	0x0716b000, 0x008e0bf5, 0x8e9800f8, 0x018d9800,
+-	0xf40880b6, 0x0ef4a821, 0x008e98b0, 0x98018198,
+-	0x80b60282, 0x6821f40c, 0xd1fd10bd, 0x05d2fd04,
+-	0xf4a821f4, 0x8e98930e, 0x01859800, 0xb6028498,
+-	0x77f00c80, 0x0273f000, 0xfd6821f4, 0xd4b804d5,
+-	0x750bf506, 0x0172b6ff, 0xb0f01bf4, 0x1bf50036,
+-	0x0ef5fed7, 0x8798ff1d, 0x0480b600, 0xf50076b0,
+-	0xb6ff570b, 0x1bf40172, 0x4d0ef5fd, 0xea21f4ff,
+-	0xf50137f0, 0xf5ff430e, 0xf0015321, 0x0ef50037,
+-	0x8e98ff38, 0x01819800, 0xb6028298, 0x67f00c80,
+-	0x0463f000, 0xf16821f4, 0xb8ffffd4, 0x08f406d1,
+-	0x06d2b80a, 0xff120df5, 0xf40162b6, 0x0ef5e91b,
+-	0x0000ff08, 0x00000000, 0x00000000, 0x00000000,
+-	0x00000000, 0x00000000, 0x00000000, 0x00000000,
+-	0x00000000, 0x00000000, 0x00000000, 0x00000000,
++	0x80b60081, 0x0016b004, 0xb0370bf4, 0x0bf40116,
++	0x0216b033, 0xb03c0bf4, 0x0bf40316, 0x0416b053,
++	0xb07d0bf4, 0x0bf50516, 0x16b0008e, 0x910bf506,
++	0x0716b000, 0x00950bf5, 0xf50816b0, 0xf800be0b,
++	0x008e9800, 0xb6018d98, 0x21f40880, 0xa90ef4a8,
++	0x98008e98, 0x82980181, 0x0c80b602, 0xbd6821f4,
++	0x04d1fd10, 0xf405d2fd, 0x0ef4a821, 0x008e988c,
++	0x98018598, 0x80b60284, 0x0077f00c, 0xf40273f0,
++	0xd5fd6821, 0x06d4b804, 0xff6e0bf5, 0xf40172b6,
++	0x36b0f01b, 0xd01bf500, 0x160ef5fe, 0x008798ff,
++	0xb00480b6, 0x0bf50076, 0x72b6ff50, 0xfd1bf401,
++	0xff460ef5, 0xf0ea21f4, 0x0ef50137, 0x21f5ff3c,
++	0x37f00153, 0x310ef500, 0x008e98ff, 0x98018198,
++	0x80b60282, 0x0067f00c, 0xf40463f0, 0xd4f16821,
++	0xd1b8ffff, 0x0a08f406, 0xf506d2b8, 0xb6ff0b0d,
++	0x1bf40162, 0x010ef5e9, 0x008e98ff, 0xb00480b6,
++	0x0bf500e6, 0x77f0fef4, 0x0077cf2c, 0xcf2c67f0,
++	0x67bb0066, 0x066eb802, 0xf5f408f4, 0x00fedb0e,
+ 	0x00000000, 0x00000000, 0x00000000, 0x00000000,
+ 	0x00000000, 0x00000000, 0x00000000, 0x00000000,
+ 	0x00000000, 0x00000000, 0x00000000, 0x00000000,
+diff -ruN a/nvkm/subdev/fb/ramgf100.c b/nvkm/subdev/fb/ramgf100.c
+--- a/nvkm/subdev/fb/ramgf100.c	2026-12-28 03:34:04.214348745 +0200
++++ b/nvkm/subdev/fb/ramgf100.c	2026-12-28 03:41:59.072409831 +0200
+@@ -26,6 +26,9 @@
+ #include "ramfuc.h"
+ 
+ #include <core/option.h>
++#include <linux/device.h>
++#include <linux/math64.h>
++#include <linux/mm.h>
+ #include <subdev/bios.h>
+ #include <subdev/bios/perf.h>
+ #include <subdev/bios/pll.h>
+@@ -97,6 +100,8 @@
+ 	struct ramfuc_reg r_0x13d8f4;
+ };
+ 
++struct lab_g5_board;
++
+ struct gf100_ram {
+ 	struct nvkm_ram base;
+ 	struct gf100_ramfuc fuc;
+@@ -107,6 +112,14 @@
+ 	u32 ddr3_lo;
+ 	u32 ddr3_hi;
+ 	bool ddr3_skip_logged;
++	/* Fermi GDDR5 VBIOS-driven generator state */
++	struct lab_g5_board *g5_brd;
++	bool g5_probed;
++	bool g5_ok;
++	bool g5_once;
++	bool g5_once_said;
++	bool g5_failed;
++	bool g5_refused_logged;
+ };
+ 
+ static void
+@@ -158,10 +171,11 @@
+ 	FEXEC_OP_BLOCK = 5,
+ 	FEXEC_OP_UNBLOCK = 6,
+ 	FEXEC_OP_WAIT_VBLANK = 7,
++	FEXEC_OP_NSEC_HW = 8,
+ };
+ 
+ struct fexec_script {
+-	u32 buf[512];
++	u32 buf[768];
+ 	int nwords;
+ };
+ 
+@@ -277,6 +291,14 @@
+ 	fexec_emit(s, val);
+ }
+ 
++static inline void fexec_mask(struct fexec_script *s, u32 addr, u32 clr, u32 set)
++{
++	fexec_emit(s, FEXEC_OP_MASK);
++	fexec_emit(s, addr);
++	fexec_emit(s, clr);
++	fexec_emit(s, set);
++}
++
+ static inline void fexec_wait(struct fexec_script *s, u32 addr, u32 mask, u32 val)
+ {
+ 	fexec_emit(s, FEXEC_OP_WAIT);
+@@ -293,6 +315,14 @@
+ 	fexec_emit(s, ticks ? ticks : 1U);
+ }
+ 
++static inline void fexec_nsec_hw(struct fexec_script *s, u32 ns)
++{
++	if (ns > 10000000U)
++		ns = 10000000U;
++	fexec_emit(s, FEXEC_OP_NSEC_HW);
++	fexec_emit(s, ns ? ns : 1U);
++}
++
+ static inline void fexec_block(struct fexec_script *s)
+ {
+ 	fexec_emit(s, FEXEC_OP_BLOCK);
+@@ -1072,6 +1102,7 @@
+ {
+ 	struct nvkm_subdev *subdev = &ram->base.fb->subdev;
+ 	struct nvkm_device *device = subdev->device;
++	const char *mtag = (ram->base.type == NVKM_RAM_TYPE_GDDR5) ? "GDDR5" : "DDR3";
+ 	unsigned long deadline;
+ 	u32 done = 0, cur = 0, pmc;
+ 	int i, sync_head = -1, vpos_start = 0, vpos_end = 0;
+@@ -1086,8 +1117,8 @@
+ 		 * If our resident handshake signature (0xE1EC0001) is missing, Falcon is uninitialized.
+ 		 * Fall back immediately to the cold path to reload the resident executor. */
+ 		if (s0 != 0xE1EC0001) {
+-			nvkm_info(subdev, "DDR3: Falcon lost resident executor across suspend/reset (S0=%08x, PC=%08x), reloading via cold path\n",
+-				  s0, nvkm_rd32(device, 0x10aff0));
++			nvkm_info(subdev, "%s: Falcon lost resident executor across suspend/reset (S0=%08x, PC=%08x), reloading via cold path\n",
++				  mtag, s0, nvkm_rd32(device, 0x10aff0));
+ 			fexec_resident_running = false;
+ 		}
+ 	}
+@@ -1152,8 +1183,8 @@
+ 			if (sync_head >= 0)
+ 				vpos_end = gf100_ram_read_vpos(device, sync_head);
+ 			if (!freq) {
+-				nvkm_info(subdev, "DDR3: resident executor cmd=%u DONE in %lld us (no clock check)\n",
+-					  cmd, exec_us);
++				nvkm_info(subdev, "%s: resident executor cmd=%u DONE in %lld us (no clock check)\n",
++					  mtag, cmd, exec_us);
+ 				return 0;
+ 			}
+ 
+@@ -1176,12 +1207,12 @@
+ 			u32 f0 = nvkm_rd32(device, 0x1373f0);
+ 			u32 f_mpll = nvkm_clk_read(device->clk, nv_clk_src_mpll);
+ 			u32 f_mdiv = nvkm_clk_read(device->clk, nv_clk_src_mdiv);
+-			nvkm_info(subdev, "DDR3: resident fast-path DONE in %lld us (vpos %d -> %d): cmd=%u, 0x1373f0=%08x, mpll=%u kHz, mdiv=%u kHz, mem=%u kHz (target %u)\n",
+-				  exec_us, vpos_start, vpos_end, cmd, f0, f_mpll, f_mdiv, cur, freq);
++			nvkm_info(subdev, "%s: resident fast-path DONE in %lld us (vpos %d -> %d): cmd=%u, 0x1373f0=%08x, mpll=%u kHz, mdiv=%u kHz, mem=%u kHz (target %u)\n",
++				  mtag, exec_us, vpos_start, vpos_end, cmd, f0, f_mpll, f_mdiv, cur, freq);
+ 			if (cur && abs((int)cur - (int)freq) < (int)(freq / 20))
+ 				return 0;
+-			nvkm_error(subdev, "DDR3: resident fast-path completed, but readback %u kHz != target %u kHz!\n",
+-				  cur, freq);
++			nvkm_error(subdev, "%s: resident fast-path completed, but readback %u kHz != target %u kHz!\n",
++				  mtag, cur, freq);
+ 			nvkm_error(subdev, "DDR3: diag 132000=%08x 132004=%08x 132020=%08x 132024=%08x 137360=%08x 137390=%08x 10a7a0=%08x 10a7ac=%08x\n",
+ 				   nvkm_rd32(device, 0x132000), nvkm_rd32(device, 0x132004),
+ 				   nvkm_rd32(device, 0x132020), nvkm_rd32(device, 0x132024),
+@@ -1201,9 +1232,9 @@
+ 	}
+ 
+ 	/* Cold path: First transition after boot - reset PDAEMON and start resident executor */
+-	/* Safety check: Never reset PDAEMON via 0x000200 if memory clock > 450 MHz (DLL-ON) */
++	/* Safety check: Never reset PDAEMON via 0x000200 if DDR3 memory clock > 450 MHz (DLL-ON) */
+ 	cur = nvkm_clk_read(device->clk, nv_clk_src_mem);
+-	if (cur > 450000) {
++	if (ram->base.type == NVKM_RAM_TYPE_DDR3 && cur > 450000) {
+ 		nvkm_error(subdev, "DDR3: refusing cold-path PDAEMON reset while memory clock is %u kHz!\n", cur);
+ 		return -EBUSY;
+ 	}
+@@ -1242,7 +1273,7 @@
+ 	}
+ 	nvkm_wr32(device, 0x10a080, 0x00000000);
+ 
+-	nvkm_info(subdev, "DDR3: PDAEMON reset+re-unlock for native executor\n");
++	nvkm_info(subdev, "%s: PDAEMON reset+re-unlock for native executor\n", mtag);
+ 
+ 	/* Clear and disable Falcon interrupts */
+ 	nvkm_wr32(device, 0x10a014, 0xffffffff);
+@@ -1260,8 +1291,8 @@
+ 	(void)nvkm_rd32(device, 0x10a080);
+ 	(void)nvkm_rd32(device, 0x10a084);
+ 
+-	nvkm_info(subdev, "DDR3: native executor: cmd=%u (target %u kHz), starting (UC=%08x)\n",
+-		  cmd, freq, nvkm_rd32(device, 0x10a100));
++	nvkm_info(subdev, "%s: native executor: cmd=%u (target %u kHz), starting (UC=%08x)\n",
++		  mtag, cmd, freq, nvkm_rd32(device, 0x10a100));
+ 
+ 	/* Align cold-path START to VBlank onset as well */
+ 	vpos_start = gf100_ram_wait_vblank(device, &sync_head);
+@@ -1304,8 +1335,8 @@
+ 		if (sync_head >= 0)
+ 			vpos_end = gf100_ram_read_vpos(device, sync_head);
+ 		if (!freq) {
+-			nvkm_info(subdev, "DDR3: native resident executor started, cmd=%u DONE in %lld us (no clock check)\n",
+-				  cmd, exec_us);
++			nvkm_info(subdev, "%s: native resident executor started, cmd=%u DONE in %lld us (no clock check)\n",
++				  mtag, cmd, exec_us);
+ 			return 0;
+ 		}
+ 
+@@ -1328,17 +1359,17 @@
+ 		u32 f0 = nvkm_rd32(device, 0x1373f0);
+ 		u32 f_mpll = nvkm_clk_read(device->clk, nv_clk_src_mpll);
+ 		u32 f_mdiv = nvkm_clk_read(device->clk, nv_clk_src_mdiv);
+-		nvkm_info(subdev, "DDR3: native resident executor started DONE in %lld us (vpos %d -> %d): cmd=%u, 0x1373f0=%08x, mpll=%u kHz, mdiv=%u kHz, mem=%u kHz (target %u)\n",
+-			  exec_us, vpos_start, vpos_end, cmd, f0, f_mpll, f_mdiv, cur, freq);
++		nvkm_info(subdev, "%s: native resident executor started DONE in %lld us (vpos %d -> %d): cmd=%u, 0x1373f0=%08x, mpll=%u kHz, mdiv=%u kHz, mem=%u kHz (target %u)\n",
++			  mtag, exec_us, vpos_start, vpos_end, cmd, f0, f_mpll, f_mdiv, cur, freq);
+ 		if (cur && abs((int)cur - (int)freq) < (int)(freq / 20))
+ 			return 0;
+-		nvkm_error(subdev, "DDR3: executor completed, but readback %u kHz does NOT match target %u kHz!\n",
+-			  cur, freq);
++		nvkm_error(subdev, "%s: executor completed, but readback %u kHz does NOT match target %u kHz!\n",
++			  mtag, cur, freq);
+ 		return -EIO;
+ 	}
+ 
+-	nvkm_error(subdev, "DDR3: native executor %s (cmd=%u SCRATCH2=%08x SCRATCH3=%08x UC=%08x PC=%08x STATUS=%08x)\n",
+-		   done ? "error" : "timeout", cmd, done,
++	nvkm_error(subdev, "%s: native executor %s (cmd=%u SCRATCH2=%08x SCRATCH3=%08x UC=%08x PC=%08x STATUS=%08x)\n",
++		   mtag, done ? "error" : "timeout", cmd, done,
+ 		   nvkm_rd32(device, 0x10a084),
+ 		   nvkm_rd32(device, 0x10a100),
+ 		   nvkm_rd32(device, 0x10aff0),
+@@ -1812,6 +1843,702 @@
+ 	return gf100_ram_calc_ddr3_step(ram, freq, false);
+ }
+ 
++/******************************************************************************
++ * Fermi GDDR5 (GF100..GF116) VBIOS-driven memory reclocking via resident
++ * Falcon DMEM interpreter (fexec_interp_fuc3).
++ *
++ * Uses the MIT-licensed lab_g5_* generator core (fexec_gddr5_core.inc) from
++ * xnderv/nouveau-fix to build exact NVIDIA-390-equivalent GDDR5 transition
++ * scripts, one-time training pattern uploads, and host pre/post PHY writes,
++ * then translates the SEQ script into FEXEC_OP_* bytecode for execution on
++ * our resident Falcon interpreter synchronized to VBlank onset.
++ *****************************************************************************/
++#include "fexec_gddr5_core.inc"
++
++#define GF100_G5_AUTO_STEPS	4
++#define GF100_G5_ONCE_PLAIN	8
++
++struct gf100_g5_work {
++	struct lab_g5 g;
++	struct fexec_script fscr;
++	u32 pred_scr[LAB_G5_SCR_MAX];
++	u32 boot_w[LAB_G5_BOOT_MAX][2];
++	u32 bplain[GF100_G5_ONCE_PLAIN][2];
++	u32 pre_w[LAB_G5_HOST_MAX][2];
++	u32 pre_old[LAB_G5_HOST_MAX];
++	u32 mind[LAB_G5_HOST_MAX + GF100_G5_ONCE_PLAIN][2];
++};
++
++static bool
++gf100_g5_rdreg(void *priv, u32 reg, u32 *val)
++{
++	struct nvkm_device *device = priv;
++
++	*val = nvkm_rd32(device, reg);
++	return true;
++}
++
++static u32
++gf100_g5_hwparts(struct nvkm_device *device)
++{
++	u32 n = nvkm_rd32(device, 0x02243c);
++	u32 off = nvkm_rd32(device, 0x022554);
++	u32 i, m = 0;
++
++	if (!n)
++		n = nvkm_rd32(device, 0x022438);
++	for (i = 0; i < n && i < LAB_G5_PARTS; i++) {
++		if (!(off & (1u << i)))
++			m |= 1u << i;
++	}
++	return m;
++}
++
++static u32
++gf100_g5_own(u32 reg)
++{
++	if (reg == 0x132000 || reg == 0x10fe20)
++		return 0x00030000;
++	if (reg >= 0x00e100 && reg < 0x00e300)
++		return 0x44444444;
++	return 0;
++}
++
++static bool
++gf100_g5_host_ok(u32 (*l)[2], u32 n)
++{
++	static const u32 ok[] = {
++		0x10f050, 0x10f468, 0x10f420, 0x10f430, 0x10f400, 0x10f410,
++		0x10f440, 0x10f444, 0x10f824, 0x10f808, 0x132000, 0x10fe20,
++	};
++	u32 i, k;
++
++	for (i = 0; i < n; i++) {
++		for (k = 0; k < ARRAY_SIZE(ok) && ok[k] != l[i][0]; k++)
++			;
++		if (k == ARRAY_SIZE(ok))
++			return false;
++	}
++	return true;
++}
++
++static bool
++gf100_g5_once_ok(u32 (*l)[2], u32 n)
++{
++	static const u32 ok[] = {
++		0x10f440, 0x10f160, 0x10f050, 0x137360, 0x132000,
++		0x10f968, 0x10f96c, 0x10f920, 0x10f924, 0x10f918, 0x10f91c,
++	};
++	u32 i, k;
++
++	for (i = 0; i < n; i++) {
++		for (k = 0; k < ARRAY_SIZE(ok) && ok[k] != l[i][0]; k++)
++			;
++		if (k == ARRAY_SIZE(ok))
++			return false;
++	}
++	return true;
++}
++
++static u32
++gf100_g5_verify_writes(struct nvkm_device *device, u32 (*l)[2], u32 n)
++{
++	u32 i, k, live, bad = 0;
++
++	for (i = 0; i < n; i++) {
++		for (k = i + 1; k < n && l[k][0] != l[i][0]; k++)
++			;
++		if (k < n)
++			continue;
++		live = nvkm_rd32(device, l[i][0]);
++		if ((live ^ l[i][1]) & ~gf100_g5_own(l[i][0]))
++			bad++;
++	}
++	return bad;
++}
++
++static u32
++gf100_g5_undo_writes(struct nvkm_device *device, u32 (*l)[2], const u32 *old, u32 n)
++{
++	u32 i, k, bad = 0;
++
++	for (i = n; i-- > 0; )
++		nvkm_wr32(device, l[i][0], old[i]);
++	for (i = 0; i < n; i++) {
++		for (k = 0; k < i && l[k][0] != l[i][0]; k++)
++			;
++		if (k < i)
++			continue;
++		if ((nvkm_rd32(device, l[i][0]) ^ old[i]) & ~gf100_g5_own(l[i][0]))
++			bad++;
++	}
++	return bad;
++}
++
++static int
++gf100_g5_diff_class(const struct lab_g5_board *b, const struct lab_g5_cmp *c,
++		    bool same)
++{
++	u32 i, x, line, npll = 0, ngpio = 0;
++
++	if (same)
++		return 0;
++	for (i = 0; i < c->nd; i++) {
++		if (c->d[i].kind != LAB_G5_D_VALUE)
++			continue;
++		x = c->d[i].ay ^ c->d[i].by;
++		if ((c->d[i].ax == 0x132000 || c->d[i].ax == 0x10fe20) &&
++		    !(x & ~0x00030000u)) {
++			npll++;
++		} else if (c->d[i].ax >= 0x00e100 && c->d[i].ax < 0x00e300) {
++			line = 0;
++			if (b->vddq.have && b->vddq.reg == c->d[i].ax)
++				line |= 1u << b->vddq.shift;
++			if (b->vref.have && b->vref.reg == c->d[i].ax)
++				line |= 1u << b->vref.shift;
++			if (!(x & line))
++				ngpio++;
++		}
++	}
++	if (c->bad || c->torn || c->nonly_a || c->nonly_b || c->noparg ||
++	    npll + ngpio != c->nval)
++		return 2;
++	return 1;
++}
++
++/* Translate NVIDIA SEQ bytecode built by lab_g5_script() into resident Falcon
++ * DMEM bytecode (FEXEC_OP_*).  Uses hardware NV_PPWR_TIMER_LOW delays
++ * (FEXEC_OP_NSEC_HW) and preserves live 0x611200 bits across display pause. */
++static int
++gf100_g5_translate(struct nvkm_subdev *subdev, const u32 *scr, u32 nscr,
++		   bool has_disp, u32 cur_611200, struct fexec_script *s)
++{
++	u32 waddr = 0, wval = 0, r_addr = 0, r_clr = 0, r_set = 0;
++	u32 i = 0, unit = 250;
++	bool blocked = false, ended = false, r_have = false;
++
++	s->nwords = 0;
++	while (i < nscr) {
++		u32 h = scr[i], n = h >> 16, op = h & 0xffff, k;
++		const u32 *a = &scr[i + 1];
++
++		if (n == 0 || i + n > nscr) {
++			nvkm_error(subdev, "GDDR5: malformed SEQ word %u (%08x)\n", i, h);
++			return -EINVAL;
++		}
++
++		switch (op) {
++		case 0x21:
++			for (k = 0; k + 1 < n - 1; k += 2) {
++				u32 addr = a[k], data = a[k + 1];
++
++				if (addr == 0x611200) {
++					if (!has_disp)
++						continue;
++					data = (data & 0x30U) ? cur_611200 :
++					       (cur_611200 & ~0x00000030U);
++				}
++				if (s->nwords + 3 >= (int)ARRAY_SIZE(s->buf))
++					return -ENOSPC;
++				fexec_wr32(s, addr, data);
++			}
++			break;
++		case 0x2e:
++		case 0x13:
++			if (n < 2)
++				return -EINVAL;
++			if (s->nwords + 2 >= (int)ARRAY_SIZE(s->buf))
++				return -ENOSPC;
++			fexec_nsec_hw(s, a[0]);
++			break;
++		case 0x22:
++			if (n < 2)
++				return -EINVAL;
++			if (s->nwords + 2 >= (int)ARRAY_SIZE(s->buf))
++				return -ENOSPC;
++			fexec_nsec_hw(s, a[0] * 1000U);
++			break;
++		case 0x00:
++			if (n < 2)
++				return -EINVAL;
++			wval = a[0];
++			break;
++		case 0x01:
++			if (n < 2)
++				return -EINVAL;
++			waddr = a[0];
++			break;
++		case 0x0b:
++			if (n < 2)
++				return -EINVAL;
++			r_addr = a[0];
++			r_clr = 0;
++			r_set = 0;
++			r_have = true;
++			break;
++		case 0x02:
++			if (n < 2 || !r_have)
++				return -EINVAL;
++			r_set |= a[0];
++			r_clr &= ~a[0];
++			break;
++		case 0x04:
++			if (n < 2 || !r_have)
++				return -EINVAL;
++			r_clr |= ~a[0];
++			r_set &= a[0];
++			break;
++		case 0x0d:
++			if (!r_have || waddr != r_addr)
++				return -EINVAL;
++			if (s->nwords + 4 >= (int)ARRAY_SIZE(s->buf))
++				return -ENOSPC;
++			fexec_mask(s, r_addr, r_clr, r_set);
++			r_have = false;
++			break;
++		case 0x15:
++			if (n < 3)
++				return -EINVAL;
++			if (s->nwords + 4 >= (int)ARRAY_SIZE(s->buf))
++				return -ENOSPC;
++			fexec_wait(s, waddr, a[0], wval);
++			break;
++		case 0x14:
++			/* VBlank onset is aligned on the host in gf100_ram_fexec_run(). */
++			break;
++		case 0x20:
++			if (n < 2)
++				return -EINVAL;
++			if (a[0] == 1 && !blocked) {
++				if (s->nwords + 1 >= (int)ARRAY_SIZE(s->buf))
++					return -ENOSPC;
++				fexec_block(s);
++				blocked = true;
++			} else if (a[0] == 0 && blocked) {
++				if (s->nwords + 1 >= (int)ARRAY_SIZE(s->buf))
++					return -ENOSPC;
++				fexec_unblock(s);
++				blocked = false;
++			}
++			break;
++		case 0x34:
++			if (n < 2)
++				return -EINVAL;
++			if (a[0] == 0x0a && has_disp) {
++				if (s->nwords + 4 >= (int)ARRAY_SIZE(s->buf))
++					return -ENOSPC;
++				fexec_wait(s, 0x611200, 0x00000003U, 0x00000000U);
++			}
++			break;
++		case 0x39:
++			if (n < 2)
++				return -EINVAL;
++			unit = a[0];
++			break;
++		case 0x3a:
++			if (n < 2)
++				return -EINVAL;
++			if (a[0] && unit) {
++				if (s->nwords + 2 >= (int)ARRAY_SIZE(s->buf))
++					return -ENOSPC;
++				fexec_nsec_hw(s, a[0] * unit);
++			}
++			break;
++		case 0x16:
++			if (s->nwords + 1 > (int)ARRAY_SIZE(s->buf))
++				return -ENOSPC;
++			fexec_end(s);
++			ended = true;
++			i = nscr;
++			continue;
++		default:
++			nvkm_error(subdev, "GDDR5: unsupported SEQ op 0x%04x\n", op);
++			return -EINVAL;
++		}
++		i += n;
++	}
++
++	if (blocked || !ended) {
++		nvkm_error(subdev, "GDDR5: invalid SEQ script (blocked=%d ended=%d)\n",
++			   blocked, ended);
++		return -EINVAL;
++	}
++	return 0;
++}
++
++static void
++gf100_g5_log_notes(struct nvkm_subdev *subdev, u32 notes)
++{
++	u32 i;
++
++	for (i = 0; i < LAB_G5_N_COUNT; i++) {
++		if (notes & (1u << i))
++			nvkm_warn(subdev, "GDDR5: generator remark: %s\n",
++				  lab_g5_note_text[i]);
++	}
++}
++
++static void
++gf100_g5_probe(struct gf100_ram *ram)
++{
++	struct nvkm_subdev *subdev = &ram->base.fb->subdev;
++	struct nvkm_device *device = subdev->device;
++	struct nvkm_bios *bios = device->bios;
++	u32 strap, i;
++	const char *why;
++	u8 *seen;
++	char lvbuf[128];
++	int p = 0;
++
++	/* Suppress unused-function warnings for core helpers kept verbatim. */
++	(void)lab_g5_build;
++	(void)lab_g5_classify;
++
++	/* gf100_ram_init() reloads constant training patterns on load and S3
++	 * resume, so mark one-time VBIOS pattern/boot work owed again. */
++	ram->g5_once = false;
++	ram->g5_once_said = false;
++
++	if (ram->g5_probed)
++		return;
++	ram->g5_probed = true;
++	ram->g5_ok = false;
++
++	if (ram->base.type != NVKM_RAM_TYPE_GDDR5 || !bios || !bios->data ||
++	    bios->size < 0x200)
++		return;
++
++	ram->g5_brd = devm_kzalloc(device->dev, sizeof(*ram->g5_brd), GFP_KERNEL);
++	seen = kvzalloc((bios->size + 7) / 8, GFP_KERNEL);
++	if (!ram->g5_brd || !seen) {
++		kvfree(seen);
++		return;
++	}
++
++	strap = (nvkm_rd32(device, 0x101000) >> 2) & 0xf;
++	why = lab_g5_parse(bios->data, bios->size, strap, ram->g5_brd, seen);
++	kvfree(seen);
++	if (why) {
++		nvkm_info(subdev, "GDDR5: VBIOS generator disabled for strap %u: %s\n",
++			  strap, why);
++		return;
++	}
++
++	ram->g5_ok = true;
++	lvbuf[0] = '\0';
++	for (i = 0; i < ram->g5_brd->nlv; i++) {
++		u32 f = ram->g5_brd->lv_mhz[i];
++
++		p += scnprintf(lvbuf + p, sizeof(lvbuf) - p, "%s%u(%s)",
++			       i ? ", " : "", f,
++			       !f ? "-" :
++			       lab_g5_tabs(ram->g5_brd, f) < 0 ? "none" :
++			       lab_g5_want_pll(ram->g5_brd, f) ? "PLL" : "div");
++	}
++	nvkm_info(subdev, "GDDR5: VBIOS generator ready (strap %u, init %u, ramcfg %u, levels: %s, parts 0x%x, patterns: %s)\n",
++		  strap, ram->g5_brd->init_col, ram->g5_brd->col[0], lvbuf,
++		  gf100_g5_hwparts(device),
++		  ram->g5_brd->pat_vbios ? "VBIOS" : "const");
++}
++
++static int
++gf100_ram_calc_gddr5(struct gf100_ram *ram, u32 freq)
++{
++	struct nvkm_subdev *subdev = &ram->base.fb->subdev;
++	struct nvkm_device *device = subdev->device;
++	struct gf100_g5_work *w;
++	struct lab_g5 *g;
++	const struct lab_g5_board *b;
++	u32 mhz = freq / 1000, want = 0, bd = 0, parts, i;
++	int step, ret = 0;
++
++	if (device->chipset >= 0xd0 && !device->pmu) {
++		if (!ram->g5_refused_logged) {
++			nvkm_info(subdev, "GDDR5: no PDAEMON PMU available for chip %02x, keeping boot memory clock\n",
++				  device->chipset);
++			ram->g5_refused_logged = true;
++		}
++		return 0;
++	}
++
++	if (!ram->g5_probed)
++		gf100_g5_probe(ram);
++	if (!ram->g5_ok) {
++		if (!ram->g5_refused_logged) {
++			nvkm_info(subdev, "GDDR5: VBIOS unsupported for memory reclocking; keeping boot memory clock\n");
++			ram->g5_refused_logged = true;
++		}
++		return 0;
++	}
++	if (ram->g5_failed)
++		return -EIO;
++
++	b = ram->g5_brd;
++	for (i = 0; i < b->nlv; i++) {
++		u32 f = b->lv_mhz[i], d;
++
++		if (!f || lab_g5_entry(b, f) < 0)
++			continue;
++		d = f > mhz ? f - mhz : mhz - f;
++		if (!want || d < bd) {
++			want = f;
++			bd = d;
++		}
++	}
++	if (!want || bd > 5) {
++		nvkm_warn(subdev, "GDDR5: requested %u MHz does not match any VBIOS level; keeping current memory clock\n",
++			  mhz);
++		return 0;
++	}
++
++	parts = gf100_g5_hwparts(device);
++	if (!parts) {
++		nvkm_warn(subdev, "GDDR5: no active memory partitions detected\n");
++		return 0;
++	}
++
++	w = kvzalloc(sizeof(*w), GFP_KERNEL);
++	if (!w)
++		return -ENOMEM;
++	g = &w->g;
++	g->b = b;
++	g->rd = gf100_g5_rdreg;
++	g->priv = device;
++	g->parts = parts;
++	g->gen2 = -1;
++
++	for (step = 0; step < GF100_G5_AUTO_STEPS; step++) {
++		struct lab_g5_cmp cmp;
++		u32 nboot = 0, nbplain = 0, npre = 0, npred = 0, nmind = 0;
++		u32 cur, tgt, khz, cur_611200 = 0;
++		bool on_pll, want_pll, rule = false, due, once, has_disp, same;
++		int r, diff;
++
++		g->tgt = want;
++		lab_g5_start(g);
++		if (g->err) {
++			nvkm_warn(subdev, "GDDR5: cannot read current memory clock (%s); keeping current clock\n",
++				  g->err);
++			break;
++		}
++		on_pll = g->on_pll;
++		cur = lab_g5_snap(b, g->cnum, g->cden);
++
++		/* One-time boot/resume writes (VBIOS training patterns + init). */
++		lab_g5_boot(g);
++		if (g->err) {
++			nvkm_warn(subdev, "GDDR5: one-time boot list failed (%s); keeping current clock\n",
++				  g->err);
++			break;
++		}
++		for (i = 0; i < g->nboot; i++) {
++			if (g->bootk[i] == LAB_G5_BOOT_RULE)
++				rule = true;
++			if (g->bootk[i] != LAB_G5_BOOT_PATTERN) {
++				if (nbplain >= GF100_G5_ONCE_PLAIN) {
++					nvkm_warn(subdev, "GDDR5: one-time plain list overflow\n");
++					goto out;
++				}
++				w->bplain[nbplain][0] = g->boot[i][0];
++				w->bplain[nbplain][1] = g->boot[i][1];
++				nbplain++;
++			}
++			w->boot_w[nboot][0] = g->boot[i][0];
++			w->boot_w[nboot][1] = g->boot[i][1];
++			nboot++;
++		}
++		if (!gf100_g5_once_ok(w->boot_w, nboot)) {
++			nvkm_warn(subdev, "GDDR5: one-time write outside allowlist\n");
++			break;
++		}
++
++		due = !ram->g5_once || rule;
++		if (due && on_pll && !ram->g5_once_said) {
++			nvkm_info(subdev, "GDDR5: deferring one-time training pattern upload until on divider\n");
++			ram->g5_once_said = true;
++		}
++		once = due && !on_pll;
++		if (!once)
++			nboot = nbplain = 0;
++		for (i = 0; i < nbplain; i++, nmind++) {
++			w->mind[nmind][0] = w->bplain[i][0];
++			w->mind[nmind][1] = w->bplain[i][1];
++		}
++
++		r = lab_g5_route(g, want, w->mind, nmind);
++		if (r == LAB_G5_ROUTE_THERE) {
++			nvkm_debug(subdev, "GDDR5: memory already at %u MHz (%s)\n",
++				   want, on_pll ? "PLL" : "div");
++			break;
++		}
++		if (r < 0) {
++			nvkm_warn(subdev, "GDDR5: route to %u MHz refused (%s); keeping current clock\n",
++				  want, g->err ? g->err : "unknown");
++			break;
++		}
++		tgt = g->tgt;
++		want_pll = lab_g5_want_pll(b, tgt);
++
++		/* Predict full step in mind before touching any register. */
++		lab_g5_start(g);
++		for (i = 0; i < nmind && !g->err; i++)
++			lab_g5_put(g, w->mind[i][0], w->mind[i][1]);
++		lab_g5_pre(g);
++		lab_g5_script(g);
++		if (g->err) {
++			nvkm_warn(subdev, "GDDR5: %u(%s)->%u(%s) MHz refused (%s); keeping current clock\n",
++				  cur, on_pll ? "PLL" : "div", tgt,
++				  want_pll ? "PLL" : "div", g->err);
++			break;
++		}
++		if (g->notes) {
++			gf100_g5_log_notes(subdev, g->notes);
++			nvkm_warn(subdev, "GDDR5: %u(%s)->%u(%s) MHz refused (unverified VBIOS case, notes=0x%x); keeping current clock\n",
++				  cur, on_pll ? "PLL" : "div", tgt,
++				  want_pll ? "PLL" : "div", g->notes);
++			break;
++		}
++		if (g->npre > LAB_G5_HOST_MAX || !gf100_g5_host_ok(g->pre, g->npre)) {
++			nvkm_warn(subdev, "GDDR5: host pre-write outside allowlist; refused\n");
++			break;
++		}
++		npre = g->npre;
++		memcpy(w->pre_w, g->pre, sizeof(g->pre[0]) * npre);
++		npred = g->nscr;
++		memcpy(w->pred_scr, g->scr, sizeof(g->scr[0]) * npred);
++
++		has_disp = gf100_ram_has_active_head(device);
++		if (has_disp)
++			cur_611200 = nvkm_rd32(device, 0x611200);
++		if (gf100_g5_translate(subdev, w->pred_scr, npred, has_disp,
++				       cur_611200, &w->fscr)) {
++			nvkm_warn(subdev, "GDDR5: predicted script failed fexec validation; refused\n");
++			break;
++		}
++
++		/* Pre-warm resident Falcon interpreter BEFORE writing any DRAM/PHY
++		 * host registers so a Falcon start failure touches nothing. */
++		if (!fexec_resident_running) {
++			ret = gf100_ram_fexec_run(ram, NULL, 0, 0, 0, false);
++			if (ret) {
++				nvkm_error(subdev, "GDDR5: failed to start resident Falcon (%d)\n", ret);
++				break;
++			}
++		}
++
++		/* Apply one-time boot/resume init (stays once done). */
++		if (once) {
++			for (i = 0; i < nboot; i++)
++				nvkm_wr32(device, w->boot_w[i][0], w->boot_w[i][1]);
++			ram->g5_once = true;
++			ram->g5_once_said = false;
++			nvkm_info(subdev, "GDDR5: applied one-time boot init (%u writes, %u plain)\n",
++				  nboot, nbplain);
++		}
++
++		/* Apply host pre-writes with rollback buffer & readback check. */
++		for (i = 0; i < npre; i++) {
++			w->pre_old[i] = nvkm_rd32(device, w->pre_w[i][0]);
++			nvkm_wr32(device, w->pre_w[i][0], w->pre_w[i][1]);
++		}
++		if (gf100_g5_verify_writes(device, w->pre_w, npre)) {
++			u32 bad = gf100_g5_undo_writes(device, w->pre_w, w->pre_old, npre);
++
++			nvkm_warn(subdev, "GDDR5: host pre-write readback mismatch (undo bad=%u); aborted\n",
++				  bad);
++			ret = bad ? -EIO : 0;
++			break;
++		}
++
++		/* Rebuild script from live registers and confirm it matches prediction. */
++		lab_g5_start(g);
++		lab_g5_script(g);
++		if (g->err || g->notes) {
++			u32 bad = gf100_g5_undo_writes(device, w->pre_w, w->pre_old, npre);
++
++			if (g->notes)
++				gf100_g5_log_notes(subdev, g->notes);
++			nvkm_warn(subdev, "GDDR5: live rebuild failed (%s, undo bad=%u); aborted\n",
++				  g->err ? g->err : "notes", bad);
++			ret = bad ? -EIO : 0;
++			break;
++		}
++		same = lab_g5_compare(g->scr, g->nscr, w->pred_scr, npred, &cmp);
++		diff = gf100_g5_diff_class(b, &cmp, same);
++		if (diff == 2) {
++			u32 bad = gf100_g5_undo_writes(device, w->pre_w, w->pre_old, npre);
++
++			nvkm_warn(subdev, "GDDR5: live script diverged from prediction (undo bad=%u); aborted\n",
++				  bad);
++			ret = bad ? -EIO : 0;
++			break;
++		}
++
++		if (has_disp)
++			cur_611200 = nvkm_rd32(device, 0x611200);
++		if (gf100_g5_translate(subdev, g->scr, g->nscr, has_disp,
++				       cur_611200, &w->fscr)) {
++			u32 bad = gf100_g5_undo_writes(device, w->pre_w, w->pre_old, npre);
++
++			nvkm_warn(subdev, "GDDR5: live script failed fexec translation (undo bad=%u); aborted\n",
++				  bad);
++			ret = bad ? -EIO : 0;
++			break;
++		}
++
++		ret = gf100_ram_fexec_run(ram, w->fscr.buf, w->fscr.nwords, 1,
++					  tgt * 1000, false);
++		if (ret < 0) {
++			ram->g5_failed = true;
++			nvkm_error(subdev, "GDDR5: %u(%s)->%u(%s) MHz Falcon execution failed (%d); disabling GDDR5 reclock until reload\n",
++				   cur, on_pll ? "PLL" : "div", tgt,
++				   want_pll ? "PLL" : "div", ret);
++			break;
++		}
++
++		/* Verify live memory clock reached target before applying post-writes. */
++		lab_g5_start(g);
++		khz = g->err ? 0 : (u32)LAB_G5_DIV64(g->cnum, g->cden ? g->cden : 1);
++		if (g->err || g->on_pll != want_pll ||
++		    khz < tgt * 980 || khz > tgt * 1020) {
++			ram->g5_failed = true;
++			nvkm_error(subdev, "GDDR5: post-script clock mismatch: %u kHz (%s), expected %u MHz (%s); 1373f0=%08x 137310=%08x 132000=%08x 132004=%08x\n",
++				   khz, g->on_pll ? "PLL" : "div", tgt,
++				   want_pll ? "PLL" : "div",
++				   nvkm_rd32(device, 0x1373f0),
++				   nvkm_rd32(device, 0x137310),
++				   nvkm_rd32(device, 0x132000),
++				   nvkm_rd32(device, 0x132004));
++			ret = -EIO;
++			break;
++		}
++
++		lab_g5_post(g);
++		if (g->err || g->npost > LAB_G5_HOST_MAX ||
++		    !gf100_g5_host_ok(g->post, g->npost)) {
++			ram->g5_failed = true;
++			nvkm_error(subdev, "GDDR5: host post-writes invalid (%s); disabling GDDR5 reclock until reload\n",
++				   g->err ? g->err : "allowlist");
++			ret = -EINVAL;
++			break;
++		}
++		for (i = 0; i < g->npost; i++)
++			nvkm_wr32(device, g->post[i][0], g->post[i][1]);
++
++		nvkm_info(subdev, "GDDR5: %u(%s) -> %u(%s) MHz OK (%u SEQ -> %d fexec words, mem=%u kHz, pre=%u, post=%u)\n",
++			  cur, on_pll ? "PLL" : "div", tgt,
++			  want_pll ? "PLL" : "div", g->nscr, w->fscr.nwords,
++			  khz, npre, g->npost);
++
++		if (tgt == want)
++			break;
++	}
++
++out:
++	kvfree(w);
++	return ret;
++}
++
+ int
+ gf100_ram_calc(struct nvkm_ram *base, u32 freq)
+ {
+@@ -1834,6 +2561,8 @@
+ 
+ 	if (ram->base.type == NVKM_RAM_TYPE_DDR3)
+ 		return gf100_ram_calc_ddr3(ram, freq);
++	if (ram->base.type == NVKM_RAM_TYPE_GDDR5)
++		return gf100_ram_calc_gddr5(ram, freq);
+ 
+ 	/* lookup memory config data relevant to the target frequency */
+ 	rammap.data = nvbios_rammapEm(bios, freq / 1000, &ver, &rammap.size,
+@@ -2101,7 +2830,8 @@
+ 	struct gf100_ram *ram = gf100_ram(base);
+ 	struct nvkm_device *device = ram->base.fb->subdev.device;
+ 
+-	if (ram->base.type == NVKM_RAM_TYPE_DDR3) {
++	if (ram->base.type == NVKM_RAM_TYPE_DDR3 ||
++	    ram->base.type == NVKM_RAM_TYPE_GDDR5) {
+ 		/* Custom Falcon executor already ran synchronously inside
+ 		 * calc (fuc never inited, fb NULL); nothing left to do. */
+ 		return 0;
+@@ -2243,6 +2973,8 @@
+ 		nvkm_wr32(device, 0x10f91c,              train1[i % 12]);
+ 	}
+ 
++	gf100_g5_probe(ram);
++
+ 	return 0;
+ }
+ 

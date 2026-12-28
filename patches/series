@@ -41,3 +41,5 @@
 0046-drm-nouveau-maxwell1-fecs-halt-pipeline.patch
 # Maxwell 1: GM108 does not answer 0x619444 and the legacy VGA CRTC port, skip the reads that raise PRIVRING faults
 0050-drm-nouveau-maxwell1-gm108-privring-read-faults.patch
+# Fermi (GF100-GF116): VBIOS-driven GDDR5 memory reclocking via resident Falcon interpreter
+0051-drm-nouveau-fermi-gddr5-fexec.patch
