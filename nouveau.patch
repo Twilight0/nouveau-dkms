@@ -176,6 +176,106 @@ diff -ruN a/dispnv50/disp.c b/dispnv50/disp.c
  #include <drm/drm_fixed.h>
  #include <drm/drm_probe_helper.h>
  #include <drm/drm_vblank.h>
+diff -ruN a/dispnv50/head.c b/dispnv50/head.c
+--- a/dispnv50/head.c
++++ b/dispnv50/head.c
+@@ -486,6 +486,20 @@
+ 	return &asyh->state;
+ }
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++static struct drm_crtc_state *
++nv50_head_create_state(struct drm_crtc *crtc)
++{
++	struct nv50_head_atom *asyh;
++
++	if (WARN_ON(!(asyh = kzalloc(sizeof(*asyh), GFP_KERNEL))))
++		return ERR_PTR(-ENOMEM);
++
++	__drm_atomic_helper_crtc_state_init(&asyh->state, crtc);
++
++	return &asyh->state;
++}
++#else
+ static void
+ nv50_head_reset(struct drm_crtc *crtc)
+ {
+@@ -499,6 +513,7 @@
+ 
+ 	__drm_atomic_helper_crtc_reset(crtc, &asyh->state);
+ }
++#endif
+ 
+ static int
+ nv50_head_late_register(struct drm_crtc *crtc)
+@@ -520,7 +535,11 @@
+ 
+ static const struct drm_crtc_funcs
+ nv50_head_func = {
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++	.atomic_create_state = nv50_head_create_state,
++#else
+ 	.reset = nv50_head_reset,
++#endif
+ 	.destroy = nv50_head_destroy,
+ 	.set_config = drm_atomic_helper_set_config,
+ 	.page_flip = drm_atomic_helper_page_flip,
+@@ -534,7 +553,11 @@
+ 
+ static const struct drm_crtc_funcs
+ nvd9_head_func = {
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++	.atomic_create_state = nv50_head_create_state,
++#else
+ 	.reset = nv50_head_reset,
++#endif
+ 	.destroy = nv50_head_destroy,
+ 	.set_config = drm_atomic_helper_set_config,
+ 	.page_flip = drm_atomic_helper_page_flip,
+diff -ruN a/dispnv50/wndw.c b/dispnv50/wndw.c
+--- a/dispnv50/wndw.c
++++ b/dispnv50/wndw.c
+@@ -752,6 +752,20 @@
+ 	       (plane->type == DRM_PLANE_TYPE_OVERLAY) ? 1 : 255;
+ }
+ 
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++static struct drm_plane_state *
++nv50_wndw_create_state(struct drm_plane *plane)
++{
++	struct nv50_wndw_atom *asyw;
++
++	if (WARN_ON(!(asyw = kzalloc(sizeof(*asyw), GFP_KERNEL))))
++		return ERR_PTR(-ENOMEM);
++
++	__drm_atomic_helper_plane_state_init(&asyw->state, plane);
++
++	return &asyw->state;
++}
++#else
+ static void
+ nv50_wndw_reset(struct drm_plane *plane)
+ {
+@@ -765,6 +779,7 @@
+ 
+ 	__drm_atomic_helper_plane_reset(plane, &asyw->state);
+ }
++#endif
+ 
+ static void
+ nv50_wndw_destroy(struct drm_plane *plane)
+@@ -837,7 +852,11 @@
+ 	.update_plane = drm_atomic_helper_update_plane,
+ 	.disable_plane = drm_atomic_helper_disable_plane,
+ 	.destroy = nv50_wndw_destroy,
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 4, 0)
++	.atomic_create_state = nv50_wndw_create_state,
++#else
+ 	.reset = nv50_wndw_reset,
++#endif
+ 	.atomic_duplicate_state = nv50_wndw_atomic_duplicate_state,
+ 	.atomic_destroy_state = nv50_wndw_atomic_destroy_state,
+ 	.format_mod_supported = nv50_plane_format_mod_supported,
 diff -ruN a/nouveau_bo.h b/nouveau_bo.h
 --- a/nouveau_bo.h	2026-06-12 01:03:26.000000000 +0300
 +++ b/nouveau_bo.h	2026-11-03 22:14:30.837321856 +0200
