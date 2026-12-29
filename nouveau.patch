@@ -19428,3 +19428,40 @@ diff -ruN a/nvkm/subdev/devinit/gf100.c b/nvkm/subdev/devinit/gf100.c
  }
  
  static const struct nvkm_devinit_func
+--- a/nouveau_abi16.c
++++ b/nouveau_abi16.c
+@@ -27,6 +27,7 @@
+ #include <nvif/ioctl.h>
+ #include <nvif/class.h>
+ #include <nvif/cl0002.h>
++#include <nvif/cl9097.h>
+ #include <nvif/unpack.h>
+ 
+ #include "nouveau_drv.h"
+@@ -800,7 +801,25 @@
+ 	argc -= sizeof(*args);
+ 
+ 	obj = nouveau_abi16_obj_find(abi16, ioctl->object);
+-	if (!obj || obj->type != DEVICE)
++	if (!obj)
++		return -EINVAL;
++
++	/*
++	 * Let engine objects register clear colours/depths in the hardware ZBC
++	 * palette.  These are the FERMI_A_ZBC_COLOR/FERMI_A_ZBC_DEPTH methods
++	 * handled by gf100_fermi_mthd() on the underlying 3D object; every
++	 * GF100-and-later GR sclass table maps its 3D class to gf100_fermi.
++	 * Only these two methods are forwarded.
++	 */
++	if (obj->type == ENGOBJ) {
++		if (args->method != FERMI_A_ZBC_COLOR &&
++		    args->method != FERMI_A_ZBC_DEPTH)
++			return -EINVAL;
++		return nvif_object_mthd(&obj->engobj, args->method,
++					 args->data, argc);
++	}
++
++	if (obj->type != DEVICE)
+ 		return -EINVAL;
+ 
+ 	if (args->method != NV_DEVICE_V0_INFO ||

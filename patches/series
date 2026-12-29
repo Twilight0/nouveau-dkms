@@ -57,3 +57,5 @@
 0056-drm-nouveau-v73-lifetime-pm-disp-clk-fixes.patch
 # Universal: Upstream Linux 7.4 fence, VM_BIND, GETPARAM, DP, gf100 devinit & intr fixes
 0057-drm-nouveau-v74-fence-vmbind-disp-devinit-intr-fixes.patch
+# Universal: Allow ZBC clear-value palette methods (FERMI_A_ZBC_COLOR / FERMI_A_ZBC_DEPTH) on engine objects via NVIF_IOCTL_V0_MTHD
+0058-drm-nouveau-abi16-allow-zbc-methods.patch
